@@ -513,6 +513,10 @@ class User(UserMixin, db.Model):
         # GIN index on skills for containment queries (Postgres-specific —
         # see the identical note on Post.__table_args__).
         db.Index("idx_users_skills_gin", "skills", postgresql_using="gin"),
+        # Reputation is floored at 0 by award_reputation(); the constraint
+        # is the database-level backstop so no code path can persist a
+        # negative balance.
+        db.CheckConstraint("reputation >= 0", name="ck_users_reputation_non_negative"),
     )
 
     @property
@@ -794,7 +798,7 @@ class CommentHelpfulMark(db.Model):
     comment_id = db.Column(db.Integer, db.ForeignKey("comments.id"), nullable=False, index=True)
     user_id    = db.Column(db.Integer, db.ForeignKey("users.id"),    nullable=False, index=True)
     marked_at  = db.Column(db.DateTime, default=datetime.datetime.utcnow)
-    is_active  = db.Column(db.Boolean, nullable=False, default=True)
+    is_active  = db.Column(db.Boolean, nullable=False, default=True, server_default=db.true())
 
     __table_args__ = (
         db.UniqueConstraint('comment_id', 'user_id', name='unique_helpful_mark'),
