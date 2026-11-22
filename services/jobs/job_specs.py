@@ -35,3 +35,8 @@ STALE_CONVERSATION_ALERT_RETRY = Retry(max=2, interval=[60])
 # purge_stale_auth_data_job: daily, idempotent, bounded batches -- same profile
 # as the activity feed cleanup.
 AUTH_CLEANUP_RETRY = Retry(max=3, interval=[30, 300])
+
+# expire_help_requests_job: cheap, idempotent single UPDATE that reruns every
+# 15 minutes anyway, so a failed run is self-healing; 2 quick attempts are
+# enough to ride out a momentary DB blip.
+HELP_REQUEST_EXPIRY_RETRY = Retry(max=2, interval=[30])
