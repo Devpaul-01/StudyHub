@@ -86,6 +86,7 @@ privacy_settings = {
     "set_profile_private": False,
     "show_active_status": True,
     "show_in_activity_feed": True,      # opt-out for the Live Activity feed (services/activity_service.py)
+    "show_connections_in_activity_feed": False,  # opt-IN: "A connected with B" events (audit CON-25)
 }
 
 # ============================================================================

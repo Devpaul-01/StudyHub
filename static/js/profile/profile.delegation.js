@@ -277,6 +277,7 @@ async function populatePrivacyModal() {
   setChecked('p-privacy-profile-private',     data.set_profile_private);
   setChecked('p-privacy-show-active',         data.show_active_status);
   setChecked('p-privacy-activity-feed',       data.show_in_activity_feed);
+  setChecked('p-privacy-connections-activity', data.show_connections_in_activity_feed);
 }
 
 // Batch 3: Study schedule modal — same "always re-fetch on open" approach
@@ -593,6 +594,7 @@ export const ProfileHandlers = {
       set_profile_private:      !!$id('p-privacy-profile-private')?.checked,
       show_active_status:       !!$id('p-privacy-show-active')?.checked,
       show_in_activity_feed:    !!$id('p-privacy-activity-feed')?.checked,
+      show_connections_in_activity_feed: !!$id('p-privacy-connections-activity')?.checked,
     };
     const res = await profileApi.saveVisibilitySettings(settings);
     if (res?.status === 'success') {

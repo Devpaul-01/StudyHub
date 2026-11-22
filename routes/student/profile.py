@@ -39,6 +39,9 @@ PRIVACY_SETTING_DEFAULTS = {
     "set_profile_private":   False,
     "show_active_status":    True,
     "show_in_activity_feed": True,
+    # Opt-IN (audit CON-25): publish "A connected with B" to my connections'
+    # activity feed. Off by default.
+    "show_connections_in_activity_feed": False,
 }
 # Keys older clients may still send. They no longer do anything and are
 # ignored rather than rejected so a stale browser tab keeps working.

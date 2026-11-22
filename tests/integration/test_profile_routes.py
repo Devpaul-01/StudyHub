@@ -137,6 +137,7 @@ class TestVisibilitySettings:
             "set_profile_private": True,
             "show_active_status": False,
             "show_in_activity_feed": False,
+            "show_connections_in_activity_feed": False,  # opt-in setting, default off
         }
 
     def test_partial_update_keeps_other_settings(
