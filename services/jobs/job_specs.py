@@ -55,3 +55,9 @@ NOTIFICATION_CLEANUP_RETRY = Retry(max=3, interval=[30, 300])
 # deliver_push_notification_job: a transient Firebase failure is retried briefly;
 # after that the notification still exists in the app, so giving up is fine.
 PUSH_DELIVERY_RETRY = Retry(max=2, interval=[10, 60])
+
+# check_badges_job: 3 attempts (10s, 60s backoff). The job is idempotent
+# (already-earned badges are skipped, duplicates are absorbed by the
+# UNIQUE(user_id, badge_id) constraint), so retrying after a transient DB
+# or Redis blip is always safe.
+BADGE_CHECK_RETRY = Retry(max=3, interval=[10, 60])

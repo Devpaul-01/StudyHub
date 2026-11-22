@@ -7,10 +7,13 @@ pattern. This is the ONLY file that constructs rq.Queue instances;
 every job-enqueuing call site imports the named queues from here,
 never constructs its own Queue(...).
 
-Two named queues, matching the two job categories this phase
-introduces (see BACKGROUND_JOBS.md §3):
+Named queues, matching the job categories (see BACKGROUND_JOBS.md §3):
   - email_queue:       password reset / verification / waitlist /
                         referral-milestone email sends
+  - push_queue:         push-notification delivery after commit
+  - badge_queue:        per-user badge evaluation, enqueued after the
+                        events that change badge inputs
+                        (services/badge_triggers.py)
   - maintenance_queue:  scheduled cleanup/alert jobs enqueued by
                         scheduler.py
 
@@ -36,6 +39,7 @@ from extensions import redis_client
 # each number was picked.
 EMAIL_JOB_TIMEOUT_SECONDS = 30          # SMTP send, generous vs. realistic send time
 PUSH_JOB_TIMEOUT_SECONDS = 30           # one FCM call
+BADGE_JOB_TIMEOUT_SECONDS = 60          # one user's badge evaluation (~tens of cheap queries)
 MAINTENANCE_JOB_TIMEOUT_SECONDS = 600   # batched DB scan/delete, see BACKGROUND_JOBS.md §3.2 batch sizing
 
 # FIX: extensions.redis_client is None whenever Redis is unreachable at
@@ -87,6 +91,12 @@ push_queue = Queue(
     "sh:1:rq:push",
     connection=_queue_connection,
     default_timeout=PUSH_JOB_TIMEOUT_SECONDS,
+)
+
+badge_queue = Queue(
+    "sh:1:rq:badges",
+    connection=_queue_connection,
+    default_timeout=BADGE_JOB_TIMEOUT_SECONDS,
 )
 
 maintenance_queue = Queue(
