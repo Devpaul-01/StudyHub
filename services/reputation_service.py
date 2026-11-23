@@ -56,6 +56,7 @@ from extensions import db
 from services.reputation_levels import get_reputation_level
 from services import notification_service
 from services import cache_service
+from services.badge_triggers import schedule_badge_check
 
 logger = logging.getLogger(__name__)
 
@@ -257,6 +258,9 @@ def award_reputation(user_id, action_key, related_type=None, related_id=None, cu
         # notify_level_up() calls db.session.add() + flush() only — it does
         # not commit, matching this function's own no-commit convention.
         notification_service.notify_level_up(user_id, new_level)
+        # Reputation-threshold badges (e.g. Reputation Master) are evaluated
+        # by a job once this transaction commits.
+        schedule_badge_check(user_id)
 
     # Live-Activity addition: expose the level-up this function was
     # already computing (leveled_up, above) to callers, as plain

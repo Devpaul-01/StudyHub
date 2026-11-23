@@ -414,3 +414,18 @@ def test_zero_custom_points_is_ignored_not_treated_as_unset(db_session, make_use
     user = make_user(reputation=5)
     assert reputation_service.award_reputation(user.id, "comment_marked_helpful", custom_points=0) is None
     assert user.reputation == 5
+
+
+def test_level_up_schedules_a_badge_check(db_session, make_user):
+    user = make_user(reputation=48)
+    with patch("services.reputation_service.notification_service.notify_level_up"), \
+         patch("services.reputation_service.schedule_badge_check") as sched:
+        reputation_service.award_reputation(user.id, "post_10_likes")      # 48 -> 53 (Newbie -> Learner)
+    sched.assert_called_once_with(user.id)
+
+
+def test_no_level_change_does_not_schedule_a_badge_check(db_session, make_user):
+    user = make_user(reputation=10)
+    with patch("services.reputation_service.schedule_badge_check") as sched:
+        reputation_service.award_reputation(user.id, "comment_marked_helpful")
+    sched.assert_not_called()
