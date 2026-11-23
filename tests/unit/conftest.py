@@ -325,3 +325,7 @@ def seeded_badges(db_session):
     from services import badge_service
     badge_service.seed_badges()
     return db_session
+
+
+# Opt-in SQLite SAVEPOINT/ROLLBACK semantics (see tests/sqlite_savepoints.py).
+from tests.sqlite_savepoints import real_savepoints  # noqa: E402,F401

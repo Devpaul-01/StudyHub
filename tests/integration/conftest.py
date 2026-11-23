@@ -670,3 +670,7 @@ def ws_client(app, ws_manager):
     for c in created:
         if c.is_connected():
             c.disconnect()
+
+
+# Opt-in SQLite SAVEPOINT/ROLLBACK semantics (see tests/sqlite_savepoints.py).
+from tests.sqlite_savepoints import real_savepoints  # noqa: E402,F401
