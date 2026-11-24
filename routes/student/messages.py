@@ -64,19 +64,19 @@ from services import counter_cache_service
 from services.rate_limit_service import limiter, RateLimitTier, user_or_ip_key, ip_key
 from services.moderation_service import message_snapshot
 
+from services.message_serializer import (
+    build_reactions_map,
+    serialize_message,
+    utc_iso,
+)
+
 messages_bp = Blueprint("student_messages", __name__)
 
 
 # ============================================================================
 # HELPER FUNCTIONS
 # ============================================================================
-def _utc_iso(dt: "datetime.datetime | None") -> str | None:
-    """Return ISO string guaranteed to end with Z so browsers parse it as UTC."""
-    if dt is None:
-        return None
-    if dt.tzinfo is None:
-        return dt.isoformat() + 'Z'
-    return dt.isoformat().replace('+00:00', 'Z')
+_utc_iso = utc_iso  # kept as an alias; see services.message_serializer
 
 
 def get_conversation_partner(conversation: dict, current_user_id: int):
@@ -938,56 +938,15 @@ def get_conversation_messages(current_user, partner_id):
             page=page, per_page=per_page, error_out=False
         )
         
-        # Format messages
-        messages_data = []
-
-        # ── Batch pre-loads (eliminates N+1 queries in the message loop) ─────
-        # Only 2 unique users exist in any DM conversation
+        # Format messages (one shared serialiser, batch-loaded reactions)
         partner_user = User.query.get(partner_id)
-        users_cache = {
-            current_user.id: current_user,
-            partner_id: partner_user
-        }
+        users_cache = {current_user.id: current_user, partner_id: partner_user}
+        reactions_map = build_reactions_map(msg.id for msg in paginated.items)
+        messages_data = [
+            serialize_message(msg, current_user.id, users_cache, reactions_map)
+            for msg in paginated.items
+        ]
 
-        # Batch load all partner reactions for this page of messages
-        page_msg_ids = [msg.id for msg in paginated.items]
-        reactions_map = {}
-        if page_msg_ids:
-            partner_reactions = MessageReaction.query.filter(
-                MessageReaction.message_id.in_(page_msg_ids),
-                MessageReaction.user_id == partner_id
-            ).all()
-            reactions_map = {r.message_id: r.reaction_type for r in partner_reactions}
-
-        for msg in paginated.items:
-            sender = users_cache.get(msg.sender_id)
-            reaction_type = reactions_map.get(msg.id)
-            messages_data.append({
-                "id": msg.id,
-                "sender_id": msg.sender_id,
-                "receiver_id": msg.receiver_id,
-                "sender": {
-                    "id": sender.id,
-                    "username": sender.username,
-                    "name": sender.name,
-                    "avatar": sender.avatar
-                } if sender else None,
-                "subject": msg.subject,
-                "body": msg.body,
-                'status': msg.status,
-                'reaction_type': reaction_type,
-                "resources": msg.resources if msg.resources else [],
-                "has_media": bool(msg.resources),
-                "media_count": len(msg.resources) if msg.resources else 0,
-                "sent_at": _utc_iso(msg.sent_at),
-                'deleted_by_sender': msg.deleted_by_sender,
-                "deleted_by_receiver": msg.deleted_by_receiver,
-                "is_read": msg.is_read,
-                "read_at": msg.read_at.isoformat() if msg.read_at else None,
-                "from_me": msg.sender_id == current_user.id,
-                "is_deleted": msg.is_deleted
-            })
-        
         # Mark messages as read (messages TO current user)
         marked_count = Message.query.filter(
             Message.sender_id == partner_id,
