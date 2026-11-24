@@ -889,12 +889,18 @@ def get_conversations(current_user):
 @token_required
 def get_conversation_messages(current_user, partner_id):
     """
-    Get messages in conversation with pagination and media support
-    
+    Get messages in conversation (newest window first, keyset-paginated).
+
     Query params:
-    - page: Page number (default: 1)
-    - per_page: Messages per page (default: 50, max: 100)
-    - since: ISO timestamp (for polling - only get new messages)
+    - limit: Messages per request (default: 50, max: 100). ``per_page`` is
+      accepted as a legacy alias.
+    - before_id: Return only messages older than this message id. Omit for
+      the newest window; pass ``pagination.next_before_id`` from the
+      previous response to load older history.
+    - since: ISO timestamp (for gap-fill - only messages newer than this)
+
+    The ``messages`` array is always in ascending (chronological) order
+    within the returned window.
     """
     try:
         # Document 2 §3.4/§4: is_blocked_check() wrapper removed — it was a
@@ -908,8 +914,11 @@ def get_conversation_messages(current_user, partner_id):
           return error_response("Must be connected to view messages", 403)
     
         
-        page = request.args.get("page", 1, type=int)
-        per_page = min(request.args.get("per_page", 50, type=int), 100)
+        limit = request.args.get("limit", type=int)
+        if limit is None:
+            limit = request.args.get("per_page", 50, type=int)
+        limit = max(1, min(limit, 100))
+        before_id = request.args.get("before_id", type=int)
         since = request.args.get("since")
         
         # Base query
@@ -929,22 +938,31 @@ def get_conversation_messages(current_user, partner_id):
         if since:
             try:
                 since_dt = datetime.datetime.fromisoformat(since.replace('Z', '+00:00'))
+                if since_dt.tzinfo is not None:
+                    # messages.sent_at is stored as naive UTC
+                    since_dt = since_dt.astimezone(datetime.timezone.utc).replace(tzinfo=None)
                 query = query.filter(Message.sent_at > since_dt)
             except ValueError:
-                pass
+                return error_response("Invalid 'since' timestamp", 422)
         
-        # Paginate
-        paginated = query.order_by(Message.sent_at.asc()).paginate(
-            page=page, per_page=per_page, error_out=False
-        )
+        if before_id:
+            query = query.filter(Message.id < before_id)
+
+        # Newest window first. Fetch one extra row to learn whether older
+        # history exists without a COUNT(*) on every call; ordering by id
+        # keeps the cursor stable even if two inserts share a sent_at.
+        window = query.order_by(Message.id.desc()).limit(limit + 1).all()
+        has_more = len(window) > limit
+        window = window[:limit]
+        window.reverse()  # chronological order for the client
         
         # Format messages (one shared serialiser, batch-loaded reactions)
         partner_user = User.query.get(partner_id)
         users_cache = {current_user.id: current_user, partner_id: partner_user}
-        reactions_map = build_reactions_map(msg.id for msg in paginated.items)
+        reactions_map = build_reactions_map(msg.id for msg in window)
         messages_data = [
             serialize_message(msg, current_user.id, users_cache, reactions_map)
-            for msg in paginated.items
+            for msg in window
         ]
 
         # Mark messages as read (messages TO current user)
@@ -1004,12 +1022,9 @@ def get_conversation_messages(current_user, partner_id):
                 "is_blocked_by_me":   is_blocked_by_me,
                 "blocked_by_partner": blocked_by_partner,
                 "pagination": {
-                    "page": page,
-                    "per_page": per_page,
-                    "total": paginated.total,
-                    "pages": paginated.pages,
-                    "has_next": paginated.has_next,
-                    "has_prev": paginated.has_prev
+                    "limit": limit,
+                    "has_more": has_more,
+                    "next_before_id": window[0].id if (window and has_more) else None,
                 }
             }
         })
