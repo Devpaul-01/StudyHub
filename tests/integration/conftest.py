@@ -624,3 +624,50 @@ def csrf_headers():
 
     return _make
 
+
+
+# --------------------------------------------------------------------------
+# WebSocket harness (direct messages)
+# --------------------------------------------------------------------------
+# The session-wide ``app`` fixture builds the Socket.IO server with the
+# Redis message_queue (REDIS_URL) which the test environment doesn't run.
+# These fixtures build a dedicated MessageWebSocketManager with no queue
+# so handlers can be driven through flask_socketio's test client.
+
+@pytest.fixture
+def ws_manager(app, fakeredis_client):
+    from services.websocket_messages import MessageWebSocketManager
+
+    previous = app.config.get("REDIS_URL")
+    app.config["REDIS_URL"] = None
+    manager = MessageWebSocketManager()
+    manager.init_app(app)
+    yield manager
+    manager.shutdown()
+    app.config["REDIS_URL"] = previous
+
+
+@pytest.fixture
+def ws_client(app, ws_manager):
+    """Return ``connect(user) -> SocketIOTestClient`` authenticated via the
+    same HttpOnly ``access_token`` cookie the browser uses."""
+    from routes.student.helpers import _build_access_token
+
+    created = []
+
+    def _connect(user):
+        flask_client = app.test_client()
+        flask_client.set_cookie(
+            "access_token", _build_access_token(user), domain="test.local"
+        )
+        sio_client = ws_manager.socketio.test_client(
+            app, flask_test_client=flask_client
+        )
+        created.append(sio_client)
+        sio_client.get_received()  # drain the connect-time events
+        return sio_client
+
+    yield _connect
+    for c in created:
+        if c.is_connected():
+            c.disconnect()
