@@ -571,7 +571,7 @@ class TestChatProviderFailure:
         class _FailingAssistant(_FakeAssistant):
             def stream_response(self, messages, has_images=False):
                 state["stream_calls"] += 1
-                yield f"data: {json.dumps({'error': 'Request timed out', 'timeout': True})}\n\n"
+                yield f"data: {json.dumps({'error': 'HTTPSConnectionPool(host=gateway.internal.example, port=443): Read timed out.', 'timeout': True})}\n\n"
 
         def _get_working_provider(needs_vision=False):
             return None if state["cooling"] else {"name": "llm-gateway"}
@@ -606,3 +606,65 @@ class TestChatProviderFailure:
         assert state["stream_calls"] == 1
         assert sum(1 for e in events if "error" in e) == 1
         assert events[-1]["type"] == "done"
+
+    def test_total_failure_persists_no_placeholder_and_leaks_no_raw_error(
+        self, client, db_session, make_user, auth_headers, csrf_headers,
+        fake_provider_and_assistant, monkeypatch,
+    ):
+        """LRN-06: a failed turn stores no fake assistant reply, undoes the
+        unanswered user turn, and never exposes upstream error text."""
+        self._install_failing_gateway(monkeypatch, fake_provider_and_assistant)
+        user = make_user()
+        conv = _conversation(db_session, user, messages=list(_PRIOR_EXCHANGE), total_messages=2)
+        conv_id = conv.id
+        headers = {**auth_headers(user), **csrf_headers(client)}
+
+        resp = client.post(
+            "/student/learnora/api/chat",
+            data={"conversation_id": str(conv_id), "message": "q"},
+            headers=headers,
+            content_type="multipart/form-data",
+        )
+
+        body = resp.get_data(as_text=True)
+        assert "gateway.internal.example" not in body
+        events = _parse_sse_events(body)
+        error_event = next(e for e in events if "error" in e)
+        assert error_event["code"] == "provider_timeout"
+        assert next(e for e in events if e.get("type") == "done")["complete"] is False
+
+        row = _load_conversation_raw(conv_id)
+        assert [m["role"] for m in row["messages"]] == ["user", "assistant"]  # prior exchange only
+        assert row["total_messages"] == 2
+        assert not any("Error: No response" in m["content"] for m in row["messages"])
+        assert "gateway.internal.example" not in json.dumps(row["messages"])
+
+    def test_read_api_hides_provider_details_and_legacy_placeholders(
+        self, client, db_session, make_user, auth_headers,
+    ):
+        user = make_user()
+        conv = _conversation(
+            db_session, user,
+            messages=[
+                {"role": "user", "content": "q", "timestamp": "2024-01-01T00:00:00", "attachments": []},
+                {
+                    "role": "assistant", "content": "[Error: No response]", "model": "m",
+                    "provider": "llm-gateway", "error": "boom host=gateway.internal.example",
+                    "timestamp": "2024-01-01T00:00:01", "is_complete": False,
+                },
+                {
+                    "role": "assistant", "content": "real answer", "model": "m", "provider": "llm-gateway",
+                    "timestamp": "2024-01-01T00:00:02", "is_complete": True, "stop_reason": "x",
+                },
+            ],
+            total_messages=3,
+        )
+        db_session.commit()
+
+        resp = client.get(f"/student/learnora/api/conversations/{conv.id}", headers=auth_headers(user))
+
+        assert resp.status_code == 200
+        msgs = resp.get_json()["data"]["messages"]
+        assert [m["content"] for m in msgs] == ["q", "real answer"]
+        for m in msgs:
+            assert not {"model", "provider", "error", "stop_reason"} & set(m)

@@ -181,6 +181,63 @@ def upload_user_files(files, user_id):
     return uploaded_files
 
 
+# LRN-06: stable, user-safe error vocabulary for the chat stream. Raw
+# provider / exception text is logged server-side and never stored or sent.
+_STREAM_ERROR_TEXT = {
+    "provider_timeout": "The AI took too long to respond. Please try again.",
+    "provider_busy": "The AI service is busy right now. Please try again shortly.",
+    "provider_unavailable": "The AI service is temporarily unavailable. Please try again.",
+    "provider_error": "Something went wrong generating a response. Please try again.",
+    "internal_error": "Something went wrong on our end. Please try again.",
+}
+
+# Content the route used to persist as a fake assistant turn after a total
+# failure. Existing rows may still contain it, so reads and prompt building
+# filter it out.
+_LEGACY_FAILURE_PLACEHOLDER = "[Error: No response]"
+
+# Keys of a stored message that are safe to return to the student.
+_PUBLIC_MESSAGE_KEYS = ("role", "content", "timestamp", "attachments", "is_complete", "is_continue")
+
+
+def _sse_event(payload):
+    return f"data: {json.dumps(payload)}\n\n"
+
+
+def _parse_sse_chunk(chunk):
+    """Return the decoded JSON object of an SSE ``data:`` chunk, else None."""
+    if not isinstance(chunk, str) or not chunk.startswith("data: "):
+        return None
+    try:
+        data = json.loads(chunk[6:])
+    except (ValueError, TypeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _stream_error_code(data):
+    if data.get("timeout"):
+        return "provider_timeout"
+    if data.get("rate_limit"):
+        return "provider_busy"
+    if data.get("http_error"):
+        return "provider_unavailable"
+    return "provider_error"
+
+
+def _is_failure_placeholder(message):
+    return (
+        isinstance(message, dict)
+        and message.get("role") == "assistant"
+        and message.get("content") == _LEGACY_FAILURE_PLACEHOLDER
+    )
+
+
+def _public_message(message):
+    """Whitelist a stored message for API output (no provider/model/error)."""
+    return {k: message[k] for k in _PUBLIC_MESSAGE_KEYS if k in message}
+
+
 def _persist_assistant_turn(
     conversation_id,
     *,
@@ -188,19 +245,25 @@ def _persist_assistant_turn(
     model,
     provider_name,
     is_complete,
-    error_message,
     error_occurred,
     stop_reason,
     input_tokens,
+    user_turn_timestamp=None,
 ):
     """
-    Persist the assistant's side of a chat turn.
+    Persist the outcome of a chat turn.
 
-    Called from a ``finally`` in chat()'s streaming generator so the reply
-    is stored on every exit path: normal completion, provider failure, an
-    unexpected exception, and a client disconnect (GeneratorExit). Opens
-    its own short transaction and never raises, because it can run while
-    the request is already being torn down.
+    Called from a ``finally`` in chat()'s streaming generator so it runs on
+    every exit path: normal completion, provider failure, an unexpected
+    exception, and a client disconnect (GeneratorExit). Opens its own short
+    transaction and never raises, because it can run while the request is
+    already being torn down.
+
+    * Some text was produced: store it as the assistant turn (partial replies
+      are flagged ``is_complete=False`` so Continue can resume them).
+    * No text at all: store NO assistant turn (LRN-06) and, when this request
+      appended the user turn, undo exactly that turn so the history never ends
+      in an unanswered question or contains a fake reply.
     """
     try:
         conv = db.session.get(AIConversation, conversation_id)
@@ -209,23 +272,35 @@ def _persist_assistant_turn(
 
         cleaned_response = clean_ai_response(full_response) if full_response else ""
 
-        assistant_msg = {
-            "role": "assistant",
-            "content": cleaned_response if cleaned_response else "[Error: No response]",
-            "model": model,
-            "provider": provider_name,
-            "timestamp": datetime.datetime.utcnow().isoformat(),
-            "is_complete": is_complete,
-            "error": error_message,
-        }
-        if stop_reason:
-            assistant_msg["stop_reason"] = stop_reason
+        if cleaned_response:
+            assistant_msg = {
+                "role": "assistant",
+                "content": cleaned_response,
+                "model": model,
+                "provider": provider_name,
+                "timestamp": datetime.datetime.utcnow().isoformat(),
+                "is_complete": is_complete,
+            }
+            if stop_reason:
+                assistant_msg["stop_reason"] = stop_reason
 
-        conv.messages.append(assistant_msg)
-        conv.total_messages += 1
-        conv.tokens_used += input_tokens + len(cleaned_response) // 4
-        conv.is_last_message_complete = is_complete
-        conv.last_incomplete_message = None if is_complete else cleaned_response
+            conv.messages.append(assistant_msg)
+            conv.total_messages += 1
+            conv.tokens_used += input_tokens + len(cleaned_response) // 4
+            conv.is_last_message_complete = is_complete
+            conv.last_incomplete_message = None if is_complete else cleaned_response
+        else:
+            msgs = conv.messages
+            if (
+                user_turn_timestamp
+                and msgs
+                and msgs[-1].get("role") == "user"
+                and msgs[-1].get("timestamp") == user_turn_timestamp
+            ):
+                msgs.pop()
+                conv.total_messages = max(0, conv.total_messages - 1)
+            conv.is_last_message_complete = True
+            conv.last_incomplete_message = None
 
         if error_occurred:
             conv.error_count += 1
@@ -499,6 +574,10 @@ def chat(current_user):
             conversation_messages_copy = list(conversation.messages[:-1]) if conversation.messages else []
         else:
             conversation_messages_copy = list(conversation.messages) if conversation.messages else []
+        # LRN-06: never replay the legacy failure placeholder to the model.
+        conversation_messages_copy = [
+            m for m in conversation_messages_copy if not _is_failure_placeholder(m)
+        ]
 
         assistant = StudyAssistant(provider, conversation_messages_copy)
         assistant.select_model(file_result["has_images"])
@@ -517,6 +596,11 @@ def chat(current_user):
 
         db.session.refresh(conversation)
 
+        # Timestamp of the user turn THIS request appended (None for a seeded
+        # reuse, whose turn already existed). Lets a total failure undo exactly
+        # that turn instead of leaving an unanswered question behind (LRN-06).
+        user_turn_timestamp = None
+
         if seeded_reuse:
             # Already stored at creation time — just bump timing, don't
             # duplicate it in conversation.messages.
@@ -532,6 +616,7 @@ def chat(current_user):
             conversation.messages.append(user_msg)
             conversation.total_messages += 1
             conversation.last_message_at = datetime.datetime.utcnow()
+            user_turn_timestamp = user_msg["timestamp"]
 
         is_first_message = (conversation.total_messages == 1)
 
@@ -571,9 +656,7 @@ def chat(current_user):
             full_response = ""
             response_complete = True
             error_occurred = False
-            error_message = None
             stop_reason = None
-            client_disconnected = False
 
             try:
                 yield f"data: {json.dumps({'type': 'start', 'model': assistant.model, 'provider': provider['name']})}\n\n"
@@ -590,15 +673,31 @@ def chat(current_user):
                     failover_needed = False
 
                     for chunk in assistant.stream_response(messages, has_images=file_result["has_images"]):
+                        data = _parse_sse_chunk(chunk)
+
+                        if data is not None and 'error' in data and 'content' not in data:
+                            # LRN-06: the raw provider/exception text goes to the
+                            # server log only. The client gets a stable code and a
+                            # fixed, user-safe message.
+                            raw_error = str(data['error'])
+                            stop_reason = _stream_error_code(data)
+                            error_occurred = True
+                            response_complete = False
+                            logger.warning(f"⚠️ Provider stream error ({stop_reason}): {raw_error}")
+                            yield _sse_event({
+                                'error': _STREAM_ERROR_TEXT[stop_reason],
+                                'code': stop_reason,
+                            })
+                            if data.get('rate_limit') or data.get('timeout') or data.get('http_error'):
+                                failover_needed = True
+                                provider_manager.mark_provider_failed(provider['name'], raw_error)
+                                provider_manager.rotate()
+                            break
+
                         yield chunk
 
-                        if not chunk.startswith("data: "):
+                        if data is None:
                             continue
-                        try:
-                            data = json.loads(chunk[6:])
-                        except Exception:
-                            continue
-
                         if 'content' in data:
                             full_response += data['content']
                         elif 'incomplete' in data:
@@ -608,15 +707,6 @@ def chat(current_user):
                         elif data.get('type') == 'model_retry':
                             # Model fallback already handled inside stream_response
                             pass
-                        elif 'error' in data:
-                            error_message = data['error']
-                            error_occurred = True
-                            response_complete = False
-                            if data.get('rate_limit') or data.get('timeout') or data.get('http_error'):
-                                failover_needed = True
-                                provider_manager.mark_provider_failed(provider['name'], error_message)
-                                provider_manager.rotate()
-                            break
 
                     # stream_response() can also give up on a provider without an
                     # error chunk (model chain exhausted, KEY_FAULT, NON_RETRYABLE).
@@ -628,12 +718,13 @@ def chat(current_user):
                         failover_needed = True
                         error_occurred = True
                         response_complete = False
-                        error_message = error_message or "provider exhausted"
-                        logger.warning(
-                            f"⚠️ Provider {provider['name']} exhausted "
-                            f"(reason: {error_message})"
-                        )
-                        provider_manager.mark_provider_failed(provider['name'], error_message)
+                        stop_reason = 'provider_unavailable'
+                        logger.warning(f"⚠️ Provider {provider['name']} exhausted")
+                        yield _sse_event({
+                            'error': _STREAM_ERROR_TEXT[stop_reason],
+                            'code': stop_reason,
+                        })
+                        provider_manager.mark_provider_failed(provider['name'], "provider exhausted")
                         provider_manager.rotate()
 
                     if not failover_needed or full_response:
@@ -657,14 +748,13 @@ def chat(current_user):
                     yield f"data: {json.dumps({'type': 'provider_switch', 'new_provider': provider['name']})}\n\n"
 
                     error_occurred = False
-                    error_message = None
+                    stop_reason = None
                     response_complete = True
 
             except GeneratorExit:
                 # LRN-02: the client went away (tab closed, network switch,
                 # proxy timeout). Whatever was generated so far is still
                 # persisted below, flagged incomplete, instead of being lost.
-                client_disconnected = True
                 response_complete = False
                 stop_reason = 'client_disconnected'
                 raise
@@ -672,7 +762,11 @@ def chat(current_user):
                 logger.error('❌ Unexpected error while streaming chat reply', exc_info=True)
                 response_complete = False
                 error_occurred = True
-                stop_reason = stop_reason or 'internal_error'
+                stop_reason = 'internal_error'
+                yield _sse_event({
+                    'error': _STREAM_ERROR_TEXT['internal_error'],
+                    'code': 'internal_error',
+                })
             finally:
                 _persist_assistant_turn(
                     conversation_id,
@@ -680,10 +774,10 @@ def chat(current_user):
                     model=assistant.model,
                     provider_name=provider['name'],
                     is_complete=response_complete,
-                    error_message=error_message,
                     error_occurred=error_occurred,
                     stop_reason=stop_reason,
                     input_tokens=handler.total_tokens,
+                    user_turn_timestamp=user_turn_timestamp,
                 )
 
             done_payload = {
@@ -693,6 +787,8 @@ def chat(current_user):
                 'can_continue': not response_complete and not error_occurred,
                 'provider': provider['name']
             }
+            if error_occurred and stop_reason:
+                done_payload['code'] = stop_reason
             yield f"data: {json.dumps(done_payload)}\n\n"
 
         return Response(
@@ -871,7 +967,10 @@ def get_conversation(current_user, conversation_id):
         page = request.args.get("page", 1, type=int)
         per_page = min(request.args.get("per_page", 20, type=int), 100)
 
-        all_messages = conversation.messages or []
+        all_messages = [
+            _public_message(m) for m in (conversation.messages or [])
+            if not _is_failure_placeholder(m)
+        ]
         total_count = len(all_messages)
 
         end_idx = max(0, total_count - (page - 1) * per_page)
