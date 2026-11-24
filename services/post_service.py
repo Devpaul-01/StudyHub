@@ -59,6 +59,7 @@ from extensions import db
 from services.post_validation import MAX_MENTIONS
 from services import notification_service
 from services.cache_service import cached
+from services.time_utils import utc_today
 
 
 def extract_public_id(url):
@@ -278,7 +279,7 @@ def update_user_activity(user_id, activity_type):
     so concurrent increments are not lost. The day is the UTC date, like every
     other timestamp in the app.
     """
-    today = datetime.datetime.utcnow().date()
+    today = utc_today()
 
     dialect = db.engine.dialect.name
     values = dict(
