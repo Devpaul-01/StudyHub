@@ -572,119 +572,94 @@ def chat(current_user):
             response_complete = True
             error_occurred = False
             error_message = None
-            retries = 0
-            max_retries = 3
-
             stop_reason = None
             client_disconnected = False
 
             try:
                 yield f"data: {json.dumps({'type': 'start', 'model': assistant.model, 'provider': provider['name']})}\n\n"
 
-                while retries < max_retries:
-                    error_in_stream = False
+                # LRN-03: bounded provider failover. The previous loop re-entered
+                # the same gateway up to 3 times right after cooling it down,
+                # pinning a worker for up to 3 x the stream timeout. A retry now
+                # happens only when a *different*, non-cooling provider exists
+                # and nothing has been streamed to the client yet (a partial
+                # reply cannot be spliced onto another provider's output).
+                tried_providers = {provider['name']}
+
+                while True:
+                    failover_needed = False
 
                     for chunk in assistant.stream_response(messages, has_images=file_result["has_images"]):
                         yield chunk
 
-                        if chunk.startswith("data: "):
-                            try:
-                                data = json.loads(chunk[6:])
+                        if not chunk.startswith("data: "):
+                            continue
+                        try:
+                            data = json.loads(chunk[6:])
+                        except Exception:
+                            continue
 
-                                if 'content' in data:
-                                    full_response += data['content']
-                                elif 'incomplete' in data:
-                                    response_complete = False
-                                elif 'complete' in data:
-                                    response_complete = data['complete']
-                                elif data.get('type') == 'model_retry':
-                                    # Model fallback already handled inside stream_response
-                                    pass
-                                elif 'error' in data:
-                                    error_message = data['error']
-                                    error_occurred = True
-
-                                    if data.get('rate_limit') or data.get('timeout') or data.get('http_error'):
-                                        error_in_stream = True
-                                        provider_manager.mark_provider_failed(provider['name'], error_message)
-                                        provider_manager.rotate()
-
-                                        next_provider = provider_manager.get_working_provider(
-                                            needs_vision=file_result["has_images"]
-                                        )
-
-                                        if next_provider and retries < max_retries - 1:
-                                            logger.info(f"🔄 Switching provider to {next_provider['name']}...")
-                                            provider = next_provider
-                                            assistant.provider = next_provider
-                                            assistant.select_model(file_result["has_images"])
-
-                                            yield f"data: {json.dumps({'type': 'provider_switch', 'new_provider': provider['name']})}\n\n"
-
-                                            retries += 1
-                                            error_occurred = False
-                                            error_message = None
-                                            break
-                                        else:
-                                            # Learnora Chat Audit — Issue 4: retries
-                                            # must be incremented here too — this is
-                                            # a failed attempt (no fallback provider
-                                            # available, or the retry budget is
-                                            # already spent). Previously this branch
-                                            # left retries unchanged while also
-                                            # setting error_in_stream=True, which
-                                            # skips the loop's only other exit check
-                                            # below — the while loop would then
-                                            # re-enter and keep retrying the same
-                                            # already-failing provider with no bound
-                                            # and no backoff.
-                                            retries += 1
-                                            response_complete = False
-                                            break
-                                    else:
-                                        response_complete = False
-                                        break
-                            except Exception:
-                                pass
-
-                    if not error_in_stream:
-                        # Also check if stream_response exhausted all models in the provider
-                        # (model-not-found failures that never produced a stream error chunk) —
-                        # OR gave up on this provider entirely for a KEY_FAULT / PROVIDER_TRANSIENT /
-                        # NON_RETRYABLE header-stage failure. StudyAssistant.stream_response now sets
-                        # _provider_exhausted for all of these (previously only a fully-exhausted
-                        # model list set it), so this branch covers e.g. a 402 payment-required
-                        # error that never even got here as a mid-stream 'error' chunk.
-                        if getattr(assistant, '_provider_exhausted', False) and not full_response:
-                            exhaustion_reason = error_message or "provider exhausted (see server logs for classified error category)"
-                            logger.warning(
-                                f"⚠️ Provider {provider['name']} exhausted — forcing provider switch "
-                                f"(reason: {exhaustion_reason})"
-                            )
-                            provider_manager.mark_provider_failed(provider['name'], exhaustion_reason)
-                            provider_manager.rotate()
-
-                            next_provider = provider_manager.get_working_provider(
-                                needs_vision=file_result["has_images"]
-                            )
-
-                            if next_provider and retries < max_retries - 1:
-                                logger.info(f"🔄 Switching provider to {next_provider['name']} after model exhaustion...")
-                                provider = next_provider
-                                assistant.provider = next_provider
-                                assistant.select_model(file_result["has_images"])
-                                assistant._provider_exhausted = False
-
-                                yield f"data: {json.dumps({'type': 'provider_switch', 'new_provider': provider['name']})}\n\n"
-
-                                retries += 1
-                                error_occurred = False
-                                error_message = None
-                            else:
-                                response_complete = False
-                                break
-                        else:
+                        if 'content' in data:
+                            full_response += data['content']
+                        elif 'incomplete' in data:
+                            response_complete = False
+                        elif 'complete' in data:
+                            response_complete = data['complete']
+                        elif data.get('type') == 'model_retry':
+                            # Model fallback already handled inside stream_response
+                            pass
+                        elif 'error' in data:
+                            error_message = data['error']
+                            error_occurred = True
+                            response_complete = False
+                            if data.get('rate_limit') or data.get('timeout') or data.get('http_error'):
+                                failover_needed = True
+                                provider_manager.mark_provider_failed(provider['name'], error_message)
+                                provider_manager.rotate()
                             break
+
+                    # stream_response() can also give up on a provider without an
+                    # error chunk (model chain exhausted, KEY_FAULT, NON_RETRYABLE).
+                    if (
+                        not failover_needed
+                        and getattr(assistant, '_provider_exhausted', False)
+                        and not full_response
+                    ):
+                        failover_needed = True
+                        error_occurred = True
+                        response_complete = False
+                        error_message = error_message or "provider exhausted"
+                        logger.warning(
+                            f"⚠️ Provider {provider['name']} exhausted "
+                            f"(reason: {error_message})"
+                        )
+                        provider_manager.mark_provider_failed(provider['name'], error_message)
+                        provider_manager.rotate()
+
+                    if not failover_needed or full_response:
+                        break
+
+                    next_provider = provider_manager.get_working_provider(
+                        needs_vision=file_result["has_images"]
+                    )
+                    if not next_provider or next_provider['name'] in tried_providers:
+                        # Nothing different to switch to (e.g. the single gateway
+                        # is now cooling): stop instead of hammering it again.
+                        break
+
+                    logger.info(f"🔄 Switching provider to {next_provider['name']}...")
+                    provider = next_provider
+                    tried_providers.add(provider['name'])
+                    assistant.provider = next_provider
+                    assistant.select_model(file_result["has_images"])
+                    assistant._provider_exhausted = False
+
+                    yield f"data: {json.dumps({'type': 'provider_switch', 'new_provider': provider['name']})}\n\n"
+
+                    error_occurred = False
+                    error_message = None
+                    response_complete = True
+
             except GeneratorExit:
                 # LRN-02: the client went away (tab closed, network switch,
                 # proxy timeout). Whatever was generated so far is still

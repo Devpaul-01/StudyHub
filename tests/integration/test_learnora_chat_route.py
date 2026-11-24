@@ -562,3 +562,47 @@ class TestChatPersistenceOnDisconnect:
         assert "chunk49" not in partial["content"]
         assert row["total_messages"] == 4
         assert row["is_last_message_complete"] is False
+
+
+class TestChatProviderFailure:
+    def _install_failing_gateway(self, monkeypatch, learnora_module):
+        state = {"cooling": False, "stream_calls": 0}
+
+        class _FailingAssistant(_FakeAssistant):
+            def stream_response(self, messages, has_images=False):
+                state["stream_calls"] += 1
+                yield f"data: {json.dumps({'error': 'Request timed out', 'timeout': True})}\n\n"
+
+        def _get_working_provider(needs_vision=False):
+            return None if state["cooling"] else {"name": "llm-gateway"}
+
+        def _mark_failed(*a, **kw):
+            state["cooling"] = True
+
+        monkeypatch.setattr(learnora_module, "StudyAssistant", _FailingAssistant)
+        monkeypatch.setattr(learnora_module.provider_manager, "get_working_provider", _get_working_provider)
+        monkeypatch.setattr(learnora_module.provider_manager, "mark_provider_failed", _mark_failed)
+        return state
+
+    def test_cooling_gateway_is_called_once_not_three_times(
+        self, client, db_session, make_user, auth_headers, csrf_headers,
+        fake_provider_and_assistant, monkeypatch,
+    ):
+        """LRN-03: after the gateway fails and starts cooling, the route must
+        stop instead of re-calling it."""
+        state = self._install_failing_gateway(monkeypatch, fake_provider_and_assistant)
+        user = make_user()
+        conv = _conversation(db_session, user, messages=list(_PRIOR_EXCHANGE), total_messages=2)
+        headers = {**auth_headers(user), **csrf_headers(client)}
+
+        resp = client.post(
+            "/student/learnora/api/chat",
+            data={"conversation_id": str(conv.id), "message": "q"},
+            headers=headers,
+            content_type="multipart/form-data",
+        )
+
+        events = _parse_sse_events(resp.get_data(as_text=True))
+        assert state["stream_calls"] == 1
+        assert sum(1 for e in events if "error" in e) == 1
+        assert events[-1]["type"] == "done"
