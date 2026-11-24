@@ -508,3 +508,57 @@ class TestChatStreaming:
         if isinstance(last_reset, str):
             last_reset = datetime.date.fromisoformat(last_reset)
         assert last_reset == datetime.date.today()
+
+
+# ============================================================================
+# Reliability: persistence on disconnect / failure (LRN-02, LRN-03, LRN-06, LRN-07)
+# ============================================================================
+
+_PRIOR_EXCHANGE = [
+    {"role": "user", "content": "prior question", "timestamp": "2024-01-01T00:00:00", "attachments": [], "is_continue": False},
+    {"role": "assistant", "content": "prior answer", "timestamp": "2024-01-01T00:00:01", "is_complete": True},
+]
+
+
+class _LongAssistant(_FakeAssistant):
+    """Streams many chunks so a test can disconnect part-way through."""
+
+    def stream_response(self, messages, has_images=False):
+        for i in range(50):
+            yield f"data: {json.dumps({'content': f'chunk{i} '})}\n\n"
+        yield f"data: {json.dumps({'complete': True})}\n\n"
+
+
+class TestChatPersistenceOnDisconnect:
+    def test_disconnect_mid_stream_persists_partial_reply(
+        self, client, db_session, make_user, auth_headers, csrf_headers,
+        fake_provider_and_assistant, monkeypatch,
+    ):
+        """LRN-02: closing the connection mid-stream must not lose the reply."""
+        monkeypatch.setattr(fake_provider_and_assistant, "StudyAssistant", _LongAssistant)
+        user = make_user()
+        conv = _conversation(db_session, user, messages=list(_PRIOR_EXCHANGE), total_messages=2)
+        conv_id = conv.id
+        headers = {**auth_headers(user), **csrf_headers(client)}
+
+        resp = client.post(
+            "/student/learnora/api/chat",
+            data={"conversation_id": str(conv_id), "message": "explain recursion"},
+            headers=headers,
+            content_type="multipart/form-data",
+            buffered=False,
+        )
+        it = iter(resp.response)
+        for _ in range(4):  # 'start' + 3 content chunks, then the user "closes the tab"
+            next(it)
+        resp.close()
+
+        row = _load_conversation_raw(conv_id)
+        roles = [m["role"] for m in row["messages"]]
+        assert roles == ["user", "assistant", "user", "assistant"]
+        partial = row["messages"][-1]
+        assert partial["is_complete"] is False
+        assert partial["content"].startswith("chunk0")
+        assert "chunk49" not in partial["content"]
+        assert row["total_messages"] == 4
+        assert row["is_last_message_complete"] is False
