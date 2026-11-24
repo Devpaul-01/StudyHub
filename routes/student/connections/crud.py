@@ -291,6 +291,7 @@ def broadcast_help_request(current_user):
                         related_type='help_request',
                         related_id=help_request_id,
                         link=HELP_REQUEST_LINK.format(id=help_request_id),
+                        actor_id=current_user.id,
                     )
 
             notify_after_commit(_notify_targets)
@@ -464,6 +465,7 @@ def volunteer_for_help(current_user, request_id):
                 related_type='help_request',
                 related_id=request_id,
                 link=HELP_REQUEST_LINK.format(id=request_id),
+                actor_id=current_user.id,
             )
 
             # Real-time delivery across instances goes through
