@@ -15,6 +15,7 @@ from models import (
 from extensions import db
 from errors import ValidationError
 from services import cache_service
+from services import badge_service
 from services.onboarding_service import (
     CLASS_LEVELS, LEARNING_STYLES, MAX_DEPARTMENT_LENGTH, MAX_NAME_LENGTH,
     MAX_SUBJECT_LENGTH, MAX_SUBJECTS, STUDY_PREFERENCES,
@@ -830,7 +831,7 @@ def view_profile(current_user, username):
             UserBadge.query
             .filter_by(user_id=user.id)
             .join(Badge)
-            .order_by(UserBadge.is_featured.desc(), Badge.rarity.desc())
+            .order_by(UserBadge.is_featured.desc(), badge_service.rarity_rank_expr().desc())
             .limit(6)
             .all()
         )
