@@ -249,6 +249,7 @@ def _persist_assistant_turn(
     stop_reason,
     input_tokens,
     user_turn_timestamp=None,
+    refund_quota_for=None,
 ):
     """
     Persist the outcome of a chat turn.
@@ -263,7 +264,11 @@ def _persist_assistant_turn(
       are flagged ``is_complete=False`` so Continue can resume them).
     * No text at all: store NO assistant turn (LRN-06) and, when this request
       appended the user turn, undo exactly that turn so the history never ends
-      in an unanswered question or contains a fake reply.
+      in an unanswered question or contains a fake reply. The daily quota
+      charge taken when the request started is refunded (LRN-07):
+      ``refund_quota_for=(user_id, charge_date)``. The refund is a single
+      atomic UPDATE guarded by the charge date, so it can never touch a
+      later day's counter or push the counter below zero.
     """
     try:
         conv = db.session.get(AIConversation, conversation_id)
@@ -301,6 +306,18 @@ def _persist_assistant_turn(
                 conv.total_messages = max(0, conv.total_messages - 1)
             conv.is_last_message_complete = True
             conv.last_incomplete_message = None
+
+            if refund_quota_for:
+                refund_user_id, charge_date = refund_quota_for
+                db.session.execute(
+                    db.update(AIUsageQuota)
+                    .where(
+                        AIUsageQuota.user_id == refund_user_id,
+                        AIUsageQuota.last_reset_date == charge_date,
+                        AIUsageQuota.daily_messages_used > 0,
+                    )
+                    .values(daily_messages_used=AIUsageQuota.daily_messages_used - 1)
+                )
 
         if error_occurred:
             conv.error_count += 1
@@ -596,6 +613,8 @@ def chat(current_user):
 
         db.session.refresh(conversation)
 
+        current_user_id = current_user.id
+
         # Timestamp of the user turn THIS request appended (None for a seeded
         # reuse, whose turn already existed). Lets a total failure undo exactly
         # that turn instead of leaving an unanswered question behind (LRN-06).
@@ -620,7 +639,12 @@ def chat(current_user):
 
         is_first_message = (conversation.total_messages == 1)
 
-        quota.daily_messages_used += 1
+        # LRN-07: a message is charged up front (so concurrent requests can't
+        # overshoot) but refunded when no reply text is produced. Continuing a
+        # truncated answer is the same message, so it is not charged.
+        quota_charged = not is_continue
+        if quota_charged:
+            quota.daily_messages_used += 1
         quota.last_message_time = datetime.datetime.utcnow()
 
         db.session.commit()
@@ -778,6 +802,7 @@ def chat(current_user):
                     stop_reason=stop_reason,
                     input_tokens=handler.total_tokens,
                     user_turn_timestamp=user_turn_timestamp,
+                    refund_quota_for=(current_user_id, today) if quota_charged else None,
                 )
 
             done_payload = {

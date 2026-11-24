@@ -562,6 +562,8 @@ class TestChatPersistenceOnDisconnect:
         assert "chunk49" not in partial["content"]
         assert row["total_messages"] == 4
         assert row["is_last_message_complete"] is False
+        # A partial answer WAS delivered, so the quota charge stays (LRN-07).
+        assert _load_quota_raw(user.id)["daily_messages_used"] == 1
 
 
 class TestChatProviderFailure:
@@ -638,6 +640,73 @@ class TestChatProviderFailure:
         assert row["total_messages"] == 2
         assert not any("Error: No response" in m["content"] for m in row["messages"])
         assert "gateway.internal.example" not in json.dumps(row["messages"])
+
+    def test_total_failure_refunds_the_quota_charge(
+        self, client, db_session, make_user, auth_headers, csrf_headers,
+        fake_provider_and_assistant, monkeypatch,
+    ):
+        """LRN-07: nothing was delivered, so nothing is charged."""
+        from models import AIUsageQuota
+
+        self._install_failing_gateway(monkeypatch, fake_provider_and_assistant)
+        user = make_user()
+        conv = _conversation(db_session, user, messages=list(_PRIOR_EXCHANGE), total_messages=2)
+        db_session.add(AIUsageQuota(user_id=user.id, daily_messages_limit=5, daily_messages_used=3))
+        db_session.commit()
+        headers = {**auth_headers(user), **csrf_headers(client)}
+
+        client.post(
+            "/student/learnora/api/chat",
+            data={"conversation_id": str(conv.id), "message": "q"},
+            headers=headers,
+            content_type="multipart/form-data",
+        ).get_data()
+
+        assert _load_quota_raw(user.id)["daily_messages_used"] == 3
+
+    def test_failure_without_a_preexisting_quota_row_ends_at_zero(
+        self, client, db_session, make_user, auth_headers, csrf_headers,
+        fake_provider_and_assistant, monkeypatch,
+    ):
+        self._install_failing_gateway(monkeypatch, fake_provider_and_assistant)
+        user = make_user()
+        conv = _conversation(db_session, user, messages=list(_PRIOR_EXCHANGE), total_messages=2)
+        headers = {**auth_headers(user), **csrf_headers(client)}
+
+        client.post(
+            "/student/learnora/api/chat",
+            data={"conversation_id": str(conv.id), "message": "q"},
+            headers=headers,
+            content_type="multipart/form-data",
+        ).get_data()
+
+        assert _load_quota_raw(user.id)["daily_messages_used"] == 0
+
+    def test_continue_is_not_charged(
+        self, client, db_session, make_user, auth_headers, csrf_headers,
+        fake_provider_and_assistant,
+    ):
+        from models import AIUsageQuota
+
+        user = make_user()
+        conv = _conversation(
+            db_session, user, messages=list(_PRIOR_EXCHANGE), total_messages=2,
+            is_last_message_complete=False, last_incomplete_message="prior ans",
+        )
+        db_session.add(AIUsageQuota(user_id=user.id, daily_messages_limit=5, daily_messages_used=2))
+        db_session.commit()
+        headers = {**auth_headers(user), **csrf_headers(client)}
+
+        resp = client.post(
+            "/student/learnora/api/chat",
+            data={"conversation_id": str(conv.id), "message": "continue", "is_continue": "true"},
+            headers=headers,
+            content_type="multipart/form-data",
+        )
+
+        assert resp.status_code == 200
+        resp.get_data()
+        assert _load_quota_raw(user.id)["daily_messages_used"] == 2
 
     def test_read_api_hides_provider_details_and_legacy_placeholders(
         self, client, db_session, make_user, auth_headers,
