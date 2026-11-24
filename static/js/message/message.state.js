@@ -205,9 +205,12 @@ export function isBlockedByCurrentPartner() {
 // MESSAGES
 // ============================================================================
 
-export function setMessages(messages, append = false) {
+export function setMessages(messages, append = false, hasMore = null) {
   if (append) {
-    messageState.messages = [...messages, ...messageState.messages];
+    // Older history is prepended; skip anything already held (e.g. a live
+    // message that arrived while the request was in flight).
+    const known = new Set(messageState.messages.map(m => m.id));
+    messageState.messages = [...messages.filter(m => !known.has(m.id)), ...messageState.messages];
   } else {
     messageState.messages = messages;
   }
@@ -215,13 +218,13 @@ export function setMessages(messages, append = false) {
   messageState.messagesLoaded = true;
   messageState.isLoadingMessages = false;
 
-  if (messages.length > 0) {
-    messageState.oldestMessageId = messages[0].id;
+  if (messageState.messages.length > 0) {
+    messageState.oldestMessageId = messageState.messages[0].id;
   }
 
-  // No pagination — if fewer than max, mark as done
-  if (messages.length < 50) {
-    messageState.hasMoreMessages = false;
+  // The server is authoritative about whether older history exists.
+  if (hasMore !== null) {
+    messageState.hasMoreMessages = hasMore;
   }
 }
 

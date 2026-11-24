@@ -52,7 +52,7 @@ export async function handleOpenConversation(target) {
     const isBlockedByMe     = result.is_blocked_by_me  ?? false;
     const blockedByPartner  = result.blocked_by_partner ?? false;
 
-    messageState.setMessages(messages);
+    messageState.setMessages(messages, false, result.has_more ?? false);
 
     // ── Sync block status into state immediately ───────────────────────────
     // updateConversation now also keeps currentConversation in sync (fixed above)
@@ -568,5 +568,44 @@ function _applyBlockedUI() {
   } else {
     // Not blocked — make sure input footer is in its normal state
     render.restoreMessageInput();
+  }
+}
+
+
+// ============================================================================
+// LOAD OLDER HISTORY (scroll to top)
+// ============================================================================
+
+let _loadingOlder = false;
+
+export async function handleLoadOlderMessages() {
+  if (_loadingOlder) return;
+  if (!messageState.canLoadMoreMessages()) return;
+
+  const partnerId = messageState.getCurrentPartnerId?.() ?? messageState.messageState.currentPartnerId;
+  const beforeId = messageState.messageState.oldestMessageId;
+  if (!partnerId || !beforeId) return;
+
+  _loadingOlder = true;
+  try {
+    const result = await messageApi.fetchMessageHistory(partnerId, { before_id: beforeId });
+    // The user may have switched conversation while the request was running.
+    if (messageState.messageState.currentPartnerId !== partnerId) return;
+
+    const container = document.getElementById('messages-list');
+    const previousHeight = container ? container.scrollHeight : 0;
+    const previousTop = container ? container.scrollTop : 0;
+
+    messageState.setMessages(result.messages ?? [], true, result.has_more ?? false);
+    render.renderMessageList();
+
+    // Keep the viewport anchored on what the user was reading.
+    if (container) {
+      container.scrollTop = previousTop + (container.scrollHeight - previousHeight);
+    }
+  } catch (error) {
+    console.error('Failed to load older messages:', error);
+  } finally {
+    _loadingOlder = false;
   }
 }

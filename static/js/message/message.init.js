@@ -13,6 +13,7 @@ import * as messageApi   from './message.api.js';
 import * as messageState from './message.state.js';
 import { messageWS }     from './message.websocket.js';
 import * as render       from './message.render.js';
+import { handleLoadOlderMessages } from './message.events.js';
 import { watchNetworkStatus, isOnline } from './message.utils.js';
 
 const _toast = (msg, type) => { const fn = window.showToast || globalThis.showToast; fn?.(msg, type); };
@@ -22,6 +23,15 @@ const _toast = (msg, type) => { const fn = window.showToast || globalThis.showTo
 // ============================================================================
 
 let isInitialized = false;
+
+// Scroll events don't bubble, so listen in the capture phase once and react
+// only to the message list reaching the top.
+document.addEventListener('scroll', (e) => {
+  const el = e.target;
+  if (el && el.id === 'messages-list' && el.scrollTop < 80) {
+    handleLoadOlderMessages();
+  }
+}, true);
 
 export async function initializeMessaging() {
   // Prevent re-initialization

@@ -46,7 +46,7 @@ export async function fetchConversations() {
 /**
  * Fetch message history with a specific partner.
  * @param {number} partnerId
- * @param {object} params  – e.g. { before, limit }
+ * @param {object} params  – e.g. { before_id, limit }
  */
 export async function fetchMessageHistory(partnerId, params = {}) {
   try {
@@ -55,6 +55,8 @@ export async function fetchMessageHistory(partnerId, params = {}) {
       messages:          response.data.messages,
       is_blocked_by_me:  response.data.is_blocked_by_me  ?? false,
       blocked_by_partner: response.data.blocked_by_partner ?? false,
+      has_more:          response.data.pagination?.has_more ?? false,
+      next_before_id:    response.data.pagination?.next_before_id ?? null,
     };
     
   } catch (error) {
