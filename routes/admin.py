@@ -128,7 +128,7 @@ def admin_trigger_reconciliation(current_user):
             "drifts_found": len(report.drifts_found),
             "corrected_count": report.corrected_count,
             "alerted_only_count": report.alerted_only_count,
-            "checked_at": report.checked_at.isoformat(),
+            "checked_at": _iso_utc(report.checked_at),
         }
     })
 
@@ -155,6 +155,20 @@ from models import db, PostReport, MessageReport, UserWarning, User, Post, Messa
 from datetime import datetime
 
 
+def _iso_utc(value):
+    """ISO-8601 with an explicit UTC marker.
+
+    The models store naive UTC datetimes. A string without an offset is
+    parsed by browsers as *local* time, which shifted every timestamp in
+    the panel by the viewer's UTC offset.
+    """
+    if value is None:
+        return None
+    if value.tzinfo is not None:
+        return value.isoformat()
+    return value.isoformat() + "Z"
+
+
 def _report_to_dict(report, content_type):
     reporter = User.query.get(report.reported_by)
     reviewer = User.query.get(report.reviewed_by) if report.reviewed_by else None
@@ -164,8 +178,8 @@ def _report_to_dict(report, content_type):
         "reason": report.reason,
         "description": report.description,
         "status": report.status,
-        "reported_at": report.reported_at.isoformat() if report.reported_at else None,
-        "reviewed_at": report.reviewed_at.isoformat() if report.reviewed_at else None,
+        "reported_at": _iso_utc(report.reported_at),
+        "reviewed_at": _iso_utc(report.reviewed_at),
         "action_taken": report.action_taken,
         "review_notes": report.review_notes,
         "reporter": {
@@ -340,7 +354,7 @@ def issue_warning(current_user):
 
         return success_response("Warning issued", data={
             "id": warning.id, "user_id": user_id, "severity": severity,
-            "issued_at": warning.issued_at.isoformat(),
+            "issued_at": _iso_utc(warning.issued_at),
         }), 201
     except Exception as e:
         db.session.rollback()
@@ -367,7 +381,7 @@ def get_user_warnings(current_user, user_id):
             "id": w.id, "reason": w.reason, "description": w.description,
             "severity": w.severity, "issued_by": w.issued_by,
             "related_type": w.related_type, "related_id": w.related_id,
-            "is_active": w.is_active, "issued_at": w.issued_at.isoformat(),
+            "is_active": w.is_active, "issued_at": _iso_utc(w.issued_at),
         } for w in warnings],
         "total": len(warnings),
     })
