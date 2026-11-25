@@ -196,8 +196,8 @@ def _clear_google_oauth_session():
     session.pop("google_proof_at", None)
 
 
-# record_activity/update_login_streak/_get_or_create_today_activity/
-# _record_login_and_commit now live in services/auth_service.py
+# record_activity/update_login_streak/
+# record_login_and_commit now live in services/auth_service.py
 # (Document 2 §3.10). auth.py's routes call auth_service.record_activity(...)
 # and auth_service.record_login_and_commit(...) directly.
 

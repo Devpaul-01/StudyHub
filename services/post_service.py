@@ -60,6 +60,7 @@ from services.post_validation import MAX_MENTIONS
 from services import notification_service
 from services.cache_service import cached
 from services.time_utils import utc_today
+from services.daily_activity_service import record_daily_activity
 
 
 def extract_public_id(url):
@@ -269,49 +270,25 @@ _ACTIVITY_DELTAS = {
 
 def update_user_activity(user_id, activity_type):
     """
-    Update or create the user's daily activity record (activity heatmap and
-    streak tracking).
+    Add one unit of activity to today's (UTC) row for the user. Used for the
+    activity heatmap and streak tracking.
 
-    Concurrency-safe: the row is created with INSERT ... ON CONFLICT DO
-    NOTHING (the table has UNIQUE(user_id, activity_date)), so two requests
-    that are both "the first activity of the day" cannot make one of them fail
-    with an IntegrityError, and the counters are bumped with relative UPDATEs
-    so concurrent increments are not lost. The day is the UTC date, like every
-    other timestamp in the app.
+    Delegates to services/daily_activity_service.record_daily_activity, the
+    single writer for the user_activity table (shared with the login path):
+    one atomic INSERT ... ON CONFLICT DO UPDATE inside a savepoint, so
+    concurrent "first activity of the day" requests cannot collide, increments
+    are not lost, and a bookkeeping failure can never fail the post/comment it
+    is attached to. Activity types without a delta only ensure the row exists.
+
+    Does not commit. Returns the row, or None if bookkeeping failed.
     """
-    today = utc_today()
-
-    dialect = db.engine.dialect.name
-    values = dict(
-        user_id=user_id, activity_date=today, posts_created=0, comments_created=0,
-        threads_joined=0, messages_sent=0, helpful_count=0, activity_score=0,
-    )
-    if dialect == "postgresql":
-        from sqlalchemy.dialects.postgresql import insert as dialect_insert
-    elif dialect == "sqlite":
-        from sqlalchemy.dialects.sqlite import insert as dialect_insert
-    else:  # pragma: no cover - other dialects: best effort
-        dialect_insert = None
-
-    if dialect_insert is not None:
-        db.session.execute(
-            dialect_insert(UserActivity).values(**values)
-            .on_conflict_do_nothing(index_elements=["user_id", "activity_date"])
-        )
-    elif not UserActivity.query.filter_by(user_id=user_id, activity_date=today).first():
-        db.session.add(UserActivity(**values))
-        db.session.flush()
-
     delta = _ACTIVITY_DELTAS.get(activity_type)
-    if delta:
-        column, points = delta
-        col = getattr(UserActivity, column)
-        UserActivity.query.filter_by(user_id=user_id, activity_date=today).update({
-            column: db.func.coalesce(col, 0) + 1,
-            UserActivity.activity_score: db.func.coalesce(UserActivity.activity_score, 0) + points,
-        }, synchronize_session=False)
-
-    return UserActivity.query.filter_by(user_id=user_id, activity_date=today).first()
+    return record_daily_activity(
+        user_id,
+        activity_type if delta else None,
+        score=delta[1] if delta else 0,
+        today=utc_today(),
+    )
 
 
 # How many distinct tags the cached ranking keeps. The cache entry therefore

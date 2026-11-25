@@ -31,6 +31,7 @@ from models import User, UserActivity
 from services.badge_triggers import schedule_badge_check
 from extensions import db
 from services.time_utils import utc_today
+from services.daily_activity_service import record_daily_activity
 
 logger = logging.getLogger(__name__)
 
@@ -44,44 +45,6 @@ PENDING_PIN = "PENDING_VERIFICATION"
 # DAILY ACTIVITY RECORDING
 # ============================================================================
 
-# Maps an activity_type to the specific counter column it should bump, in
-# addition to the generic activity_score used by the heatmap.
-_ACTIVITY_COUNTER_FIELDS = {
-    "post": "posts_created",
-    "comment": "comments_created",
-    "message": "messages_sent",
-    "helpful": "helpful_count",
-}
-
-
-def _get_or_create_today_activity(user_id: int, today: datetime.date | None = None) -> UserActivity:
-    """
-    Get (or create) the UserActivity row for `user_id` for today's date.
-
-    `today` should be a date derived from UTC — never
-    datetime.date.today(), which uses the server's *local* clock and will
-    disagree with `last_active` (stored in UTC), causing streaks/activity
-    rows to fall on the wrong day near midnight.
-
-    Does not commit — caller is responsible for committing the session.
-    """
-    if today is None:
-        today = utc_today()
-    activity = UserActivity.query.filter_by(user_id=user_id, activity_date=today).first()
-    if not activity:
-        activity = UserActivity(
-            user_id=user_id,
-            activity_date=today,
-            activity_score=0,
-            posts_created=0,
-            comments_created=0,
-            messages_sent=0,
-            helpful_count=0,
-        )
-        db.session.add(activity)
-    return activity
-
-
 def record_activity(user_id: int, activity_type: str, score: int = 1, today: datetime.date | None = None):
     """
     Record one unit of activity for the analytics/heatmap system.
@@ -94,21 +57,15 @@ def record_activity(user_id: int, activity_type: str, score: int = 1, today: dat
     this request, so the activity row and the streak never disagree about
     which calendar day "today" is.
 
+    The write is an atomic upsert inside a savepoint (see
+    services/daily_activity_service.py), so concurrent requests cannot
+    collide on the unique constraint or lose increments, and a failure
+    here never poisons the caller's transaction (returns None).
+
     Does not commit — caller should commit alongside any other changes in
     the same request.
     """
-    try:
-        activity = _get_or_create_today_activity(user_id, today=today)
-        activity.activity_score += score
-
-        counter_field = _ACTIVITY_COUNTER_FIELDS.get(activity_type)
-        if counter_field:
-            setattr(activity, counter_field, getattr(activity, counter_field) + 1)
-
-        return activity
-    except Exception as e:
-        logger.error(f"record_activity error ({activity_type}, user {user_id}): {str(e)}")
-        return None
+    return record_daily_activity(user_id, activity_type, score=score, today=today)
 
 
 def update_login_streak(user: User, now: datetime.datetime | None = None) -> None:
@@ -149,12 +106,11 @@ def record_login_and_commit(user: User) -> User:
     automatically if a concurrent request (e.g. a double-clicked login
     button) already inserted today's UserActivity row first.
 
-    UserActivity has a UniqueConstraint('user_id', 'activity_date'). The
-    get-or-create in _get_or_create_today_activity is a check-then-insert
-    with no row lock, so two simultaneous logins for the same user on the
-    same day can both decide "no row yet" and both try to insert one. The
-    loser's commit fails with IntegrityError; caught here, rolled back, and
-    retried once.
+    The daily activity row is now written by an atomic upsert
+    (services/daily_activity_service.py), so concurrent logins no longer
+    collide on UserActivity's UNIQUE(user_id, activity_date). The
+    IntegrityError retry below stays as a defensive fallback for any other
+    unique-constraint race in the commit.
 
     This is one of the few service functions that commits — kept exactly
     as in the original auth.py, since the retry-on-IntegrityError pattern
