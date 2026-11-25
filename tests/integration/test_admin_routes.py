@@ -218,3 +218,56 @@ class TestAdminTriggerReconciliation:
         from models import Post
         refreshed = Post.query.get(post.id)
         assert refreshed.comments_count == 1
+
+
+# ============================================================================
+# Role matrix: who may open the page, which cards it shows, which endpoints
+# each role may call. One table so the gates cannot drift apart again (the
+# page used to be admin/system while the moderation API was admin/moderator).
+# ============================================================================
+
+class TestRoleMatrix:
+    OPS = ("/admin/health", "/admin/scheduler", "/admin/ai-providers")
+    MODERATION = ("/admin/moderation/reports",)
+
+    @pytest.mark.parametrize("role,page,ops,moderation", [
+        ("admin", 200, 200, 200),
+        ("system", 200, 200, 403),
+        ("moderator", 200, 403, 200),
+        ("student", 403, 403, 403),
+    ])
+    def test_role_matrix(self, client, make_user, auth_headers, role, page, ops, moderation):
+        user = make_user(role=role, status="approved")
+        headers = auth_headers(user)
+
+        assert client.get("/admin", headers=headers).status_code == page
+        for url in self.OPS:
+            assert client.get(url, headers=headers).status_code == ops, url
+        for url in self.MODERATION:
+            assert client.get(url, headers=headers).status_code == moderation, url
+
+    def test_page_only_renders_the_cards_a_role_can_use(self, client, make_user, auth_headers):
+        moderator = make_user(role="moderator", status="approved")
+        system = make_user(role="system", status="approved")
+
+        mod_html = client.get("/admin", headers=auth_headers(moderator)).get_data(as_text=True)
+        sys_html = client.get("/admin", headers=auth_headers(system)).get_data(as_text=True)
+
+        assert 'id="admin-mod-reports"' in mod_html
+        assert 'id="admin-health-body"' not in mod_html
+        assert 'id="admin-health-body"' in sys_html
+        assert 'id="admin-mod-reports"' not in sys_html
+
+    @pytest.mark.parametrize("role,expected", [("admin", 201), ("system", 201), ("moderator", 403)])
+    def test_snapshot_uses_the_ops_gate(
+        self, client, make_user, auth_headers, csrf_headers, role, expected
+    ):
+        user = make_user(role=role, status="approved")
+
+        resp = client.post(
+            "/student/leaderboard/snapshot",
+            json={"type": "weekly"},
+            headers={**auth_headers(user), **csrf_headers(client)},
+        )
+
+        assert resp.status_code == expected

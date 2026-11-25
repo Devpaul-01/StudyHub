@@ -260,6 +260,14 @@ admin_required = role_required("admin", "system")
 # acting on its own behalf.
 moderator_required = role_required("admin", "moderator")
 
+# Anyone who may open the admin page at all. Which cards a given role sees
+# (and which endpoints it can call) is decided by the two gates above:
+#   ops cards (health, scheduler, AI gateway, reconciliation, snapshot)
+#       -> admin_required     (admin, system)
+#   moderation queue
+#       -> moderator_required (admin, moderator)
+staff_required = role_required("admin", "system", "moderator")
+
 
 # ============================================================================
 # AUTH COOKIES  (Document 3 §1 — H-1 cookie redesign, §2 — CSRF cookie)

@@ -305,13 +305,17 @@ function setupDelegation() {
 
 document.addEventListener('DOMContentLoaded', () => {
   setupDelegation();
-  loadHealth();
-  loadScheduler();
-  loadProviders();
-  loadReports();
 
-  // AI provider health is the one card worth auto-refreshing — a
-  // provider going down mid-session is the most time-sensitive thing
-  // here; the others are checked on demand via their refresh buttons.
-  setInterval(loadProviders, 30000);
+  // The template only renders the cards the current role may use, so load
+  // only what is on the page (a moderator has no ops cards and vice versa).
+  if ($('admin-health-body'))    loadHealth();
+  if ($('admin-scheduler-body')) loadScheduler();
+  if ($('admin-providers-body')) {
+    loadProviders();
+    // AI provider health is the one card worth auto-refreshing — a
+    // provider going down mid-session is the most time-sensitive thing
+    // here; the others are checked on demand via their refresh buttons.
+    setInterval(loadProviders, 30000);
+  }
+  if ($('admin-mod-reports'))    loadReports();
 });

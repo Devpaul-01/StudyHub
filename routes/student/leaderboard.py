@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from flask import Blueprint, request, jsonify, current_app
 
-from routes.student.helpers import token_required, role_required, success_response, error_response
+from routes.student.helpers import token_required, admin_required, success_response, error_response
 from services import leaderboard_service
 # Phase 5b (Document 4 §1): PUBLIC_READ-tier limiting on leaderboard reads —
 # this file's own docstring already notes students check leaderboards
@@ -322,12 +322,13 @@ def get_rank_history(current_user):
 
 @leaderboard_bp.route("/leaderboard/snapshot", methods=["POST"])
 @limiter.limit(RateLimitTier.WRITE_HEAVY, key_func=user_or_ip_key)
-@role_required("admin", "moderator")
+@admin_required
 def create_snapshot(current_user):
     """
     Create a leaderboard snapshot of current all-time rankings.
 
-    Admin/moderator-only. Calls the same services.leaderboard_service.
+    Admin/system-only (the same gate as the other ops cards on the admin
+    page; moderators never had a UI for it). Calls the same services.leaderboard_service.
     take_snapshot() used by scheduler.py's weekly/monthly cron jobs
     (Document 1 §6.3 consolidation) — this route is just the manual
     on-demand trigger.

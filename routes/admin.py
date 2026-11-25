@@ -14,14 +14,17 @@ scoped to that blueprint and is designed around browser-session,
 cookie-based end-user flows, which isn't the right model for
 operator-driven admin/ops endpoints.
 
-Auth: every route uses admin_required (routes/student/helpers.py),
-which is role_required("admin", "system") — this is the FIRST real
-consumer of that decorator; see the implementation plan for the
-discovered admin/moderator role-vocabulary inconsistency this surfaces.
+Auth (routes/student/helpers.py):
+  - ops routes (health, scheduler, ai-providers, reconciliation)  -> admin_required     (admin, system)
+  - moderation routes                                             -> moderator_required (admin, moderator)
+  - the /admin page itself                                        -> staff_required     (admin, system, moderator)
+The page only renders the cards a role can actually use.
 """
 
 from flask import Blueprint, jsonify, current_app, render_template, request
-from routes.student.helpers import admin_required, moderator_required, success_response, error_response
+from routes.student.helpers import (
+    admin_required, moderator_required, staff_required, success_response, error_response,
+)
 from services.rate_limit_service import limiter, RateLimitTier, user_or_ip_key
 
 admin_bp = Blueprint("admin", __name__, url_prefix="/admin")
@@ -34,9 +37,15 @@ admin_bp = Blueprint("admin", __name__, url_prefix="/admin")
 # non-admin/system accounts get the same 403 hitting this page that they
 # already get hitting the API directly.
 @admin_bp.route("", methods=["GET"])
-@admin_required
+@staff_required
 def admin_panel(current_user):
-    return render_template("admin.html")
+    # Same role sets as the endpoint gates, so a card is only rendered for
+    # a role whose requests to it would succeed.
+    return render_template(
+        "admin.html",
+        can_ops=current_user.role in ("admin", "system"),
+        can_moderate=current_user.role in ("admin", "moderator"),
+    )
 
 
 @admin_bp.route("/health", methods=["GET"])

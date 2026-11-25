@@ -16,6 +16,7 @@
 <div class="admin-page" id="admin-page">
   <h1 class="admin-title">Admin Panel</h1>
 
+  {% if can_ops %}
   <div class="admin-grid">
 
     <div class="admin-card" id="admin-health-card">
@@ -64,7 +65,9 @@
     </div>
 
   </div>
+  {% endif %}
 
+  {% if can_moderate %}
   <!-- Batch 5: moderation queue — GET/POST /admin/moderation/* are new
        this batch (see routes/admin.py). Reports were being written
        (post reports) or not persisted at all (message reports, fixed
@@ -86,6 +89,7 @@
   </div>
 
   <div id="admin-mod-reports" class="admin-mod-list">Loading…</div>
+  {% endif %}
 
 </div>
 {% endblock %}
