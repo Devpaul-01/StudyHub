@@ -22,6 +22,32 @@ from PIL import Image
 
 logger = logging.getLogger(__name__)
 
+# LRN-10: single source of truth for what a chat attachment may be. The route
+# validates against these BEFORE parsing or uploading anything, and the
+# uploader derives its category from FileHandler.detect_type so the two can
+# no longer disagree (they used to: .txt was "code" for storage and
+# "document" for parsing; .php/.rb/.c/.h were known to one and not the other).
+CODE_EXTENSIONS = (".py", ".js", ".java", ".ts", ".cpp", ".html", ".css", ".php", ".rb", ".c", ".h")
+DOCUMENT_EXTENSIONS = (".pdf", ".doc", ".docx", ".txt", ".csv")
+IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp", ".gif")
+
+# Maximum raw size per file, by type, checked before any parsing. Extracted
+# text is separately capped at 400K characters.
+MAX_ATTACHMENT_BYTES = {
+    "code": 400_000,
+    "document": 5_000_000,
+    "image": 5_000_000,
+}
+
+# Bounds on the work a single document may cause (CPU/RAM in the request).
+MAX_CSV_ROWS = 10_000
+MAX_PDF_PAGES = 150
+MAX_DOCX_UNCOMPRESSED_BYTES = 30_000_000
+
+SUPPORTED_EXTENSIONS_TEXT = ", ".join(
+    e.lstrip(".") for e in (*CODE_EXTENSIONS, *DOCUMENT_EXTENSIONS, *IMAGE_EXTENSIONS)
+)
+
 class FileHandler:
     def __init__(self):
         self.total_files = 0
@@ -96,11 +122,12 @@ class FileHandler:
         }
 
     def detect_type(self, filename):
-        if filename.endswith((".py", ".js", ".java", ".ts", ".cpp", ".html", ".css", ".php", ".rb", ".c", ".h")):
+        filename = (filename or "").lower()
+        if filename.endswith(CODE_EXTENSIONS):
             return "code"
-        if filename.endswith((".pdf", ".doc", ".docx", ".txt", ".csv")):
+        if filename.endswith(DOCUMENT_EXTENSIONS):
             return "document"
-        if filename.endswith((".jpg", ".jpeg", ".png", ".webp", ".gif")):
+        if filename.endswith(IMAGE_EXTENSIONS):
             return "image"
         return "unknown"
 
@@ -128,7 +155,8 @@ class FileHandler:
                 return content
 
             if filename.endswith(".csv"):
-                df = pd.read_csv(file)
+                # nrows bounds the parse; the byte cap bounds the file.
+                df = pd.read_csv(file, nrows=MAX_CSV_ROWS)
                 content = df.to_string()
                 if len(content) > 400_000:
                     return "[ERROR: CSV too large. Max 400KB]"
@@ -140,6 +168,11 @@ class FileHandler:
             if filename.endswith(".docx"):
                 import docx2txt
                 import tempfile
+                import zipfile
+                file.seek(0)
+                with zipfile.ZipFile(file) as zf:
+                    if sum(i.file_size for i in zf.infolist()) > MAX_DOCX_UNCOMPRESSED_BYTES:
+                        return "[ERROR: Document too large once unpacked]"
                 file.seek(0)
                 with tempfile.NamedTemporaryFile(delete=False, suffix='.docx') as tmp:
                     tmp.write(file.read())
@@ -161,8 +194,12 @@ class FileHandler:
                     import PyPDF2
                     file.seek(0)
                     pdf_reader = PyPDF2.PdfReader(file)
+                    if len(pdf_reader.pages) > MAX_PDF_PAGES:
+                        return f"[ERROR: PDF has too many pages. Max {MAX_PDF_PAGES}]"
                     for page in pdf_reader.pages:
                         text += page.extract_text() or ""
+                        if len(text) > 400_000:
+                            break  # already over the cap; stop parsing
                     logger.info("✅ Extracted PDF using PyPDF2")
                 except ImportError:
                     pass

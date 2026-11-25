@@ -63,7 +63,9 @@ from routes.student.helpers import (
 )
 
 # Document 1 §2.4: FileHandler moved to its own file within this package.
-from routes.student.learnora.file_handler import FileHandler
+from routes.student.learnora.file_handler import (
+    FileHandler, MAX_ATTACHMENT_BYTES, SUPPORTED_EXTENSIONS_TEXT,
+)
 
 # Learnora Chat Audit — Issue 10: same content-validation functions
 # upload_post_attachment() (below in this file) already uses, reused
@@ -141,19 +143,10 @@ def upload_user_files(files, user_id):
         safe_filename = secure_filename(file.filename)
         fname_lower = safe_filename.lower()
 
-        # Determine category and Cloudinary resource type
-        if fname_lower.endswith(('.jpg', '.jpeg', '.png', '.webp', '.gif')):
-            file_type = 'image'
-            resource_type = 'image'
-        elif fname_lower.endswith(('.py', '.js', '.java', '.ts', '.cpp', '.txt', '.html', '.css')):
-            file_type = 'code'
-            resource_type = 'raw'
-        elif fname_lower.endswith(('.pdf', '.doc', '.docx', '.csv')):
-            file_type = 'document'
-            resource_type = 'raw'
-        else:
-            file_type = 'unknown'
-            resource_type = 'auto'
+        # Category comes from FileHandler.detect_type, the same function the
+        # route validated with (LRN-10), so storage and parsing agree.
+        file_type = FileHandler().detect_type(fname_lower)
+        resource_type = 'image' if file_type == 'image' else 'raw'
 
         # Generate a unique filename via FilenameService
         _, _, generated_filename = FilenameService.get_ai_temp_path(user_id, safe_filename)
@@ -725,6 +718,26 @@ def _chat(current_user, lock):
             f.seek(0)
             fname_lower = (f.filename or "").lower()
             ftype = handler.detect_type(fname_lower)
+
+            # LRN-10: only the supported types are accepted, and the size is
+            # checked BEFORE anything is parsed, re-encoded or uploaded.
+            if ftype == "unknown":
+                return jsonify({
+                    "status": "error",
+                    "code": "unsupported_file_type",
+                    "message": f"{f.filename}: this file type is not supported. "
+                               f"Supported: {SUPPORTED_EXTENSIONS_TEXT}.",
+                }), 400
+            f.seek(0, 2)
+            file_size = f.tell()
+            f.seek(0)
+            max_bytes = MAX_ATTACHMENT_BYTES[ftype]
+            if file_size > max_bytes:
+                return jsonify({
+                    "status": "error",
+                    "code": "file_too_large",
+                    "message": f"{f.filename}: file is too large (max {max_bytes // 1000} KB for this file type).",
+                }), 413
 
             if ftype == "image":
                 try:
