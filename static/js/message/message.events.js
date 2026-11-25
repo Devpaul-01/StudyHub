@@ -64,18 +64,10 @@ export async function handleOpenConversation(target) {
     // ── Render messages ────────────────────────────────────────────────────
     render.renderMessageList();
 
-    // ── Mark unread as read (only if not blocked) ──────────────────────────
+    // ── Mark unread as read (only if not blocked, only while visible) ──────
     if (!isBlockedByMe && !blockedByPartner) {
-      const currentUserId = messageState.getCurrentUserId();
-      const unreadIds = messages
-        .filter(m => !m.is_read && m.receiver_id === currentUserId)
-        .map(m => m.id);
-
-      if (unreadIds.length > 0) {
-        messageWS.markMessagesRead(unreadIds);
-        messageState.clearUnreadCount(partnerId);
-        render.updateConversationItem(partnerId);
-      }
+      messageWS.markVisibleConversationRead();
+      render.updateConversationItem(partnerId);
     }
 
     // ── Restore draft ──────────────────────────────────────────────────────

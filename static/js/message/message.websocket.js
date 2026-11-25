@@ -7,6 +7,7 @@
 
 import { WS_EVENTS, RECONNECT_INTERVAL, TYPING_TIMEOUT } from './message.constants.js';
 import * as messageState from './message.state.js';
+import { isPageVisible } from './message.utils.js';
 import {
   renderNewMessage,
   updateMessageInUI,
@@ -188,9 +189,20 @@ class MessageWebSocket {
       messageState.addMessage(data);
 
       if (currentPartnerId === data.sender_id) {
-        // Viewing this conversation — render and auto-mark read
+        // Viewing this conversation — render it. It is only marked read
+        // while the tab is actually visible; otherwise it stays unread and
+        // is marked when the user comes back (see markVisibleConversationRead).
         renderNewMessage(data);
-        this.markMessagesRead([data.id]);
+        if (isPageVisible()) {
+          this.markMessagesRead([data.id]);
+          data.is_read = true;
+        } else {
+          messageState.incrementUnreadCount(data.sender_id);
+          messageState.updateConversation(data.sender_id, {
+            last_message:    data,
+            last_message_at: data.sent_at,
+          });
+        }
       } else {
         messageState.incrementUnreadCount(data.sender_id);
         messageState.updateConversation(data.sender_id, {
@@ -335,6 +347,28 @@ class MessageWebSocket {
   markMessagesRead(messageIds) {
     if (!this.isConnected || !messageIds?.length) return;
     this.socket.emit(WS_EVENTS.MARK_READ, { message_ids: messageIds });
+  }
+
+  /**
+   * Mark every unread incoming message of the open conversation as read —
+   * but only while the page is visible, so a backgrounded tab never
+   * produces "read" receipts for messages nobody has seen.
+   */
+  markVisibleConversationRead() {
+    if (!isPageVisible()) return;
+    const partnerId = messageState.getCurrentPartnerId();
+    const currentUserId = messageState.getCurrentUserId();
+    if (!partnerId || !currentUserId) return;
+
+    const unread = messageState.getMessages()
+      .filter(m => m.receiver_id === currentUserId && m.sender_id === partnerId && !m.is_read);
+    if (unread.length === 0) return;
+
+    this.markMessagesRead(unread.map(m => m.id));
+    unread.forEach(m => { m.is_read = true; });
+    messageState.clearUnreadCount(partnerId);
+    this.updateUnreadBadge();
+    import('./message.render.js').then(r => r.updateConversationItem(partnerId));
   }
 
   deleteMessage(messageId, deleteForEveryone = false) {

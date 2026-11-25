@@ -14,7 +14,7 @@ import * as messageState from './message.state.js';
 import { messageWS }     from './message.websocket.js';
 import * as render       from './message.render.js';
 import { handleLoadOlderMessages } from './message.events.js';
-import { watchNetworkStatus, isOnline } from './message.utils.js';
+import { watchNetworkStatus, isOnline, watchVisibility } from './message.utils.js';
 
 const _toast = (msg, type) => { const fn = window.showToast || globalThis.showToast; fn?.(msg, type); };
 
@@ -23,6 +23,10 @@ const _toast = (msg, type) => { const fn = window.showToast || globalThis.showTo
 // ============================================================================
 
 let isInitialized = false;
+
+// Messages that arrived while the tab was hidden are marked read when the
+// user returns to it.
+watchVisibility(() => messageWS.markVisibleConversationRead());
 
 // Scroll events don't bubble, so listen in the capture phase once and react
 // only to the message list reaching the top.
