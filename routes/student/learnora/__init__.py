@@ -50,7 +50,7 @@ from werkzeug.datastructures import FileStorage
 
 from flask import (
     request, render_template, jsonify, Response,
-    stream_with_context, current_app, Blueprint,
+    stream_with_context, current_app, Blueprint, abort,
 )
 
 from extensions import db
@@ -239,6 +239,53 @@ def _is_failure_placeholder(message):
 def _public_message(message):
     """Whitelist a stored message for API output (no provider/model/error)."""
     return {k: message[k] for k in _PUBLIC_MESSAGE_KEYS if k in message}
+
+
+# ===========================================================
+# ERRORS AND ID VALIDATION (LRN-16)
+# ===========================================================
+
+# Primary keys are 32-bit INTEGER columns. Anything outside this range cannot
+# exist, and passing it to the driver surfaces as a 500 with driver text.
+MAX_DB_ID = 2**31 - 1
+
+
+def _valid_db_id(value):
+    return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= MAX_DB_ID
+
+
+def _parse_db_id(raw):
+    """Parse a client-supplied id; returns an int in range or None."""
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    return value if _valid_db_id(value) else None
+
+
+def _server_error(status=500):
+    """
+    Generic body for unexpected failures. The exception itself was already
+    logged (with traceback) by the handler; its text must never reach the
+    client, since it can contain SQL, driver or internal host details.
+    """
+    try:
+        db.session.rollback()
+    except Exception:
+        pass
+    return jsonify({
+        "status": "error",
+        "code": "internal_error",
+        "message": "Something went wrong. Please try again.",
+    }), status
+
+
+@learnora_bp.url_value_preprocessor
+def _reject_out_of_range_ids(endpoint, values):
+    """An id outside the column range cannot exist: 404 instead of a DB 500."""
+    conversation_id = (values or {}).get("conversation_id")
+    if conversation_id is not None and not _valid_db_id(conversation_id):
+        abort(404)
 
 
 # ===========================================================
@@ -494,10 +541,7 @@ def chat(current_user):
     per conversation, LRN-04) and delegates to _chat(); the lock is released
     here unless the streaming generator took ownership of it.
     """
-    try:
-        raw_id = int(request.form.get("conversation_id", ""))
-    except (TypeError, ValueError):
-        raw_id = None  # _chat() answers the validation error
+    raw_id = _parse_db_id(request.form.get("conversation_id", ""))  # None -> _chat() answers 400
 
     lock = _ChatTurnLock(raw_id)
     if not lock.acquire():
@@ -541,9 +585,8 @@ def _chat(current_user, lock):
         # the URL (Flask's <int:...> converter validates those
         # automatically). A non-numeric value here previously fell
         # through to the DB driver and surfaced as an unhandled 500.
-        try:
-            conversation_id = int(conversation_id)
-        except (TypeError, ValueError):
+        conversation_id = _parse_db_id(conversation_id)
+        if conversation_id is None:
             return jsonify({"status": "error", "message": "conversation_id must be a valid integer"}), 400
 
         conversation = AIConversation.query.filter_by(
@@ -582,6 +625,12 @@ def _chat(current_user, lock):
         user_message = request.form.get("message", "").strip()[:2000]
         mode = request.form.get("mode", "fast_response")
         post_id = request.form.get("post_id")
+        if post_id not in (None, ""):
+            post_id = _parse_db_id(post_id)
+            if post_id is None:
+                return jsonify({"status": "error", "message": "post_id must be a valid integer"}), 400
+        else:
+            post_id = None
         is_continue = request.form.get("is_continue", "false").lower() == "true"
 
         # Learnora Chat Audit — Issue 13: last_incomplete_message was
@@ -1001,7 +1050,7 @@ def _chat(current_user, lock):
 
     except Exception as e:
         logger.error(f"❌ Chat error: {str(e)}", exc_info=True)
-        return jsonify({"status": "error", "message": str(e)}), 500
+        return _server_error()
 
 
 # -----------------------------------------------------------
@@ -1098,7 +1147,7 @@ def create_conversation(current_user):
 
     except Exception as e:
         logger.error(f"Error creating conversation: {str(e)}", exc_info=True)
-        return jsonify({"status": "error", "message": str(e)}), 500
+        return _server_error()
 
 
 @learnora_bp.route("/api/conversation/list", methods=["GET"])
@@ -1140,7 +1189,7 @@ def get_conversations(current_user):
 
     except Exception as e:
         logger.error(f"Error loading conversations: {str(e)}", exc_info=True)
-        return jsonify({"status": "error", "message": str(e)}), 500
+        return _server_error()
 
 
 @learnora_bp.route("/api/conversations/<int:conversation_id>", methods=["GET"])
@@ -1198,7 +1247,7 @@ def get_conversation(current_user, conversation_id):
 
     except Exception as e:
         logger.error(f"Error loading conversation: {str(e)}", exc_info=True)
-        return jsonify({"status": "error", "message": str(e)}), 500
+        return _server_error()
 
 
 @learnora_bp.route("/api/conversation/<int:conversation_id>", methods=["DELETE"])
@@ -1233,7 +1282,7 @@ def delete_conversation(current_user, conversation_id):
 
     except Exception as e:
         logger.error(f"❌ Error archiving conversation {conversation_id}: {str(e)}", exc_info=True)
-        return jsonify({"status": "error", "message": str(e)}), 500
+        return _server_error()
 
 
 @learnora_bp.route("/api/conversation/<int:conversation_id>/clear", methods=["POST"])
@@ -1271,7 +1320,7 @@ def clear_conversation(current_user, conversation_id):
 
     except Exception as e:
         logger.error(f"❌ Error clearing conversation {conversation_id}: {str(e)}", exc_info=True)
-        return jsonify({"status": "error", "message": str(e)}), 500
+        return _server_error()
 
 
 # -----------------------------------------------------------
@@ -1319,7 +1368,7 @@ def update_conversation_title(current_user, conversation_id):
 
     except Exception as e:
         logger.error(f"❌ Error updating title for conversation {conversation_id}: {str(e)}", exc_info=True)
-        return jsonify({"status": "error", "message": str(e)}), 500
+        return _server_error()
 
 
 @learnora_bp.route("/api/chat/reset-title", methods=["POST"])
@@ -1343,9 +1392,8 @@ def reset_conversation_title(current_user):
         # Learnora Chat Audit — Issue 11: same fix as chat() — validate
         # as an int before it reaches a query instead of letting a
         # malformed value fall through to an unhandled DB-level error.
-        try:
-            conversation_id = int(conversation_id)
-        except (TypeError, ValueError):
+        conversation_id = _parse_db_id(conversation_id)
+        if conversation_id is None:
             return jsonify({"status": "error", "message": "conversation_id must be a valid integer"}), 400
 
         conversation = AIConversation.query.filter_by(
@@ -1386,7 +1434,7 @@ def reset_conversation_title(current_user):
 
     except Exception as e:
         logger.error(f"❌ Error resetting title: {str(e)}", exc_info=True)
-        return jsonify({"status": "error", "message": str(e)}), 500
+        return _server_error()
 
 
 # -----------------------------------------------------------
@@ -1524,7 +1572,7 @@ def upload_post_attachment(current_user):
 
     except Exception as e:
         logger.error(f"❌ Attachment upload error: {str(e)}", exc_info=True)
-        return jsonify({"status": "error", "message": str(e)}), 500
+        return _server_error()
 
 
 # -----------------------------------------------------------
@@ -1573,5 +1621,5 @@ def get_stats(current_user):
         })
     except Exception as e:
         logger.error(f"Error getting stats: {str(e)}", exc_info=True)
-        return jsonify({"status": "error", "message": str(e)}), 500
+        return _server_error()
 
