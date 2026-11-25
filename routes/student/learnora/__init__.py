@@ -55,6 +55,7 @@ from flask import (
 
 from extensions import db
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import load_only
 
 from models import AIConversation, AIUsageQuota, Post, User
 from errors import ValidationError
@@ -353,6 +354,13 @@ def _parse_db_id(raw):
     except (TypeError, ValueError):
         return None
     return value if _valid_db_id(value) else None
+
+
+def _clamp_int(value, low, high):
+    """Clamp a query-string integer; ``None`` (missing/non-numeric) -> ``low``."""
+    if value is None:
+        return low
+    return max(low, min(value, high))
 
 
 def _server_error(status=500):
@@ -1288,9 +1296,23 @@ def get_conversations(current_user):
         limit (int, optional): Max results, default 50, max 100
     """
     try:
-        limit = min(request.args.get("limit", 50, type=int), 100)
+        limit = _clamp_int(request.args.get("limit", 50, type=int), 1, 100)
 
-        conversations = AIConversation.query.filter_by(
+        # LRN-05: the sidebar only needs metadata. load_only() keeps the
+        # `messages` JSON blob (up to 500 turns per row) and the other wide
+        # columns out of the SELECT; they were loaded for up to 50 rows and
+        # then discarded on every page load.
+        conversations = AIConversation.query.options(
+            load_only(
+                AIConversation.id,
+                AIConversation.title,
+                AIConversation.total_messages,
+                AIConversation.tokens_used,
+                AIConversation.is_last_message_complete,
+                AIConversation.last_message_at,
+                AIConversation.created_at,
+            )
+        ).filter_by(
             user_id=current_user.id,
             is_archived=False
         ).order_by(AIConversation.last_message_at.desc()).limit(limit).all()
@@ -1339,8 +1361,10 @@ def get_conversation(current_user, conversation_id):
         if not conversation:
             return jsonify({"status": "error", "message": "Conversation not found"}), 404
 
-        page = request.args.get("page", 1, type=int)
-        per_page = min(request.args.get("per_page", 20, type=int), 100)
+        # LRN-20: both were unbounded below (page=0 or per_page=-5 produced
+        # nonsense slices) and page had no upper bound.
+        page = _clamp_int(request.args.get("page", 1, type=int), 1, 100_000)
+        per_page = _clamp_int(request.args.get("per_page", 20, type=int), 1, 100)
 
         all_messages = [
             _public_message(m) for m in (conversation.messages or [])
