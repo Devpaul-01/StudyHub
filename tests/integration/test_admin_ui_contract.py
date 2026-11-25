@@ -52,3 +52,12 @@ def test_every_admin_js_url_resolves_to_a_route(app):
             pytest.fail(f"{method} {url} (from admin.init.js) matches no registered route")
         except MethodNotAllowed:
             pytest.fail(f"{method} {url} (from admin.init.js) exists but not for {method}")
+
+
+def test_admin_js_surfaces_server_errors_instead_of_alert():
+    """rootApi throws with the server message; the page must show it (and
+    must not fall back to blocking alert() dialogs)."""
+    source = ADMIN_JS.read_text()
+    assert "alert(" not in source
+    assert "function errorText" in source
+    assert source.count("errorText(error") >= 6

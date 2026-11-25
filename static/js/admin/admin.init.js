@@ -22,6 +22,16 @@ function escapeHtml(str) {
   return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+// rootApi throws on any non-2xx response, with the server's message on
+// error.message and the HTTP status on error.status. Surface that instead
+// of a fixed string so a 403, a 429 and a validation error are told apart.
+function errorText(error, fallback) {
+  if (error?.status === 403) return 'You do not have permission to do this.';
+  if (error?.status === 429) return 'Too many requests. Wait a moment and try again.';
+  const message = error?.message;
+  return message && message !== 'Request failed' ? message : fallback;
+}
+
 // ── Health ──────────────────────────────────────────────────────────────
 
 async function loadHealth() {
@@ -47,7 +57,7 @@ async function loadHealth() {
     `;
   } catch (error) {
     console.error('Admin health error:', error);
-    el.innerHTML = `<div class="admin-error">Could not load health status.</div>`;
+    el.innerHTML = `<div class="admin-error">${escapeHtml(errorText(error, 'Could not load health status.'))}</div>`;
   }
 }
 
@@ -75,7 +85,7 @@ async function loadScheduler() {
     `;
   } catch (error) {
     console.error('Admin scheduler error:', error);
-    el.innerHTML = `<div class="admin-error">Could not load scheduler status.</div>`;
+    el.innerHTML = `<div class="admin-error">${escapeHtml(errorText(error, 'Could not load scheduler status.'))}</div>`;
   }
 }
 
@@ -120,7 +130,7 @@ async function loadProviders() {
     ].join('');
   } catch (error) {
     console.error('Admin providers error:', error);
-    el.innerHTML = `<div class="admin-error">Could not load provider status.</div>`;
+    el.innerHTML = `<div class="admin-error">${escapeHtml(errorText(error, 'Could not load provider status.'))}</div>`;
   }
 }
 
@@ -144,7 +154,7 @@ async function runReconciliation() {
     }
   } catch (error) {
     console.error('Reconciliation error:', error);
-    resultEl.textContent = 'Reconciliation failed.';
+    resultEl.textContent = errorText(error, 'Reconciliation failed.');
   } finally {
     btn.disabled = false;
     btn.textContent = 'Run Now';
@@ -166,7 +176,7 @@ async function runSnapshot(type) {
     }
   } catch (error) {
     console.error('Snapshot error:', error);
-    resultEl.textContent = 'Snapshot failed.';
+    resultEl.textContent = errorText(error, 'Snapshot failed.');
   }
 }
 
@@ -192,7 +202,7 @@ async function loadReports() {
     el.innerHTML = reports.map(reportCard).join('');
   } catch (error) {
     console.error('Load reports error:', error);
-    el.innerHTML = `<div class="admin-error">Could not load reports.</div>`;
+    el.innerHTML = `<div class="admin-error">${escapeHtml(errorText(error, 'Could not load reports.'))}</div>`;
   }
 }
 
@@ -230,6 +240,16 @@ function reportCard(r) {
     </div>`;
 }
 
+function showCardError(card, message) {
+  let box = card.querySelector('.admin-mod-error');
+  if (!box) {
+    box = document.createElement('div');
+    box.className = 'admin-error admin-mod-error';
+    card.appendChild(box);
+  }
+  box.textContent = message;
+}
+
 async function resolveReport(reportId, reportType, card) {
   const select = card.querySelector('.admin-mod-action-select');
   const notesInput = card.querySelector('.admin-mod-notes-input');
@@ -245,15 +265,17 @@ async function resolveReport(reportId, reportType, card) {
     if (res?.status === 'success') {
       loadReports(); // simplest correct refresh — re-fetches the current filter
     } else {
-      alert(res?.message || 'Could not resolve report');
+      showCardError(card, res?.message || 'Could not resolve report');
       btn.disabled = false;
       btn.textContent = 'Resolve';
     }
   } catch (error) {
     console.error('Resolve report error:', error);
-    alert('Could not resolve report');
+    showCardError(card, errorText(error, 'Could not resolve report'));
     btn.disabled = false;
     btn.textContent = 'Resolve';
+    // 409 means someone else already resolved it: refresh to show who/what.
+    if (error?.status === 409) loadReports();
   }
 }
 
