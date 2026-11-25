@@ -93,7 +93,6 @@ CSRF_EXEMPT_PATHS = {
     "/student/verify-reset",
     "/student/set-password",
     "/student/validate-user",
-    "/student/learnora/api/chat",
     "/student/clear-session",
     "/student/check-username",
     "/student/reset-password",

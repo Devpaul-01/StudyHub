@@ -165,15 +165,43 @@ def fake_provider_and_assistant(monkeypatch):
 # ============================================================================
 
 class TestChatValidation:
-    def test_requires_auth(self, client):
-        # Unlike most other POST routes in this suite, /learnora/api/chat
-        # is listed in CSRF_EXEMPT_PATHS (routes/student/__init__.py), so
-        # there's no CSRF-before-auth ordering to account for here -- a
-        # request with no auth at all goes straight to @token_required's
-        # own 401.
-        resp = client.post("/student/learnora/api/chat")
+    def test_requires_auth(self, client, csrf_headers):
+        # The route is no longer CSRF-exempt (LRN-24), so a valid double-submit
+        # token is needed to get past enforce_csrf; with no auth on top of it,
+        # @token_required answers 401.
+        resp = client.post("/student/learnora/api/chat", headers=csrf_headers(client))
 
         assert resp.status_code == 401
+
+    def test_missing_csrf_token_rejected_even_with_valid_auth(
+        self, client, make_user, auth_headers
+    ):
+        """LRN-24: a cross-site POST carrying the auth cookie but no matching
+        X-CSRF-Token header must be rejected before the route body runs."""
+        user = make_user()
+
+        resp = client.post(
+            "/student/learnora/api/chat",
+            data={"conversation_id": "1", "message": "hi"},
+            headers=auth_headers(user),
+            content_type="multipart/form-data",
+        )
+
+        assert resp.status_code == 403
+
+    def test_mismatched_csrf_token_rejected(self, client, make_user, auth_headers, csrf_headers):
+        user = make_user()
+        headers = {**auth_headers(user), **csrf_headers(client)}
+        headers["X-CSRF-Token"] = "not-the-cookie-value"
+
+        resp = client.post(
+            "/student/learnora/api/chat",
+            data={"conversation_id": "1", "message": "hi"},
+            headers=headers,
+            content_type="multipart/form-data",
+        )
+
+        assert resp.status_code == 403
 
     def test_missing_conversation_id_rejected(self, client, make_user, auth_headers, csrf_headers):
         user = make_user()

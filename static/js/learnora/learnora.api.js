@@ -108,13 +108,20 @@ export const learnoraAPI = {
  * ✅ credentials: 'include' sends cookies automatically
  * ✅ No manual token handling (httponly cookie is sent by browser)
  * ✅ No Content-Type header (browser sets multipart boundary)
- * ✅ CSRF token is NOT needed for this endpoint (exempted)
+ * ✅ Sends the double-submit CSRF header like every other mutating call
+ *    (the route is no longer CSRF-exempt, LRN-24). Content-Type is still not
+ *    set manually so the browser adds the multipart boundary.
  */
 async streamChat(formData) {
   try {
+    const headers = {};
+    const csrfToken = typeof api.getCsrfToken === 'function' ? api.getCsrfToken() : null;
+    if (csrfToken) headers['X-CSRF-Token'] = csrfToken;
+
     const response = await fetch('/student/learnora/api/chat', {
       method: 'POST',
       credentials: 'include',  // ✅ Sends httponly cookies automatically
+      headers,
       body: formData,          // ✅ Browser sets Content-Type with boundary
     });
 
