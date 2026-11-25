@@ -630,6 +630,11 @@ async refreshAccessToken() {
 // Create global API instance
 const api = new APIClient(API_BASE_URL);
 
+// Root-relative client for pages whose endpoints do not live under the
+// /student blueprint prefix (the admin panel talks to /admin/... as well as
+// /student/...). Callers pass the full path, e.g. rootApi.get('/admin/health').
+const rootApi = new APIClient('');
+
 /**
  * ============================================================================
  * AUTHENTICATION HELPERS

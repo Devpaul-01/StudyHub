@@ -9,8 +9,10 @@
  * -only POST /leaderboard/snapshot (routes/student/leaderboard.py),
  * flagged as the fifth admin-facing route in the original audit.
  *
- * Uses the global `api` client from core/api.js, loaded by base.html —
- * same convention as search.init.js and profile-view.init.js.
+ * Uses the global `rootApi` client from core/api.js, loaded by base.html.
+ * Unlike the student pages, which use `api` (base URL /student), the admin
+ * panel talks to /admin/... so every path passed to rootApi is the full,
+ * root-relative path.
  * ============================================================================
  */
 
@@ -26,7 +28,7 @@ async function loadHealth() {
   const el = $('admin-health-body');
   el.textContent = 'Loading…';
   try {
-    const res = await api.get('/admin/health');
+    const res = await rootApi.get('/admin/health');
     if (res?.status !== 'success') {
       el.innerHTML = `<div class="admin-error">${escapeHtml(res?.message || 'Could not load')}</div>`;
       return;
@@ -55,7 +57,7 @@ async function loadScheduler() {
   const el = $('admin-scheduler-body');
   el.textContent = 'Loading…';
   try {
-    const res = await api.get('/admin/scheduler');
+    const res = await rootApi.get('/admin/scheduler');
     if (res?.status !== 'success') {
       el.innerHTML = `<div class="admin-error">${escapeHtml(res?.message || 'Could not load')}</div>`;
       return;
@@ -83,7 +85,7 @@ async function loadProviders() {
   const el = $('admin-providers-body');
   el.textContent = 'Loading…';
   try {
-    const res = await api.get('/admin/ai-providers');
+    const res = await rootApi.get('/admin/ai-providers');
     if (res?.status !== 'success') {
       el.innerHTML = `<div class="admin-error">${escapeHtml(res?.message || 'Could not load')}</div>`;
       return;
@@ -117,7 +119,7 @@ async function runReconciliation() {
   btn.textContent = 'Running…';
   resultEl.textContent = '';
   try {
-    const res = await api.post('/admin/reconciliation/run');
+    const res = await rootApi.post('/admin/reconciliation/run');
     if (res?.status === 'success') {
       const d = res.data;
       resultEl.textContent =
@@ -141,7 +143,7 @@ async function runSnapshot(type) {
   const resultEl = $('admin-snapshot-result');
   resultEl.textContent = 'Running…';
   try {
-    const res = await api.post('/leaderboard/snapshot', { type });
+    const res = await rootApi.post('/student/leaderboard/snapshot', { type });
     if (res?.status === 'success') {
       const d = res.data;
       resultEl.textContent = `Snapshot (${type}): ${d.created} created, ${d.skipped} skipped, ${d.total_ranked} ranked.`;
@@ -163,7 +165,7 @@ async function loadReports() {
   const type   = $('admin-mod-type-filter')?.value || 'all';
 
   try {
-    const res = await api.get(`/admin/moderation/reports?status=${status}&type=${type}`);
+    const res = await rootApi.get(`/admin/moderation/reports?status=${status}&type=${type}`);
     if (res?.status !== 'success') {
       el.innerHTML = `<div class="admin-error">${escapeHtml(res?.message || 'Could not load reports')}</div>`;
       return;
@@ -222,7 +224,7 @@ async function resolveReport(reportId, reportType, card) {
   btn.disabled = true;
   btn.textContent = 'Resolving…';
   try {
-    const res = await api.post(`/admin/moderation/reports/${reportType}/${reportId}/resolve`, {
+    const res = await rootApi.post(`/admin/moderation/reports/${reportType}/${reportId}/resolve`, {
       action_taken: select.value,
       review_notes: notesInput.value.trim(),
     });
