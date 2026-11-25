@@ -832,20 +832,49 @@ class StudyAssistant:
             return " ".join(text_parts)[:100] if text_parts else "[attachment]"
         return str(content)[:100]
 
+    # LRN-13: the "summary" is a list of truncated previews, one line per older
+    # turn, so it used to grow with the conversation and, past 10 messages,
+    # was LARGER than just sending the last 10 (a 500-message chat produced a
+    # ~70K-character prompt against ~17K for a 10-message one). It is now
+    # bounded: only the turns just before the verbatim window are previewed,
+    # within a character budget, and the rest are counted, not replayed.
+    SUMMARY_MAX_OLD_MESSAGES = 20
+    SUMMARY_MAX_CHARS = 3000
+    RECENT_VERBATIM_MESSAGES = 5
+
     def summarize_conversation(self):
         if len(self.conversation_history) <= 10:
             return self.conversation_history
 
-        old_messages = self.conversation_history[:-5]
-        recent_messages = self.conversation_history[-5:]
+        keep = self.RECENT_VERBATIM_MESSAGES
+        old_messages = self.conversation_history[:-keep]
+        recent_messages = self.conversation_history[-keep:]
+
+        considered = old_messages[-self.SUMMARY_MAX_OLD_MESSAGES:]
+        omitted = len(old_messages) - len(considered)
+
+        # Newest first, so that if the budget binds it is the oldest lines
+        # that are dropped; restored to chronological order below.
+        lines = []
+        used = 0
+        for msg in reversed(considered):
+            preview = self._preview_text(msg.get("content"))
+            if msg.get("role") == "user":
+                line = f"- User asked: {preview}...\n"
+            elif msg.get("role") == "assistant":
+                line = f"- Assistant answered: {preview}...\n"
+            else:
+                continue
+            if used + len(line) > self.SUMMARY_MAX_CHARS:
+                omitted += 1
+                continue
+            lines.append(line)
+            used += len(line)
 
         summary_text = "Previous conversation summary:\n"
-        for msg in old_messages:
-            preview = self._preview_text(msg.get("content"))
-            if msg["role"] == "user":
-                summary_text += f"- User asked: {preview}...\n"
-            elif msg["role"] == "assistant":
-                summary_text += f"- Assistant answered: {preview}...\n"
+        if omitted:
+            summary_text += f"- ({omitted} earlier messages not shown)\n"
+        summary_text += "".join(reversed(lines))
 
         summarized = [{"role": "system", "content": summary_text}]
         summarized.extend(recent_messages)
