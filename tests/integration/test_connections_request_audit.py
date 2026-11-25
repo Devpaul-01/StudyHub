@@ -108,12 +108,13 @@ def test_unexpected_failure_returns_500_and_sends_no_notification(client, make_u
 
 
 def test_notification_is_not_sent_when_commit_loses_the_race(client, make_user, auth_headers, csrf_headers, monkeypatch):
-    """CON-09: a rolled-back insert must not leave a notification / counter / emit behind."""
+    """CON-09: a rolled-back insert must not leave a notification / emit behind."""
     from sqlalchemy.exc import IntegrityError
     a, b = make_user(status="approved"), make_user(status="approved")
     calls = []
     import services.notification_service as ns
-    monkeypatch.setattr(ns, "_broadcast", lambda *a_, **k: calls.append("emit"))
+    # _emit is what actually sends the WebSocket event (it used to be _broadcast).
+    monkeypatch.setattr(ns, "_emit", lambda *a_, **k: calls.append("emit"))
 
     real_commit = db.session.commit
     state = {"n": 0}
