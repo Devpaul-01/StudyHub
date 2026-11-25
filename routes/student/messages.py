@@ -965,56 +965,12 @@ def get_conversation_messages(current_user, partner_id):
             for msg in window
         ]
 
-        # Mark messages as read (messages TO current user)
-        marked_count = Message.query.filter(
-            Message.sender_id == partner_id,
-            Message.receiver_id == current_user.id,
-            Message.is_read == False
-        ).update({
-            "is_read": True,
-            "read_at": datetime.datetime.utcnow()
-        })
-        db.session.commit()
+        # NOTE: loading history deliberately does NOT mark anything as read.
+        # It used to flip every unread message from the partner, including
+        # ones outside the returned window, and was triggered by prefetches
+        # and 'since' polling. Read state is set explicitly by the client
+        # (mark_read socket event / POST mark-read) once messages are shown.
 
-        # Plan §5.4/§17.6: query was already filtered to is_read == False,
-        # so marked_count IS the exact number of previously-unread rows
-        # just flipped to read as a side effect of loading this page.
-        if marked_count:
-            counter_cache_service.decrement_unread_message_count(current_user.id, by=marked_count)
-        
-        # Notify sender via WebSocket that messages were read.
-        # H-item-5: this is messaging functionality, so it now goes through
-        # the active message_ws_manager (services.websocket_messages) rather
-        # than the legacy websocket_events manager — that manager is being
-        # kept for non-messaging functionality only (e.g. Homework activity
-        # tracking), per the messaging-ownership split.
-        #
-        # HORIZONTAL SCALING FIX (01-DESIGN-horizontal-scaling.md §6.2):
-        # this REST request can be served by any instance, but partner_id's
-        # socket may be connected to a DIFFERENT instance entirely. The
-        # emit below already correctly targets room=f"user_{partner_id}"
-        # (which reaches any instance once message_queue is configured —
-        # see websocket_messages.py::init_app) — the bug was in the GUARD
-        # deciding whether to bother emitting at all: checking
-        # message_ws_manager.online_users only sees sockets THIS process
-        # happens to hold, so a partner connected elsewhere would silently
-        # never receive their read receipt. presence_service.is_user_online
-        # answers this correctly regardless of instance.
-        from services.websocket_messages import message_ws_manager
-        from services import presence_service
-        if presence_service.is_user_online(partner_id):
-            unread_msg_ids = [m['id'] for m in messages_data if not m['is_read'] and not m['from_me']]
-            if unread_msg_ids:
-                message_ws_manager.socketio.emit(
-                    'messages_read',
-                    {
-                        'reader_id': current_user.id,
-                        'message_ids': unread_msg_ids,
-                        'read_at': datetime.datetime.utcnow().isoformat()
-                    },
-                    room=f"user_{partner_id}"
-                )
-        
         return jsonify({
             "status": "success",
             "data": {

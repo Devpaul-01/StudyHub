@@ -56,3 +56,12 @@ def test_invalid_since_is_rejected(client, conversation, auth_headers):
     a, b, _ = conversation
     r = client.get(f"/student/messages/conversation/{b.id}", headers=auth_headers(a), query_string={"since": "garbage"})
     assert r.status_code == 422
+
+
+def test_loading_history_does_not_mark_messages_read(client, conversation, auth_headers):
+    """MSG-02: GET must not flip is_read, even for messages outside the window."""
+    from models import Message
+
+    a, b, _ = conversation
+    _get(client, auth_headers(b), a.id)  # b is the receiver of every message
+    assert Message.query.filter_by(receiver_id=b.id, is_read=False).count() == 120
