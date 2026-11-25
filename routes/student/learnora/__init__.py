@@ -177,6 +177,105 @@ def upload_user_files(files, user_id):
     return uploaded_files
 
 
+# Seconds the request waits for attachment uploads before failing (LRN-11).
+UPLOAD_WAIT_SECONDS = 30
+
+
+def _resource_type_for(attachment_type):
+    return "image" if attachment_type == "image" else "raw"
+
+
+def _delete_uploaded_assets(attachments):
+    """
+    Best-effort removal of uploaded Cloudinary assets that nothing references
+    any more (abandoned or undone turn). Never raises; one retry per asset.
+    """
+    from services.storage import cloudinary_storage
+
+    for att in attachments or []:
+        public_id = att.get("public_id") if isinstance(att, dict) else None
+        if not public_id:
+            continue
+        for _attempt in range(2):
+            try:
+                if cloudinary_storage.delete_file(public_id, _resource_type_for(att.get("type"))).get("success"):
+                    break
+            except Exception:
+                logger.warning(f"[LEARNORA] asset delete raised for {public_id}", exc_info=True)
+        else:
+            logger.warning(f"[LEARNORA] could not delete orphaned asset {public_id}")
+
+
+class _UploadJob:
+    """
+    Uploads the snapshot of attachment files on a background thread so it can
+    overlap with text extraction, while the request still gets an explicit
+    outcome (LRN-11).
+
+    Before, the route did ``join(timeout=30)`` and then ``.get("data", [])``:
+    a slow or failed upload silently produced a message with NO attachment
+    metadata while the thread kept uploading, leaving files referenced
+    nowhere. Now a timeout or a partial failure is an error the student sees,
+    and anything that did upload for an abandoned request is deleted.
+    """
+
+    def __init__(self, files, user_id):
+        self.files = files
+        self.user_id = user_id
+        self.expected = sum(1 for f in files.values() if f and f.filename)
+        self.result = None
+        self._finished = False
+        self._discarded = False
+        self._lock = threading.Lock()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self):
+        if self.expected:
+            self._thread.start()
+
+    def _run(self):
+        try:
+            result = upload_user_files(self.files, self.user_id)
+        except Exception:
+            logger.error("[LEARNORA] attachment upload thread failed", exc_info=True)
+            result = None
+        with self._lock:
+            self.result = result
+            self._finished = True
+            discarded = self._discarded
+        if discarded and result:
+            _delete_uploaded_assets(result)
+
+    def wait(self, timeout=UPLOAD_WAIT_SECONDS):
+        """Returns (metadata_list, error_code); error_code is None on success."""
+        if not self.expected:
+            return [], None
+        self._thread.join(timeout)
+        with self._lock:
+            if not self._finished:
+                return None, "upload_timeout"
+            if self.result is None or len(self.result) != self.expected:
+                return None, "upload_failed"
+            return self.result, None
+
+    def discard(self):
+        """The request is abandoned: delete whatever was (or will be) uploaded."""
+        if not self.expected:
+            return
+        with self._lock:
+            already_discarded = self._discarded
+            self._discarded = True
+            finished, result = self._finished, self.result
+        if finished and result and not already_discarded:
+            _delete_uploaded_assets(result)
+
+
+_UPLOAD_ERRORS = {
+    "upload_timeout": (504, "Uploading your attachment took too long. Please try again."),
+    "upload_failed": (502, "We couldn't upload your attachment. Please try again."),
+}
+
+
 # LRN-06: stable, user-safe error vocabulary for the chat stream. Raw
 # provider / exception text is logged server-side and never stored or sent.
 _STREAM_ERROR_TEXT = {
@@ -439,6 +538,7 @@ def _persist_assistant_turn(
       atomic UPDATE guarded by the charge date, so it can never touch a
       later day's counter or push the counter below zero.
     """
+    orphaned_attachments = []
     try:
         # FOR UPDATE: serialise with any other writer of this row so the
         # read-modify-write of the messages list below cannot lose an update
@@ -481,7 +581,8 @@ def _persist_assistant_turn(
                 and msgs[-1].get("role") == "user"
                 and msgs[-1].get("timestamp") == user_turn_timestamp
             ):
-                msgs.pop()
+                popped = msgs.pop()
+                orphaned_attachments = popped.get("attachments") or []
                 conv.total_messages = max(0, conv.total_messages - 1)
             conv.is_last_message_complete = True
             conv.last_incomplete_message = None
@@ -504,10 +605,16 @@ def _persist_assistant_turn(
         db.session.commit()
     except Exception:
         db.session.rollback()
+        orphaned_attachments = []
         logger.error(
             f"❌ Error saving assistant response for conversation {conversation_id}",
             exc_info=True,
         )
+
+    # The undone turn's uploads are referenced nowhere now (the retry will
+    # upload again), so remove them. After the commit: this is a network call.
+    if orphaned_attachments:
+        _delete_uploaded_assets(orphaned_attachments)
 
 
 # ===========================================================
@@ -566,6 +673,9 @@ def _chat(current_user, lock):
         is_continue (str, optional): "true" if continuing an incomplete response
         files (multipart, optional): Attachments (images, docs, code)
     """
+    upload_job = None
+    uploads_committed = False
+
     try:
         # ── Resolve conversation ─────────────────────────────
         conversation_id = request.form.get("conversation_id")
@@ -770,13 +880,8 @@ def _chat(current_user, lock):
                 content_type=f.content_type,
             )
 
-        _upload_result = {}
-
-        def _do_cloudinary_upload():
-            _upload_result["data"] = upload_user_files(upload_snapshot, current_user.id)
-
-        upload_thread = threading.Thread(target=_do_cloudinary_upload, daemon=True)
-        upload_thread.start()
+        upload_job = _UploadJob(upload_snapshot, current_user.id)
+        upload_job.start()
 
         # ── Process files for AI context (local, no network) ─
         file_result = handler.process_files(handler_snapshot)
@@ -802,8 +907,10 @@ def _chat(current_user, lock):
         provider = provider_manager.get_working_provider(needs_vision=file_result["has_images"])
 
         if not provider:
+            upload_job.discard()
             return jsonify({
                 "status": "error",
+                "code": "provider_unavailable",
                 "message": "All AI providers are currently unavailable. Please try again later.",
                 "stats": provider_manager.get_stats()
             }), 503
@@ -833,8 +940,11 @@ def _chat(current_user, lock):
         )
 
         # ── Join upload thread, then persist user message ─────
-        upload_thread.join(timeout=30)
-        uploaded_file_metadata = _upload_result.get("data", [])
+        uploaded_file_metadata, upload_error = upload_job.wait(UPLOAD_WAIT_SECONDS)
+        if upload_error:
+            upload_job.discard()
+            status_code, upload_message = _UPLOAD_ERRORS[upload_error]
+            return jsonify({"status": "error", "code": upload_error, "message": upload_message}), status_code
 
         # FOR UPDATE: append onto the latest committed message list, and keep any
         # other writer out until we commit (LRN-04). A no-op on SQLite.
@@ -874,6 +984,7 @@ def _chat(current_user, lock):
             # Lost the race for the last message of the day to a concurrent
             # request: undo the staged user turn and refuse.
             db.session.rollback()
+            upload_job.discard()
             return jsonify({
                 "status": "error",
                 "code": "daily_limit_reached",
@@ -882,6 +993,7 @@ def _chat(current_user, lock):
 
         db.session.commit()
         db.session.expunge(conversation)
+        uploads_committed = True  # the stored user turn now references them
 
         # ── Generate title in background (first message only) ─
         # Skip if this was a seeded message — create_conversation() already
@@ -1063,6 +1175,8 @@ def _chat(current_user, lock):
 
     except Exception as e:
         logger.error(f"❌ Chat error: {str(e)}", exc_info=True)
+        if upload_job is not None and not uploads_committed:
+            upload_job.discard()
         return _server_error()
 
 
