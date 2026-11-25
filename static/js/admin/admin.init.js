@@ -91,19 +91,33 @@ async function loadProviders() {
       return;
     }
     const d = res.data;
-    const providerRows = (d.providers || []).map(p => `
-      <div class="admin-status-row">
-        <span>${escapeHtml(p.name)}</span>
-        <span class="${p.key_failed || p.type_blacklisted ? 'admin-status-error' : 'admin-status-ok'}">
-          ${p.type_blacklisted ? 'Blacklisted' : p.key_failed ? 'Key cooling' : 'OK'}
-        </span>
-      </div>`).join('');
-    el.innerHTML = `
-      <div class="admin-status-row"><span>Active / Total</span><span>${d.active_providers} / ${d.total_providers}</span></div>
-      <div class="admin-status-row"><span>Current</span><span>${escapeHtml(d.current_provider || '—')}</span></div>
-      <div class="admin-status-row"><span>State source</span><span>${escapeHtml(d.state_source)}</span></div>
-      ${providerRows}
-    `;
+    const row = (label, value, cls = '') =>
+      `<div class="admin-status-row"><span>${escapeHtml(label)}</span><span class="${cls}">${escapeHtml(value)}</span></div>`;
+    // In-memory cooldown state is per-instance, so flag it: with more than
+    // one instance the card would only describe the instance that answered.
+    const stateRow = row(
+      'Cooldown state',
+      d.state_source,
+      d.state_source === 'redis' ? '' : 'admin-status-warn'
+    );
+
+    if (!d.configured) {
+      el.innerHTML = row('AI gateway', 'Not configured', 'admin-status-error') + stateRow;
+      return;
+    }
+
+    el.innerHTML = [
+      row('AI gateway', d.cooling_down ? 'Cooling down' : 'OK',
+          d.cooling_down ? 'admin-status-error' : 'admin-status-ok'),
+      row('Base URL', d.base_url),
+      row('Project', d.project_id),
+      row('Text model', `${d.text_model} (+${d.text_model_fallback_count} fallback)`),
+      row('Vision model', d.supports_vision
+          ? `${d.vision_model} (+${d.vision_model_fallback_count} fallback)`
+          : 'Not supported'),
+      row('Cooldown period', `${d.cooldown_period_seconds}s`),
+      stateRow,
+    ].join('');
   } catch (error) {
     console.error('Admin providers error:', error);
     el.innerHTML = `<div class="admin-error">Could not load provider status.</div>`;
