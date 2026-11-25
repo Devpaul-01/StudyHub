@@ -1,5 +1,8 @@
 # M7 — Atomic Counter (INCR) vs. Naive Read-Modify-Write Under Concurrency
 
+> **Note (added later):** the application no longer has the Redis unread-notification counter this experiment measured - it was removed because nothing read it (the unread count is an indexed `COUNT(*)`). The recorded results below were measured against `services/counter_cache_service.py::increment_unread_notification_count()` while it existed. `benchmarks/m7_atomic_counter.py` now carries a verbatim copy of that increment (a pipelined `INCRBY` + `EXPIRE`) so the experiment can still be re-run.
+
+
 **Status: executed successfully, at reduced scale vs. the original plan (see Limitations).**
 **Script:** `benchmarks/m7_atomic_counter.py`
 **Result file:** `benchmarks/results/m7_atomic_counter/m7_atomic_counter_20261015T062138Z_28127ea1.json`

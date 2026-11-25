@@ -17,7 +17,7 @@ request/session/g. This is pure presence mechanics over Redis; the
 WebSocket managers own the Socket.IO-specific parts (join_room, sid
 lifecycle) and call into this module for the distributed bookkeeping.
 
-FAILS OPEN, matching cache_service.py / counter_cache_service.py's
+FAILS OPEN, matching cache_service.py's
 established precedent for ephemeral/cosmetic state: every function below
 catches its own Redis exceptions. A Redis outage degrades presence to
 "nobody appears online" and "nobody has an active thread" — stale badges,

@@ -166,7 +166,6 @@ def db_session(app, app_context):
 # silent no-op, not a fixture failure.
 _MODULES_WITH_BOUND_REDIS_CLIENT = [
     "services.cache_service",
-    "services.counter_cache_service",
     "services.distributed_lock",
     "services.presence_service",
     "services.websocket_rate_limiter",

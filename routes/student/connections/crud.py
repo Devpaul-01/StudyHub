@@ -45,13 +45,9 @@ from services.connection_service import (
     get_accepted_partner_ids,
     invalidate_pair_caches,
 )
-# Plan §5.3/§17.6: every direct Notification(...) construction in this file
-# is migrated to call notification_service.notify() (or a named template)
-# instead — this is the prerequisite for the unread-notification-count
-# Redis counter (services/counter_cache_service.py, incremented inside
-# notify() itself) to be accurate for connection/help-request notifications.
-# Before this migration, notifications created via direct construction here
-# never triggered the increment, silently undercounting.
+# Every notification in this file goes through notification_service.notify() (or
+# a named template) rather than constructing Notification(...) directly, so the
+# recipient's setting, blocks, links and the after-commit push apply to all of them.
 from services import notification_service, onboarding_service
 from services.activity_service import record_live_activity
 # Phase 5b (Document 4 §1): send/accept/reject requests, help-broadcast/

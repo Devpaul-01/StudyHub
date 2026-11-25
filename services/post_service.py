@@ -120,13 +120,10 @@ def detect_and_create_mentions(text_content, created_by_id, content_type, conten
                 db.session.add(mention)
 
                 # AUDIT ENG-3 FIX: migrated off a direct Notification(...)
-                # construction to notification_service.notify(), the
-                # single funnel point that also increments the Redis
-                # unread-notification counter (counter_cache_service) —
-                # this call site was one of the ones the counter's write
-                # side is silently undercounting until migrated (see
-                # notification_service.notify's own docstring). Same
-                # fields, same values, unchanged behavior otherwise —
+                # construction to notification_service.notify(), the single
+                # funnel point (settings, blocks, links and the after-commit
+                # push all apply there). Same fields, same values, unchanged
+                # behavior otherwise —
                 # content_link was already computed-but-unused in the
                 # pre-migration version (never passed to Notification's
                 # constructor), so it stays unused here too rather than

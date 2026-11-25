@@ -10,7 +10,7 @@ requests) can reuse this instead of hand-rolling another lock.
 
 DELIBERATE EXCEPTION TO THIS APP'S FAIL-OPEN DEFAULT:
 Every other Redis consumer in this codebase (cache_service.py,
-counter_cache_service.py, rate_limit_service.py) fails open — a Redis
+rate_limit_service.py) fails open — a Redis
 outage degrades the feature, never blocks the request. This module does
 the opposite on purpose: if Redis is unreachable, acquire() returns a
 lock that reports NOT acquired. The caller is expected to skip the
