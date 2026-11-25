@@ -42,6 +42,7 @@ import base64
 import mimetypes
 import threading
 import datetime
+import uuid
 import logging
 
 from werkzeug.utils import secure_filename
@@ -53,6 +54,8 @@ from flask import (
 )
 
 from extensions import db
+from sqlalchemy.exc import IntegrityError
+
 from models import AIConversation, AIUsageQuota, Post, User
 from errors import ValidationError
 from routes.student.helpers import (
@@ -238,6 +241,132 @@ def _public_message(message):
     return {k: message[k] for k in _PUBLIC_MESSAGE_KEYS if k in message}
 
 
+# ===========================================================
+# QUOTA (LRN-09) AND PER-CONVERSATION TURN LOCK (LRN-04)
+# ===========================================================
+
+# A reply is capped well below this (see the stream deadline), so a lock that
+# is never released (worker killed mid-stream) expires on its own.
+CHAT_TURN_LOCK_TTL_SECONDS = 150
+
+
+def _utc_today():
+    """Quota days are UTC days so every app instance agrees on the reset."""
+    return datetime.datetime.utcnow().date()
+
+
+def _ensure_quota_row(user_id, today):
+    """
+    Create the student's quota row if it does not exist, tolerating the
+    first-message race (two requests inserting at once used to make the loser
+    fail on the unique user_id constraint and surface as a 500).
+    """
+    exists = db.session.execute(
+        db.select(AIUsageQuota.id).where(AIUsageQuota.user_id == user_id)
+    ).first()
+    if exists:
+        return
+    try:
+        with db.session.begin_nested():
+            db.session.add(AIUsageQuota(
+                user_id=user_id,
+                daily_messages_limit=DEFAULT_DAILY_MESSAGE_LIMIT,
+                daily_messages_used=0,
+                last_reset_date=today,
+            ))
+    except IntegrityError:
+        pass  # someone else created it between our SELECT and INSERT
+
+
+def _reset_stale_quota(user_id, today):
+    """Atomic daily reset: only the first request of a new day matches."""
+    db.session.execute(
+        db.update(AIUsageQuota)
+        .where(
+            AIUsageQuota.user_id == user_id,
+            db.or_(AIUsageQuota.last_reset_date.is_(None), AIUsageQuota.last_reset_date < today),
+        )
+        .values(daily_messages_used=0, last_reset_date=today)
+    )
+
+
+def _read_quota(user_id):
+    row = db.session.execute(
+        db.select(AIUsageQuota.daily_messages_used, AIUsageQuota.daily_messages_limit)
+        .where(AIUsageQuota.user_id == user_id)
+    ).one()
+    return row.daily_messages_used, row.daily_messages_limit
+
+
+def _try_charge_quota(user_id, today):
+    """
+    Reserve one message with a single conditional UPDATE. The check and the
+    increment are one statement, so concurrent requests cannot both slip past
+    the limit (the old read-check ... later += 1 could). Returns True when a
+    message was reserved.
+    """
+    _reset_stale_quota(user_id, today)
+    result = db.session.execute(
+        db.update(AIUsageQuota)
+        .where(
+            AIUsageQuota.user_id == user_id,
+            AIUsageQuota.last_reset_date == today,
+            AIUsageQuota.daily_messages_used < AIUsageQuota.daily_messages_limit,
+        )
+        .values(
+            daily_messages_used=AIUsageQuota.daily_messages_used + 1,
+            last_message_time=datetime.datetime.utcnow(),
+        )
+    )
+    return result.rowcount == 1
+
+
+class _ChatTurnLock:
+    """
+    One in-flight reply per conversation across all app instances (LRN-04).
+
+    Two tabs (or a double-click) used to run two generations over the same
+    JSON message list, interleaving turns. The lock is a Redis SET NX with a
+    TTL. It fails OPEN, like the rest of this codebase's Redis use: when
+    Redis is unreachable the request proceeds, and the row lock taken when
+    messages are appended still prevents lost updates.
+    """
+
+    def __init__(self, conversation_id):
+        self.key = f"sh:1:learnora:turn:{conversation_id}" if conversation_id else None
+        self.token = None
+        self.handed_off = False  # True once the stream generator owns release
+
+    def acquire(self):
+        if not self.key:
+            return True
+        try:
+            import extensions
+            token = uuid.uuid4().hex
+            if extensions.redis_client.set(self.key, token, nx=True, ex=CHAT_TURN_LOCK_TTL_SECONDS):
+                self.token = token
+                return True
+            return False
+        except Exception as e:
+            logger.warning(f"[LEARNORA] turn lock unavailable, proceeding without it: {e}")
+            return True
+
+    def release(self):
+        if not self.token:
+            return
+        try:
+            import extensions
+            current = extensions.redis_client.get(self.key)
+            if isinstance(current, bytes):
+                current = current.decode()
+            if current == self.token:
+                extensions.redis_client.delete(self.key)
+        except Exception as e:
+            logger.warning(f"[LEARNORA] turn lock release failed (it will expire): {e}")
+        finally:
+            self.token = None
+
+
 def _persist_assistant_turn(
     conversation_id,
     *,
@@ -271,13 +400,23 @@ def _persist_assistant_turn(
       later day's counter or push the counter below zero.
     """
     try:
-        conv = db.session.get(AIConversation, conversation_id)
+        # FOR UPDATE: serialise with any other writer of this row so the
+        # read-modify-write of the messages list below cannot lose an update
+        # (LRN-04). A no-op on SQLite.
+        conv = db.session.get(AIConversation, conversation_id, with_for_update=True)
         if conv is None:
             return
 
         cleaned_response = clean_ai_response(full_response) if full_response else ""
 
-        if cleaned_response:
+        # If the student cleared the conversation while this reply was being
+        # generated, the question it answers is gone; don't resurrect an
+        # orphan answer (the charge is refunded below like any empty turn).
+        turn_still_present = user_turn_timestamp is None or any(
+            m.get("timestamp") == user_turn_timestamp for m in (conv.messages or [])
+        )
+
+        if cleaned_response and turn_still_present:
             assistant_msg = {
                 "role": "assistant",
                 "content": cleaned_response,
@@ -351,6 +490,35 @@ def learnora_page(current_user):
 @token_required
 def chat(current_user):
     """
+    Chat endpoint. Takes the per-conversation turn lock (one in-flight reply
+    per conversation, LRN-04) and delegates to _chat(); the lock is released
+    here unless the streaming generator took ownership of it.
+    """
+    try:
+        raw_id = int(request.form.get("conversation_id", ""))
+    except (TypeError, ValueError):
+        raw_id = None  # _chat() answers the validation error
+
+    lock = _ChatTurnLock(raw_id)
+    if not lock.acquire():
+        return jsonify({
+            "status": "error",
+            "code": "turn_in_progress",
+            "message": "A reply is already being generated for this conversation. Please wait for it to finish.",
+        }), 409
+
+    try:
+        response = _chat(current_user, lock)
+    except BaseException:
+        lock.release()
+        raise
+    if not lock.handed_off:
+        lock.release()
+    return response
+
+
+def _chat(current_user, lock):
+    """
     Main chat endpoint with multi-provider streaming support.
 
     Form fields:
@@ -393,23 +561,18 @@ def chat(current_user):
         if conversation.total_messages >= 500:
             return jsonify({"status": "error", "message": "Message limit reached (500 messages per conversation)"}), 429
 
-        # ── Daily quota ──────────────────────────────────────
-        quota = AIUsageQuota.query.filter_by(user_id=current_user.id).first()
-        if not quota:
-            quota = AIUsageQuota(user_id=current_user.id, daily_messages_limit=DEFAULT_DAILY_MESSAGE_LIMIT)
-            db.session.add(quota)
-            db.session.commit()
+        # ── Daily quota (fast pre-check; the real charge is atomic, below) ──
+        today = _utc_today()
+        _ensure_quota_row(current_user.id, today)
+        _reset_stale_quota(current_user.id, today)
+        db.session.commit()
 
-        today = datetime.date.today()
-        if quota.last_reset_date != today:
-            quota.daily_messages_used = 0
-            quota.last_reset_date = today
-            db.session.commit()
-
-        if quota.daily_messages_used >= quota.daily_messages_limit:
+        quota_used, quota_limit = _read_quota(current_user.id)
+        if quota_used >= quota_limit:
             return jsonify({
                 "status": "error",
-                "message": f"Daily limit reached ({quota.daily_messages_limit} messages). Try again tomorrow."
+                "code": "daily_limit_reached",
+                "message": f"Daily limit reached ({quota_limit} messages). Try again tomorrow."
             }), 429
 
         # ── Parse request fields ─────────────────────────────
@@ -611,7 +774,9 @@ def chat(current_user):
         upload_thread.join(timeout=30)
         uploaded_file_metadata = _upload_result.get("data", [])
 
-        db.session.refresh(conversation)
+        # FOR UPDATE: append onto the latest committed message list, and keep any
+        # other writer out until we commit (LRN-04). A no-op on SQLite.
+        db.session.refresh(conversation, with_for_update=True)
 
         current_user_id = current_user.id
 
@@ -643,13 +808,18 @@ def chat(current_user):
         # overshoot) but refunded when no reply text is produced. Continuing a
         # truncated answer is the same message, so it is not charged.
         quota_charged = not is_continue
-        if quota_charged:
-            quota.daily_messages_used += 1
-        quota.last_message_time = datetime.datetime.utcnow()
+        if quota_charged and not _try_charge_quota(current_user_id, today):
+            # Lost the race for the last message of the day to a concurrent
+            # request: undo the staged user turn and refuse.
+            db.session.rollback()
+            return jsonify({
+                "status": "error",
+                "code": "daily_limit_reached",
+                "message": f"Daily limit reached ({quota_limit} messages). Try again tomorrow."
+            }), 429
 
         db.session.commit()
         db.session.expunge(conversation)
-        db.session.expunge(quota)
 
         # ── Generate title in background (first message only) ─
         # Skip if this was a seeded message — create_conversation() already
@@ -792,18 +962,21 @@ def chat(current_user):
                     'code': 'internal_error',
                 })
             finally:
-                _persist_assistant_turn(
-                    conversation_id,
-                    full_response=full_response,
-                    model=assistant.model,
-                    provider_name=provider['name'],
-                    is_complete=response_complete,
-                    error_occurred=error_occurred,
-                    stop_reason=stop_reason,
-                    input_tokens=handler.total_tokens,
-                    user_turn_timestamp=user_turn_timestamp,
-                    refund_quota_for=(current_user_id, today) if quota_charged else None,
-                )
+                try:
+                    _persist_assistant_turn(
+                        conversation_id,
+                        full_response=full_response,
+                        model=assistant.model,
+                        provider_name=provider['name'],
+                        is_complete=response_complete,
+                        error_occurred=error_occurred,
+                        stop_reason=stop_reason,
+                        input_tokens=handler.total_tokens,
+                        user_turn_timestamp=user_turn_timestamp,
+                        refund_quota_for=(current_user_id, today) if quota_charged else None,
+                    )
+                finally:
+                    lock.release()
 
             done_payload = {
                 'type': 'done',
@@ -816,6 +989,7 @@ def chat(current_user):
                 done_payload['code'] = stop_reason
             yield f"data: {json.dumps(done_payload)}\n\n"
 
+        lock.handed_off = True  # generate()'s finally releases it
         return Response(
             stream_with_context(generate()),
             mimetype='text/event-stream',
