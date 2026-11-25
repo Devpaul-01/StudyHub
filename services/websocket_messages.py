@@ -43,8 +43,14 @@ import uuid
 from models import User, Message, Connection, MessageReaction, ThreadMember, ThreadMessage
 from extensions import db
 from sqlalchemy import or_, and_
-import bleach
 from services.websocket_config import ALLOWED_REACTIONS
+from services.message_serializer import serialize_message
+from services.message_validation import (
+    MessageValidationError,
+    validate_body,
+    validate_client_temp_id,
+    validate_resources,
+)
 
 # H-10 fix: the typing-indicator tracker used to be a hand-rolled, unlocked
 # class defined right here. Under async_mode='threading' that dict was being
@@ -87,6 +93,11 @@ _PRESENCE_TOUCH_INTERVAL_SECONDS = 45
 # ============================================================================
 # MESSAGE WEBSOCKET MANAGER
 # ============================================================================
+
+def _utcnow() -> datetime:
+    """Naive UTC now, matching how the messages table stores timestamps."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
 
 class MessageWebSocketManager:
     """
@@ -234,9 +245,31 @@ class MessageWebSocketManager:
         """Get user_id from current WebSocket session"""
         return self.socket_to_user.get(request.sid)
     
-    def emit_error(self, message: str):
-        """Emit error to client"""
-        emit('error', {'message': message})
+    def emit_error(self, message: str, code: str = None, event: str = None,
+                   client_temp_id: str = None):
+        """Emit a structured error to the calling client.
+
+        ``code`` is a stable machine-readable reason, ``event`` the socket
+        event that failed and ``client_temp_id`` lets the client tie the
+        failure to an optimistic message.
+        """
+        payload = {'message': message}
+        if code:
+            payload['code'] = code
+        if event:
+            payload['event'] = event
+        if client_temp_id:
+            payload['client_temp_id'] = client_temp_id
+        emit('error', payload)
+
+    def emit_send_failure(self, message: str, client_temp_id: str = None,
+                          code: str = 'send_failed'):
+        """A send failed: tell the sender which optimistic message to mark failed."""
+        emit('message_error', {
+            'message': message,
+            'code': code,
+            'client_temp_id': client_temp_id,
+        })
     
     def emit_to_user(self, user_id, event_name, data):
         """
@@ -336,12 +369,20 @@ class MessageWebSocketManager:
             self._presence_touch_timer = None
     
     def sanitize_content(self, text: str) -> str:
-        """Sanitize message content"""
+        """Normalise message text: trim and drop control characters.
+
+        Text is stored exactly as typed. It used to be passed through
+        ``bleach.clean``, which HTML-escapes ``&``/``<``/``>``; the client
+        escapes again at render time, so users saw ``&amp;``/``&lt;``
+        literally. Escaping is the renderer's job.
+        """
         if not text:
             return text
-        clean_text = bleach.clean(text, tags=[], strip=True)
-        return clean_text.strip()
-    
+        try:
+            return validate_body(text)
+        except MessageValidationError:
+            return text.strip()
+
     # ========================================================================
     # AUTHENTICATION DECORATOR
     # ========================================================================
@@ -641,24 +682,40 @@ class MessageWebSocketManager:
         @self.auth_required
         def handle_send_message(current_user_id, data):
             """Send message to another user"""
+            client_temp_id = None
             try:
+                if not isinstance(data, dict):
+                    self.emit_send_failure('Invalid message payload', code='invalid_payload')
+                    return
+
+                # Echoed back to the recipient, so it must be a plain token.
+                try:
+                    client_temp_id = validate_client_temp_id(data.get('client_temp_id'))
+                except MessageValidationError as e:
+                    self.emit_send_failure(str(e), code='invalid_client_temp_id')
+                    return
+
                 receiver_id = data.get('receiver_id')
-                body = data.get('body', '').strip()
-                resources = data.get('resources', [])
-                client_temp_id = data.get('client_temp_id')
-                
-                if not receiver_id:
-                    self.emit_error('receiver_id required')
+                if isinstance(receiver_id, str) and receiver_id.isdigit():
+                    receiver_id = int(receiver_id)
+                if isinstance(receiver_id, bool) or not isinstance(receiver_id, int):
+                    self.emit_send_failure('receiver_id required', client_temp_id, 'invalid_receiver')
                     return
+                if receiver_id == current_user_id:
+                    self.emit_send_failure('You cannot message yourself', client_temp_id, 'invalid_receiver')
+                    return
+
+                try:
+                    body = validate_body(data.get('body'))
+                    resources = validate_resources(data.get('resources'))
+                except MessageValidationError as e:
+                    self.emit_send_failure(str(e), client_temp_id, 'invalid_message')
+                    return
+
                 if not body and not resources:
-                  return
-                  
-                
-                # Validate message length
-                if len(body) > 5000:
-                    self.emit_error('Message too long (max 5000 characters)')
+                    self.emit_send_failure('Message is empty', client_temp_id, 'empty_message')
                     return
-                
+
                 # Check if users can message each other
                 connection = Connection.query.filter(
                     or_(
@@ -667,73 +724,43 @@ class MessageWebSocketManager:
                     ),
                     Connection.status == 'accepted'
                 ).first()
-                
+
                 if not connection:
-                    self.emit_error('You must be connected to message this user')
+                    self.emit_send_failure('You must be connected to message this user',
+                                           client_temp_id, 'not_connected')
                     return
-                
-                # Sanitize content
-                body = self.sanitize_content(body)
-                
-                # Save message to database
+
+                # Save message to database. sent_at is naive UTC like every
+                # other timestamp in this table.
                 new_message = Message(
                     sender_id=current_user_id,
                     receiver_id=receiver_id,
                     body=body,
                     status='sent',
                     resources=resources if resources else None,
-                    sent_at=datetime.now(timezone.utc),
+                    sent_at=_utcnow(),
                     is_read=False,
                     client_temp_id=client_temp_id
                 )
                 db.session.add(new_message)
-                db.session.flush()
-                
                 db.session.commit()
 
                 # Plan §5.4/§17.6: increment the receiver's unread-message
-                # counter at this exact funnel point — every Message row
-                # with a receiver_id is created here or in the REST
-                # fallback (messages.py), per that file's own module
-                # docstring ("primary path is WebSocket").
+                # counter at this exact funnel point.
                 counter_cache_service.increment_unread_message_count(receiver_id)
-                
-                # Get sender info
-                sender = User.query.get(current_user_id)
-                
-                message_data = {
-                    'id': new_message.id,
-                    'sender_id': current_user_id,
-                    'receiver_id': receiver_id,
-                    'body': body,
-                    'status': 'sent',
-                    
-                    'resources': resources,
-                    'sent_at': new_message.sent_at.isoformat().replace('+00:00', 'Z'),
-                    'is_read': False,
-                    'client_temp_id': client_temp_id,
-                    'sender': {
-                        'id': sender.id,
-                        'username': sender.username,
-                        'name': sender.name,
-                        'avatar': sender.avatar
-                    }
-                }
-                
-                # Send to receiver
-                self.emit_to_user(receiver_id, 'new_message', message_data)
-                
+
+                # One serialiser; each side gets its own from_me.
+                self.emit_to_user(receiver_id, 'new_message',
+                                  serialize_message(new_message, receiver_id))
+
                 # Confirm to sender
-                emit('message_sent', message_data)
-                
+                emit('message_sent', serialize_message(new_message, current_user_id))
+
             except Exception as e:
-                current_app.logger.error(f'Send message error: {e}')
+                current_app.logger.error(f'Send message error: {e}', exc_info=True)
                 db.session.rollback()
-                emit('message_error', {
-                    'message': 'Failed to send message',
-                    'client_temp_id': client_temp_id
-                })
-        
+                self.emit_send_failure('Failed to send message', client_temp_id)
+
         @self.socketio.on('typing')
         @self.auth_required
         def handle_typing(current_user_id, data):

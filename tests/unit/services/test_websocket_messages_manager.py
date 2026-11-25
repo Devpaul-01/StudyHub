@@ -189,9 +189,14 @@ def test_shutdown_is_a_noop_when_no_timer_was_started(manager):
 # sanitize_content
 # ============================================================================
 
-def test_sanitize_content_strips_html_tags():
+def test_sanitize_content_keeps_text_as_typed_for_the_renderer_to_escape():
+    """MSG-11: storing bleach-escaped text made the client show '&amp;'/'&lt;'.
+
+    The body is kept verbatim; escaping happens once, at render time.
+    """
     manager = MessageWebSocketManager()
-    assert manager.sanitize_content("<script>alert(1)</script>hello") == "alert(1)hello"
+    assert manager.sanitize_content("<script>alert(1)</script>hello") == "<script>alert(1)</script>hello"
+    assert manager.sanitize_content("Tom & Jerry <3 a < b") == "Tom & Jerry <3 a < b"
 
 
 def test_sanitize_content_strips_leading_trailing_whitespace():
