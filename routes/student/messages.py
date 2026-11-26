@@ -26,6 +26,7 @@ from __future__ import annotations
 
 from flask import Blueprint, request, jsonify, current_app
 from sqlalchemy import or_, and_, func, desc, case
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
 from werkzeug.utils import secure_filename
 import cloudinary.uploader
@@ -61,6 +62,7 @@ from services import counter_cache_service
 # Phase 5b (Document 4 §1): WRITE_HEAVY-tier limiting on message send/delete/
 # block actions, BURST_OK for lightweight read-receipt-style actions.
 from services.rate_limit_service import limiter, RateLimitTier, user_or_ip_key, ip_key
+from services.moderation_service import message_snapshot
 
 messages_bp = Blueprint("student_messages", __name__)
 
@@ -1453,9 +1455,9 @@ def report_message(current_user, message_id):
         if message.receiver_id != current_user.id:
             return error_response("Can only report messages sent to you", 403)
         
-        data = request.get_json()
-        reason = data.get("reason", "").strip()
-        description = data.get("description", "").strip()
+        data = request.get_json(silent=True) or {}
+        reason = (data.get("reason") or "").strip()
+        description = (data.get("description") or "").strip()
 
         # Matches PostReport's valid_reasons (routes/student/posts/crud.py)
         # so moderators see one consistent set of reasons across both
@@ -1482,12 +1484,18 @@ def report_message(current_user, message_id):
             reported_by=current_user.id,
             reason=reason,
             description=description,
+            content_snapshot=message_snapshot(message),
         )
         db.session.add(report)
         db.session.commit()
 
         return success_response("Report submitted. Our team will review it.")
-        
+
+    except IntegrityError:
+        # A concurrent duplicate lost to uq_message_reports_pending_per_reporter.
+        db.session.rollback()
+        return error_response("You've already reported this message", 409)
+
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Report message error: {str(e)}")

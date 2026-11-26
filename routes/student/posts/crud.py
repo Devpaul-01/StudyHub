@@ -12,6 +12,7 @@ from flask import Blueprint, request, jsonify, current_app, Response, stream_wit
 import json
 from werkzeug.utils import secure_filename
 from sqlalchemy import or_, and_, func, desc, case
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
 import datetime
 import re
@@ -52,6 +53,7 @@ from services.post_service import (
 # cache-worthy per Document 4 §2.2) -> PUBLIC_READ; view/quick-view/options-
 # menu/metrics -> BURST_OK (cheap, high-frequency reads).
 from services.rate_limit_service import limiter, RateLimitTier, user_or_ip_key, ip_key
+from services.moderation_service import delete_post_with_dependents, post_snapshot
 
 import cloudinary
 
@@ -1003,9 +1005,9 @@ def report_post(current_user, post_id):
         if not post:
             return error_response("Post not found", 404)
         
-        data = request.get_json()
-        reason = data.get("reason", "").strip()
-        description = data.get("description", "").strip()
+        data = request.get_json(silent=True) or {}
+        reason = (data.get("reason") or "").strip()
+        description = (data.get("description") or "").strip()
         
         valid_reasons = ["spam", "harassment", "inappropriate", "misinformation", "other"]
         if reason not in valid_reasons:
@@ -1025,13 +1027,20 @@ def report_post(current_user, post_id):
             post_id=post_id,
             reported_by=current_user.id,
             reason=reason,
-            description=description
+            description=description,
+            content_snapshot=post_snapshot(post),
         )
         db.session.add(report)
         db.session.commit()
         
         return success_response("Report submitted. Our team will review it.")
-        
+
+    except IntegrityError:
+        # Two submits raced past the check above and the partial unique
+        # index (uq_post_reports_pending_per_reporter) rejected the second.
+        db.session.rollback()
+        return error_response("You've already reported this post", 409)
+
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Report error: ", exc_info=True)
@@ -1470,22 +1479,8 @@ def delete_post(current_user, post_id):
     """
     Delete your own post
 
-    Cascade deletes (via SQLAlchemy relationship cascade="all, delete-orphan"):
-    - All comments
-    - All reactions/likes
-    - All bookmarks
-    - Associated threads
-
-    Manually cleaned up here (H-3 fix — these are NOT covered by the ORM
-    cascades above, so they used to be left behind as orphaned rows
-    referencing a post_id that no longer exists):
-    - PostView / PostFollow: real foreign keys to posts.id, but neither
-      relationship on Post declares a cascade.
-    - Mention: mentioned_in_id is a plain Integer (it's polymorphic — a
-      mention can point at a post, a comment, or a thread message), so it
-      can never be a real ForeignKey and can never be cleaned up by the
-      database automatically. We remove mentions for the post itself AND
-      for every comment that's about to be cascade-deleted with it.
+    The cascade and cleanup rules live in
+    services.moderation_service.delete_post_with_dependents.
     """
     try:
         post = Post.query.get(post_id)
@@ -1497,33 +1492,11 @@ def delete_post(current_user, post_id):
         if post.student_id != current_user.id:
             return error_response("You can only delete your own posts", 403)
 
-        # H-3 fix: clean up rows that aren't covered by ORM/FK cascades.
-        comment_ids = [
-            row[0] for row in
-            db.session.query(Comment.id).filter_by(post_id=post_id).all()
-        ]
+        # Shared with moderator removal (services/moderation_service.py): cleans
+        # up rows the ORM cascades miss (H-3) and detaches any reports so a
+        # report can no longer block the author from deleting their post.
+        delete_post_with_dependents(post)
 
-        PostView.query.filter_by(post_id=post_id).delete(synchronize_session=False)
-        PostFollow.query.filter_by(post_id=post_id).delete(synchronize_session=False)
-
-        mention_clauses = [
-            and_(Mention.mentioned_in_type == "post", Mention.mentioned_in_id == post_id)
-        ]
-        if comment_ids:
-            mention_clauses.append(
-                and_(Mention.mentioned_in_type == "comment", Mention.mentioned_in_id.in_(comment_ids))
-            )
-        Mention.query.filter(or_(*mention_clauses)).delete(synchronize_session=False)
-
-        db.session.delete(post)
-        
-        # Update user stats
-        User.query.filter_by(id=post.student_id).update(
-            {User.total_posts: case((User.total_posts > 0, User.total_posts - 1), else_=0)},
-            synchronize_session=False,
-        )
-        db.session.expire(current_user, ["total_posts"])  # reload on next read
-        
         db.session.commit()
         
         return success_response("Post deleted successfully")
