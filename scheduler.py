@@ -190,6 +190,7 @@ SCHEDULED_JOBS = {
     "ai_archive_purge": "Deleted AI Conversation Purge",
     "message_upload_sweep": "Message Upload Sweep (unattached files)",
     "notification_cleanup": "Notification Retention Cleanup",
+    "user_activity_prune": "User Activity Retention Prune",
 }
 
 _LAST_RUN_TTL_SECONDS = 60 * 60 * 24 * 30  # keep the last outcome for 30 days
@@ -494,6 +495,20 @@ def _job_notification_cleanup(app):
     _run_locked("notification_cleanup", _work)
 
 
+def _job_user_activity_prune(app):
+    """Enqueue the daily pruning of user_activity rows past retention."""
+    def _work():
+        logger.info("[Scheduler] ▶ Enqueueing user activity prune job")
+        with app.app_context():
+            from services.job_queue import maintenance_queue
+            from services.jobs.maintenance_jobs import prune_old_user_activity_job
+            from services.jobs.job_specs import USER_ACTIVITY_PRUNE_RETRY
+            job = maintenance_queue.enqueue(prune_old_user_activity_job, retry=USER_ACTIVITY_PRUNE_RETRY)
+            logger.info("[SCHED_JOB_ENQUEUED] job_id=%s queue=%s", job.id, maintenance_queue.name)
+
+    _run_locked("user_activity_prune", _work)
+
+
 def _job_stale_conversation_alert(app):
     """See _job_activity_feed_cleanup's docstring — identical shape."""
     def _work():
@@ -660,6 +675,15 @@ def init_scheduler(app) -> None:
         trigger=CronTrigger(hour=4, minute=0, timezone="UTC"),
         id="message_upload_sweep",
         name="Message Upload Sweep (unattached files)",
+        replace_existing=True,
+    )
+
+    scheduler.add_job(
+        func=_job_user_activity_prune,
+        args=[app],
+        trigger=CronTrigger(hour=4, minute=20, timezone="UTC"),
+        id="user_activity_prune",
+        name="User Activity Retention Prune",
         replace_existing=True,
     )
 

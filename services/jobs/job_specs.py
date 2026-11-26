@@ -66,3 +66,6 @@ BADGE_CHECK_RETRY = Retry(max=3, interval=[10, 60])
 # 3 attempts, 30s then 5min backoff — a transient Cloudinary/API failure gets
 # a fair chance; a permanently missing asset is treated as success by the job.
 STORAGE_CLEANUP_RETRY = Retry(max=3, interval=[30, 300])
+
+# prune_old_user_activity_job: daily, idempotent, bounded batches.
+USER_ACTIVITY_PRUNE_RETRY = Retry(max=3, interval=[30, 300])
