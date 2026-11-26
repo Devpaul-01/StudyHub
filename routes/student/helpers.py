@@ -14,7 +14,7 @@ import secrets
 
 from models import User
 from extensions import db
-from errors import AuthorizationError
+from errors import AuthorizationError, ValidationError
 
 # File upload settings
 ALLOWED_IMAGE_EXT    = {"png", "jpg", "jpeg"}
@@ -267,6 +267,21 @@ moderator_required = role_required("admin", "moderator")
 #   moderation queue
 #       -> moderator_required (admin, moderator)
 staff_required = role_required("admin", "system", "moderator")
+
+
+# ============================================================================
+# CSRF double-submit check, shared by student_bp and admin_bp
+# ============================================================================
+
+def verify_double_submit_csrf():
+    """Raise a 403 unless the csrf_token cookie and X-CSRF-Token header are
+    both present and equal. Callers decide which methods/paths to skip."""
+    cookie_value = request.cookies.get("csrf_token")
+    header_value = request.headers.get("X-CSRF-Token")
+
+    if not cookie_value or not header_value or cookie_value != header_value:
+        current_app.logger.warning("CSRF token missing or mismatched on %s %s", request.method, request.path)
+        raise ValidationError("CSRF token missing or invalid", status_code=403)
 
 
 # ============================================================================

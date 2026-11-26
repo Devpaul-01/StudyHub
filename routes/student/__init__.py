@@ -51,6 +51,7 @@ and future — is protected by default. See enforce_csrf() below.
 
 from flask import Blueprint, request, current_app,  g
 from errors import ValidationError
+from .helpers import verify_double_submit_csrf
 
 # ============================================================================
 # CREATE MAIN STUDENT BLUEPRINT
@@ -149,14 +150,7 @@ def enforce_csrf():
     if _is_csrf_exempt(request.path):
         return
 
-    cookie_value = request.cookies.get("csrf_token")
-    header_value = request.headers.get("X-CSRF-Token")
-
-    if not cookie_value or not header_value or cookie_value != header_value:
-
-        current_app.logger.warning("no csrf  found")
-        
-        raise ValidationError("CSRF token missing or invalid", status_code=403)
+    verify_double_submit_csrf()
 
 
 # ============================================================================

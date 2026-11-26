@@ -9,9 +9,9 @@ level: zero unit tests, zero integration tests, nothing exercising the
 admin/system role gate at all.
 
 admin_bp is registered as a sibling top-level blueprint, NOT nested
-inside student_bp (see that module's docstring), so the student_bp-only
-CSRF double-submit check (routes/student/__init__.py::enforce_csrf)
-does not apply here — these tests intentionally don't use csrf_headers.
+inside student_bp (see that module's docstring). It has its own
+before_request (routes/admin.py::enforce_admin_csrf) that applies the same
+double-submit check student_bp uses, so every POST below sends csrf_headers.
 
 All four routes are GET except /reconciliation/run (POST).
 """
@@ -69,24 +69,46 @@ class TestAdminRoleGate:
         resp = client.get("/admin/ai-providers", headers=auth_headers(student))
         assert resp.status_code == 403
 
-    def test_reconciliation_run_rejects_non_admin(self, client, make_user, auth_headers):
+    def test_reconciliation_run_rejects_non_admin(self, client, make_user, auth_headers, csrf_headers):
         student = make_user(role="student", status="approved")
-        resp = client.post("/admin/reconciliation/run", headers=auth_headers(student))
+        resp = client.post("/admin/reconciliation/run", headers={**auth_headers(student), **csrf_headers(client)})
         assert resp.status_code == 403
 
-    def test_reconciliation_run_is_not_csrf_gated(self, client, make_user, auth_headers):
-        """
-        admin_bp is a sibling top-level blueprint, not nested inside
-        student_bp — the student_bp-only enforce_csrf before_request
-        hook must not apply here. A POST with a valid admin bearer token
-        and NO X-CSRF-Token header must not be rejected with 403/CSRF;
-        it should reach the route (200) rather than being blocked at the
-        CSRF layer.
-        """
+    def test_reconciliation_run_requires_a_csrf_token(self, client, make_user, auth_headers):
+        """A privileged POST authenticated only by credentials (no
+        double-submit token) is rejected before it reaches the route."""
         admin = make_user(role="admin", status="approved")
+
         resp = client.post("/admin/reconciliation/run", headers=auth_headers(admin))
 
-        assert resp.status_code == 200
+        assert resp.status_code == 403
+        assert "CSRF" in resp.get_json()["message"]
+
+    def test_cookie_authenticated_post_without_a_token_is_rejected(self, client, make_user):
+        from routes.student.helpers import _build_access_token
+
+        admin = make_user(role="admin", status="approved")
+        client.set_cookie("access_token", _build_access_token(admin))
+
+        resp = client.post("/admin/reconciliation/run")
+
+        assert resp.status_code == 403
+
+    def test_mismatched_csrf_token_is_rejected(self, client, make_user, auth_headers):
+        admin = make_user(role="admin", status="approved")
+        client.set_cookie("csrf_token", "cookie-value")
+
+        resp = client.post(
+            "/admin/reconciliation/run",
+            headers={**auth_headers(admin), "X-CSRF-Token": "different-value"},
+        )
+
+        assert resp.status_code == 403
+
+    def test_reads_do_not_need_a_csrf_token(self, client, make_user, auth_headers):
+        admin = make_user(role="admin", status="approved")
+
+        assert client.get("/admin/health", headers=auth_headers(admin)).status_code == 200
 
 
 # ============================================================================
@@ -179,10 +201,10 @@ class TestAdminAiProviderStatus:
 # ============================================================================
 
 class TestAdminTriggerReconciliation:
-    def test_runs_against_empty_db_with_zero_drift(self, client, make_user, auth_headers):
+    def test_runs_against_empty_db_with_zero_drift(self, client, make_user, auth_headers, csrf_headers):
         admin = make_user(role="admin", status="approved")
 
-        resp = client.post("/admin/reconciliation/run", headers=auth_headers(admin))
+        resp = client.post("/admin/reconciliation/run", headers={**auth_headers(admin), **csrf_headers(client)})
 
         assert resp.status_code == 200
         body = resp.get_json()
@@ -193,7 +215,7 @@ class TestAdminTriggerReconciliation:
         assert "checked_at" in data
 
     def test_detects_and_corrects_a_real_counter_drift(
-        self, client, db_session, make_user, make_post, make_comment, auth_headers
+        self, client, db_session, make_user, make_post, make_comment, auth_headers, csrf_headers
     ):
         """
         Seed a genuine denormalized-counter drift (Post.comments_count
@@ -207,7 +229,7 @@ class TestAdminTriggerReconciliation:
         post = make_post(author, title="Drift post", comments_count=5)
         make_comment(post, author)  # only 1 real comment, counter says 5
 
-        resp = client.post("/admin/reconciliation/run", headers=auth_headers(admin))
+        resp = client.post("/admin/reconciliation/run", headers={**auth_headers(admin), **csrf_headers(client)})
 
         assert resp.status_code == 200
         data = resp.get_json()["data"]

@@ -24,10 +24,25 @@ The page only renders the cards a role can actually use.
 from flask import Blueprint, jsonify, current_app, render_template, request
 from routes.student.helpers import (
     admin_required, moderator_required, staff_required, success_response, error_response,
+    verify_double_submit_csrf,
 )
 from services.rate_limit_service import limiter, RateLimitTier, user_or_ip_key
 
 admin_bp = Blueprint("admin", __name__, url_prefix="/admin")
+
+
+@admin_bp.before_request
+def enforce_admin_csrf():
+    """Same double-submit check student_bp applies to every mutating route.
+
+    These endpoints are authenticated by the access_token cookie, so the
+    browser attaches it on any same-site request; SameSite=Lax alone does
+    not stop a sibling subdomain. The admin page's client already sends
+    X-CSRF-Token on every POST. Nothing here is exempt.
+    """
+    if request.method in ("GET", "HEAD", "OPTIONS"):
+        return
+    verify_double_submit_csrf()
 
 
 # Batch 5: admin panel UI. The four routes below (health, scheduler,
