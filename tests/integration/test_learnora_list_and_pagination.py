@@ -219,3 +219,34 @@ class TestBeforeCursor:
 
         assert body["messages"] == []
         assert body["pagination"]["has_more"] is False
+
+
+class TestTimestampsCarryAZone:
+    """LRN-18: naive-UTC columns were serialised without a zone, which browsers
+    read as local time (an hour off in Lagos)."""
+
+    def test_list_and_detail_timestamps_end_in_z(self, client, db_session, make_user, auth_headers):
+        import datetime
+
+        user = make_user()
+        conv = _conversation(db_session, user, messages=_messages(2), total_messages=2)
+        conv.last_message_at = datetime.datetime(2026, 11, 25, 4, 55, 0)
+        db_session.commit()
+
+        listed = client.get("/student/learnora/api/conversation/list", headers=auth_headers(user)).get_json()["data"][0]
+        detail = client.get(f"/student/learnora/api/conversations/{conv.id}", headers=auth_headers(user)).get_json()["data"]
+
+        assert listed["last_message_at"] == "2026-11-25T04:55:00Z"
+        assert listed["created_at"].endswith("Z")
+        assert detail["last_message_at"] == "2026-11-25T04:55:00Z"
+        assert detail["created_at"].endswith("Z")
+
+    def test_missing_timestamps_stay_null(self, client, db_session, make_user, auth_headers):
+        user = make_user()
+        conv = _conversation(db_session, user)
+        conv.last_message_at = None
+        db_session.commit()
+
+        listed = client.get("/student/learnora/api/conversation/list", headers=auth_headers(user)).get_json()["data"][0]
+
+        assert listed["last_message_at"] is None

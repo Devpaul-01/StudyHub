@@ -118,10 +118,24 @@ export function renderMarkdown(raw) {
 // Relative time (mirrors formatHudTime in notification.utils.js)
 // ---------------------------------------------------------------------------
 
-export function formatRelativeTime(isoDate) {
-  if (!isoDate) return '';
-  const date = new Date(isoDate);
-  const diffMs = Date.now() - date.getTime();
+/**
+ * Parse a server timestamp. The columns are naive UTC; a string with no zone
+ * designator would be read as LOCAL time by `new Date()` (an hour off in
+ * Lagos), so it is treated as UTC explicitly (LRN-18). Strings that already
+ * carry `Z` or an offset are left alone.
+ */
+export function parseServerDate(value) {
+  if (!value) return null;
+  const str = String(value);
+  const hasZone = /(Z|[+-]\d{2}:?\d{2})$/i.test(str);
+  const date = new Date(hasZone ? str : `${str}Z`);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+export function formatRelativeTime(isoDate, now = Date.now()) {
+  const date = parseServerDate(isoDate);
+  if (!date) return '';
+  const diffMs = now - date.getTime();
   const diffMin = Math.floor(diffMs / 60_000);
   const diffHrs = Math.floor(diffMs / 3_600_000);
   const diffDays = Math.floor(diffMs / 86_400_000);

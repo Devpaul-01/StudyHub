@@ -397,6 +397,20 @@ def _reject_out_of_range_ids(endpoint, values):
 CHAT_TURN_LOCK_TTL_SECONDS = 150
 
 
+def _iso_utc(value):
+    """
+    ISO-8601 with an explicit ``Z`` for a naive-UTC datetime (LRN-18).
+
+    The columns are naive UTC; ``isoformat()`` alone gives a string with no
+    zone, which browsers parse as *local* time (an hour off in Lagos).
+    """
+    if value is None:
+        return None
+    if value.tzinfo is not None:
+        value = value.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+    return value.isoformat() + "Z"
+
+
 def _utc_today():
     """Quota days are UTC days so every app instance agrees on the reset."""
     return datetime.datetime.utcnow().date()
@@ -1276,7 +1290,7 @@ def create_conversation(current_user):
                 "conversation_id": conversation.id,
                 "title": conversation.title,
                 "initial_message": initial_message or None,
-                "created_at": conversation.created_at.isoformat()
+                "created_at": _iso_utc(conversation.created_at)
             }
         }), 201
 
@@ -1324,8 +1338,8 @@ def get_conversations(current_user):
                 "total_messages": conv.total_messages,
                 "tokens_used": conv.tokens_used,
                 "is_last_message_complete": conv.is_last_message_complete,
-                "last_message_at": conv.last_message_at.isoformat() if conv.last_message_at else None,
-                "created_at": conv.created_at.isoformat() if conv.created_at else None
+                "last_message_at": _iso_utc(conv.last_message_at),
+                "created_at": _iso_utc(conv.created_at)
             }
             for conv in conversations
         ]
@@ -1402,8 +1416,8 @@ def get_conversation(current_user, conversation_id):
                 "total_messages": conversation.total_messages,
                 "tokens_used": conversation.tokens_used,
                 "is_last_message_complete": conversation.is_last_message_complete,
-                "last_message_at": conversation.last_message_at.isoformat() if conversation.last_message_at else None,
-                "created_at": conversation.created_at.isoformat()
+                "last_message_at": _iso_utc(conversation.last_message_at),
+                "created_at": _iso_utc(conversation.created_at)
             }
         })
 

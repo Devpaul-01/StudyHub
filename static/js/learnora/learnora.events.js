@@ -17,6 +17,7 @@ import {
   renderMarkdown,
   MODE_LABELS,
   applyHighlighting,
+  parseServerDate,
 } from './learnora.utils.js';
 import {
   renderConversationItem,
@@ -1124,7 +1125,7 @@ function updateConvInSidebar(id) {
     };
   });
   // Keep sorted by most-recent
-  convs.sort((a, b) => new Date(b.last_message_at) - new Date(a.last_message_at));
+  convs.sort((a, b) => (parseServerDate(b.last_message_at)?.getTime() ?? 0) - (parseServerDate(a.last_message_at)?.getTime() ?? 0));
   learnoraState.set({ conversations: convs });
   renderConversationList();
 }
