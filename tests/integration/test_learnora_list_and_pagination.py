@@ -137,3 +137,85 @@ class TestMessagePagination:
         assert 1 <= pagination["per_page"] <= 100
         assert pagination["page"] >= 1
         assert json.dumps(resp.get_json())  # serialisable
+
+
+class TestBeforeCursor:
+    def _get(self, client, auth_headers, user, conv_id, query):
+        return client.get(
+            f"/student/learnora/api/conversations/{conv_id}?{query}", headers=auth_headers(user)
+        ).get_json()["data"]
+
+    def test_before_cursor_returns_the_turns_just_before_the_oldest_loaded(
+        self, client, db_session, make_user, auth_headers
+    ):
+        user = make_user()
+        msgs = _messages(120)
+        conv = _conversation(db_session, user, messages=msgs, total_messages=120)
+        db_session.commit()
+
+        first = self._get(client, auth_headers, user, conv.id, "page=1&per_page=50")
+        oldest = first["messages"][0]["timestamp"]
+        older = self._get(client, auth_headers, user, conv.id, f"page=1&per_page=50&before={oldest}")
+
+        assert [m["content"][:12] for m in older["messages"][-1:]] == [msgs[69]["content"][:12]]
+        assert len(older["messages"]) == 50
+        assert older["pagination"]["has_more"] is True
+        assert all(m["timestamp"] < oldest for m in older["messages"])
+
+    def test_cursor_is_stable_when_new_messages_arrive_between_requests(
+        self, client, db_session, make_user, auth_headers
+    ):
+        """Page numbers drift when turns are appended; the cursor does not."""
+        from extensions import db
+        from models import AIConversation
+
+        user = make_user()
+        msgs = _messages(120)
+        conv = _conversation(db_session, user, messages=list(msgs), total_messages=120)
+        db_session.commit()
+
+        first = self._get(client, auth_headers, user, conv.id, "page=1&per_page=50")
+        oldest = first["messages"][0]["timestamp"]
+
+        row = db.session.get(AIConversation, conv.id)
+        row.messages = list(row.messages) + [
+            {"role": "user", "content": "new a", "timestamp": "2024-02-01T00:00:00", "attachments": []},
+            {"role": "assistant", "content": "new b", "timestamp": "2024-02-01T00:00:01", "attachments": []},
+        ]
+        row.total_messages = 122
+        db.session.commit()
+
+        older = self._get(client, auth_headers, user, conv.id, f"page=1&per_page=50&before={oldest}")
+        everything = [m["content"] for m in older["messages"]] + [m["content"] for m in first["messages"]]
+
+        assert everything == [m["content"] for m in msgs[20:120]]  # contiguous, nothing skipped or repeated
+
+    def test_cursor_walks_to_the_start_of_history(self, client, db_session, make_user, auth_headers):
+        user = make_user()
+        msgs = _messages(70)
+        conv = _conversation(db_session, user, messages=msgs, total_messages=70)
+        db_session.commit()
+
+        loaded = self._get(client, auth_headers, user, conv.id, "page=1&per_page=50")["messages"]
+        while True:
+            body = self._get(
+                client, auth_headers, user, conv.id,
+                f"page=1&per_page=50&before={loaded[0]['timestamp']}",
+            )
+            loaded = body["messages"] + loaded
+            if not body["pagination"]["has_more"]:
+                break
+
+        assert [m["content"] for m in loaded] == [m["content"] for m in msgs]
+
+    def test_cursor_older_than_everything_returns_empty_page(
+        self, client, db_session, make_user, auth_headers
+    ):
+        user = make_user()
+        conv = _conversation(db_session, user, messages=_messages(5), total_messages=5)
+        db_session.commit()
+
+        body = self._get(client, auth_headers, user, conv.id, "before=1999-01-01T00:00:00")
+
+        assert body["messages"] == []
+        assert body["pagination"]["has_more"] is False

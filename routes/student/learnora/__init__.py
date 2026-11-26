@@ -1351,6 +1351,9 @@ def get_conversation(current_user, conversation_id):
     Query params:
         page     (int, optional): Page number, default 1. Paginates from most recent.
         per_page (int, optional): Messages per page, default 20, max 100.
+        before   (str, optional): ISO timestamp cursor; only messages strictly
+                 older than it are paged (use the oldest timestamp already
+                 loaded, with page=1, to load earlier history).
     """
     try:
         conversation = AIConversation.query.filter_by(
@@ -1370,6 +1373,14 @@ def get_conversation(current_user, conversation_id):
             _public_message(m) for m in (conversation.messages or [])
             if not _is_failure_placeholder(m)
         ]
+        # `before` is a stable cursor for "load older messages": only turns
+        # strictly older than this timestamp (the oldest one the client already
+        # shows) are paged. Page numbers alone drift when new messages arrive
+        # between requests, which would make the client skip older turns.
+        before = (request.args.get("before") or "").strip()
+        if before:
+            all_messages = [m for m in all_messages if (m.get("timestamp") or "") < before]
+
         total_count = len(all_messages)
 
         end_idx = max(0, total_count - (page - 1) * per_page)
