@@ -9,6 +9,8 @@
 
 import { learnoraAPI }   from './learnora.api.js';
 import { learnoraState } from './learnora.state.js';
+import { chatErrorMessage, shouldRestoreDraft } from './learnora.errors.js';
+import { SseLineParser, newStreamOutcome, applyStreamEvent } from './learnora.stream.js';
 import {
   scrollToBottom,
   isScrolledToBottom,
@@ -33,6 +35,8 @@ import {
 // ---------------------------------------------------------------------------
 // DOM refs (resolved once during init)
 // ---------------------------------------------------------------------------
+
+const MAX_PENDING_FILES = 5;
 
 let $sidebar, $convList, $messages, $inputText, $sendBtn,
     $filePreviews, $fileInput, $modeSelect, $quotaDisplay,
@@ -327,9 +331,13 @@ export async function sendMessage({ isContinue = false } = {}) {
   pendingFiles.forEach((pf, i) => formData.append(`file_${i}`, pf.file, pf.name));
 
   // ── Optimistic UI ────────────────────────────────────────────────────────
+  // Keep the draft and the bubble so a failed send can undo both (LRN-08).
+  const draft = { text, files: pendingFiles.map(f => f.file) };
+  let $userBubble = null;
   if (!isContinue) {
     const userMsgHtml = renderUserMessage(text, pendingFiles.map(f => ({ filename: f.name })));
     $messages.insertAdjacentHTML('beforeend', userMsgHtml);
+    $userBubble = $messages.lastElementChild;
   }
 
   // Clear input + files
@@ -346,20 +354,18 @@ export async function sendMessage({ isContinue = false } = {}) {
   $sendBtn?.classList.add('lr-send-btn--streaming');
   $sendBtn?.setAttribute('title', 'Message queued — AI is responding');
 
+  let failure = null; // { message } when the send ended in an error
+  let receivedText = false;
+
   try {
     const response = await learnoraAPI.streamChat(formData);
-    await processStream(response);
+    const outcome = await processStream(response);
+    receivedText = outcome.text.length > 0;
+    if (outcome.error && !receivedText) failure = { message: outcome.error.message };
   } catch (err) {
     console.error('[Learnora] sendMessage error:', err);
     document.getElementById('lr-typing-indicator')?.remove();
-
-    const is429 = err.message?.includes('429') || err.message?.toLowerCase().includes('limit');
-    const errText = is429
-      ? 'Daily message limit reached. Subscribe for more usage.'
-      : 'Something went wrong on our end. Please try again in a moment.';
-
-    $messages.insertAdjacentHTML('beforeend', renderAiMessage(errText, false));
-    scrollToBottom($messages);
+    failure = { message: chatErrorMessage(err) };
   } finally {
     learnoraState.set({ isStreaming: false });
     $sendBtn?.classList.remove('lr-send-btn--streaming');
@@ -371,19 +377,58 @@ export async function sendMessage({ isContinue = false } = {}) {
     // Update sidebar without a full network refetch
     updateConvInSidebar(conversationId);
 
-    // Drain queued messages one at a time
-    const queue = learnoraState.get('pendingQueue');
-    if (queue.length > 0) {
-      const next = queue[0];
-      learnoraState.set({ pendingQueue: queue.slice(1) });
-      if ($inputText) $inputText.value = next.text;
-      if (next.files.length > 0) {
-        learnoraState.set({ pendingFiles: next.files });
-        renderFilePreviews();
+    if (failure) {
+      // The server kept nothing from this attempt: take the optimistic user
+      // bubble back out and give the student their message and files again.
+      // Queued follow-ups go back into the box too instead of being fired
+      // into the same failure one after another.
+      const restore = shouldRestoreDraft({ isContinue, receivedText });
+      if (restore) $userBubble?.remove();
+      restoreDraft(restore ? draft : { text: '', files: [] }, learnoraState.get('pendingQueue'));
+      learnoraState.set({ pendingQueue: [] });
+      $messages.insertAdjacentHTML('beforeend', renderAiMessage(failure.message, false));
+      scrollToBottom($messages);
+    } else {
+      // Drain queued messages one at a time
+      const queue = learnoraState.get('pendingQueue');
+      if (queue.length > 0) {
+        const next = queue[0];
+        learnoraState.set({ pendingQueue: queue.slice(1) });
+        if ($inputText) $inputText.value = next.text;
+        if (next.files.length > 0) {
+          learnoraState.set({ pendingFiles: next.files });
+          renderFilePreviews();
+        }
+        setTimeout(() => sendMessage(), 50);
       }
-      setTimeout(() => sendMessage(), 50);
     }
   }
+}
+
+/**
+ * Put a failed message (and any queued follow-ups) back in the composer.
+ * Queued entries keep their own files; previews are re-created because
+ * clearPendingFiles() revoked the originals.
+ */
+function restoreDraft(draft, queued = []) {
+  if (!draft.text && draft.files.length === 0 && queued.length === 0) return;
+  const texts = [draft.text, ...queued.map(q => q.text)].filter(Boolean);
+  const files = [...draft.files, ...queued.flatMap(q => (q.files ?? []).map(f => f.file ?? f))];
+
+  if ($inputText) {
+    $inputText.value = texts.join('\n\n');
+    $inputText.dispatchEvent(new Event('input', { bubbles: true })); // re-run auto-resize
+  }
+
+  const kept = files.slice(0, MAX_PENDING_FILES).map(file => ({
+    file,
+    name: file.name,
+    type: file.type,
+    previewURL: file.type?.startsWith('image/') ? URL.createObjectURL(file) : null,
+    progress: 0,
+  }));
+  learnoraState.set({ pendingFiles: kept });
+  renderFilePreviews();
 }
 
 // ---------------------------------------------------------------------------
@@ -393,7 +438,6 @@ export async function sendMessage({ isContinue = false } = {}) {
 async function processStream(response) {
   const reader  = response.body.getReader();
   const decoder = new TextDecoder();
-  let buffer    = '';
 
   // Remove typing indicator; insert streaming AI message
   document.getElementById('lr-typing-indicator')?.remove();
@@ -404,11 +448,11 @@ async function processStream(response) {
   const $body  = $msgEl.querySelector('.lr-msg__body');
 
   // ── Smooth render state ───────────────────────────────────────────────────
-  // rawContent  = full text received from server so far
+  // outcome.text = full text received from server so far
   // displayedLen = how many characters have actually been painted to the DOM
-  // We advance displayedLen → rawContent.length at a steady rate via rAF so
+  // We advance displayedLen → outcome.text.length at a steady rate via rAF so
   // the text appears to "type out" smoothly rather than jumping in big bursts.
-  let rawContent   = '';
+  const outcome    = newStreamOutcome();
   let displayedLen = 0;
   let animFrameId  = null;
 
@@ -419,12 +463,12 @@ async function processStream(response) {
   /** One tick of the render loop — advances displayedLen and updates the DOM. */
   function renderLoop() {
     animFrameId = null;
-    if (displayedLen >= rawContent.length) return;
+    if (displayedLen >= outcome.text.length) return;
 
-    displayedLen = Math.min(displayedLen + CHARS_PER_FRAME, rawContent.length);
+    displayedLen = Math.min(displayedLen + CHARS_PER_FRAME, outcome.text.length);
 
     // Use textContent (safe, no markdown flicker) during streaming
-    $body.textContent = rawContent.slice(0, displayedLen);
+    $body.textContent = outcome.text.slice(0, displayedLen);
 
     // Blinking cursor appended after text node
     const $cursor = document.createElement('span');
@@ -433,14 +477,14 @@ async function processStream(response) {
 
     if (!userScrolledUp) scrollToBottom($messages, false);
 
-    if (displayedLen < rawContent.length) {
+    if (displayedLen < outcome.text.length) {
       animFrameId = requestAnimationFrame(renderLoop);
     }
   }
 
   /**
    * Cancel any running rAF loop and immediately sync displayedLen to the full
-   * rawContent length.  Call this before finalising the message so markdown
+   * outcome.text length.  Call this before finalising the message so markdown
    * render always gets the complete text.
    */
   function flushRender() {
@@ -448,7 +492,7 @@ async function processStream(response) {
       cancelAnimationFrame(animFrameId);
       animFrameId = null;
     }
-    displayedLen = rawContent.length;
+    displayedLen = outcome.text.length;
   }
 
   // ── Scroll suppression ────────────────────────────────────────────────────
@@ -461,84 +505,73 @@ async function processStream(response) {
   $messages.addEventListener('scroll', onUserScroll, { passive: true });
 
   // ── SSE read loop ─────────────────────────────────────────────────────────
-  // streamAborted lets an inner-loop break also exit the outer while(true).
-  let streamAborted = false;
+  // What the events *mean* is decided in learnora.stream.js (tested); this
+  // function only paints. The loop keeps reading after an error event because
+  // the server follows it with a `done` event, and text received before the
+  // error is still a partial reply worth showing.
+  const parser  = new SseLineParser();
+  let finished  = false; // reader hit EOF normally
 
   try {
     while (true) {
       const { done, value } = await reader.read();
-      if (done) break;
-
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() ?? ''; // retain incomplete line for next iteration
-
-      for (const line of lines) {
-        if (!line.startsWith('data: ')) continue;
-        const payload = line.slice(6).trim();
-        if (payload === '[DONE]') continue;
-
-        let data;
-        try { data = JSON.parse(payload); } catch (_) { continue; }
-
-        // ── Content chunk ──────────────────────────────────────────────
-        if (data.content) {
-          rawContent += data.content;
-          // Kick off the render loop if it isn't already running
-          if (animFrameId === null) {
-            animFrameId = requestAnimationFrame(renderLoop);
-          }
-          continue;
-        }
-
-        // ── Provider switch info ───────────────────────────────────────
-        if (data.type === 'provider_switch') {
-          console.info('[Learnora] Switched to provider:', data.new_provider);
-          continue;
-        }
-
-        // ── Stream complete ────────────────────────────────────────────
-        if (data.type === 'done' || data.complete !== undefined) {
-          flushRender();
-          finaliseAiMessage($msgEl, $body, rawContent, data);
-          if (!userScrolledUp) scrollToBottom($messages);
-          continue;
-        }
-
-        // ── Incomplete response (token limit hit) ──────────────────────
-        if (data.incomplete) {
-          flushRender();
-          finaliseAiMessage($msgEl, $body, rawContent, data);
-          appendContinueBanner();
-          continue;
-        }
-
-        // ── Error from server ──────────────────────────────────────────
-        // IMPORTANT: set streamAborted so the outer while loop also exits —
-        // without this, isStreaming stays true and the UI is stuck.
-        if (data.error && !data.content) {
-          flushRender();
-          $body.innerHTML = '<span class="lr-stream-error">Something went wrong generating a response. Please try again.</span>';
-          $msgEl.classList.remove('lr-msg--streaming');
-          scrollToBottom($messages);
-          streamAborted = true;
-          break; // exits the for-of loop
-        }
+      if (done) {
+        finished = true;
+        parser.flush().forEach(applyEvent);
+        break;
       }
-
-      if (streamAborted) break; // exits the while(true) loop
+      parser.push(decoder.decode(value, { stream: true })).forEach(applyEvent);
     }
   } catch (err) {
+    // Network drop / abort mid-stream. Keep whatever text arrived.
     console.error('[Learnora] processStream read error:', err);
-    flushRender();
-    if ($body) {
-      finaliseAiMessage($msgEl, $body, rawContent || 'Something went wrong. Please try again.', { complete: false });
-    }
+    outcome.error = outcome.error ?? { code: null, message: chatErrorMessage(err) };
   } finally {
-    // Always cancel any lingering rAF so we don't write to a detached node
     flushRender();
     $messages.removeEventListener('scroll', onUserScroll);
+    // Release the connection if we stopped before EOF (an exception, or a
+    // future caller aborting); otherwise the server keeps generating for a
+    // reader nobody is looking at.
+    if (!finished) {
+      try { await reader.cancel(); } catch (_) { /* already closed */ }
+    }
   }
+
+  function applyEvent(data) {
+    const kind = applyStreamEvent(outcome, data);
+    if (kind === 'content' && animFrameId === null) {
+      animFrameId = requestAnimationFrame(renderLoop);
+    }
+  }
+
+  // ── Settle the message bubble ──────────────────────────────────────────────
+  const interrupted = !outcome.done && !outcome.error;
+  if (interrupted) {
+    // Connection closed without the server's final event.
+    outcome.error = { code: 'interrupted', message: 'The connection was interrupted before the reply finished.' };
+  }
+
+  if (outcome.text) {
+    finaliseAiMessage($msgEl, $body, outcome.text, {});
+    if (outcome.error) {
+      const note = document.createElement('div');
+      note.className = 'lr-stream-error';
+      note.textContent = outcome.error.message;
+      $body.appendChild(note);
+    }
+    // Resumable when the server says so, or when the connection dropped (the
+    // server stores what it generated as an incomplete turn).
+    if (outcome.canContinue || interrupted) appendContinueBanner();
+    if (!userScrolledUp) scrollToBottom($messages);
+  } else if (outcome.error) {
+    // Nothing to show: remove the empty bubble; sendMessage() renders the
+    // error and restores the draft.
+    $msgEl.remove();
+  } else {
+    finaliseAiMessage($msgEl, $body, '', {});
+  }
+
+  return outcome;
 }
 
 /** Convert streaming message to finalised markdown */
@@ -604,7 +637,7 @@ export function addPendingFiles(fileList) {
   const next = [...current];
 
   Array.from(fileList).forEach(file => {
-    if (next.length >= 5) {
+    if (next.length >= MAX_PENDING_FILES) {
       if (typeof showToast === 'function') showToast('Max 5 files per message', 'info');
       return;
     }
