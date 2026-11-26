@@ -632,10 +632,13 @@ class PostView(db.Model):
 
     id        = db.Column(db.Integer, primary_key=True)
     user_id   = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
-    post_id   = db.Column(db.Integer, db.ForeignKey("posts.id"), nullable=False, index=True)
+    post_id   = db.Column(db.Integer, db.ForeignKey("posts.id"), nullable=False)
     viewed_at = db.Column(db.DateTime, default=datetime.datetime.utcnow, index=True)
 
     __table_args__ = (
+        # (post_id, viewed_at) serves "views of these posts since X" and, as
+        # a leading-column prefix, every plain post_id lookup.
+        db.Index("ix_post_views_post_id_viewed_at", "post_id", "viewed_at"),
         # One row per viewer per post ("unique viewers"). Enforced by the
         # database so concurrent view requests cannot create duplicates.
         db.UniqueConstraint('user_id', 'post_id', name='uq_post_views_user_post'),
@@ -1518,7 +1521,9 @@ class UserActivity(db.Model):
 
     id            = db.Column(db.Integer, primary_key=True)
     # CASCADE — meaningless without the user.
-    user_id       = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    # No separate user_id index: unique_daily_activity (user_id, activity_date)
+    # already serves every user_id lookup as its leading column.
+    user_id       = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     activity_date = db.Column(db.Date, default=utc_today, nullable=False, index=True)
 
     posts_created   = db.Column(db.Integer, default=0)
@@ -1530,7 +1535,6 @@ class UserActivity(db.Model):
 
     __table_args__ = (
         db.UniqueConstraint('user_id', 'activity_date', name='unique_daily_activity'),
-        db.Index("idx_user_activity_user_date_score", "user_id", "activity_date"),
     )
 
     def __repr__(self):
