@@ -241,7 +241,11 @@ class TestTimestampsCarryAZone:
         assert detail["last_message_at"] == "2026-11-25T04:55:00Z"
         assert detail["created_at"].endswith("Z")
 
-    def test_missing_timestamps_stay_null(self, client, db_session, make_user, auth_headers):
+    def test_conversation_with_no_activity_time_falls_back_to_created_at(
+        self, client, db_session, make_user, auth_headers
+    ):
+        """A cleared/new chat has last_message_at NULL; the list shows (and sorts
+        by) when it was created instead of an empty time."""
         user = make_user()
         conv = _conversation(db_session, user)
         conv.last_message_at = None
@@ -249,4 +253,4 @@ class TestTimestampsCarryAZone:
 
         listed = client.get("/student/learnora/api/conversation/list", headers=auth_headers(user)).get_json()["data"][0]
 
-        assert listed["last_message_at"] is None
+        assert listed["last_message_at"] == listed["created_at"]

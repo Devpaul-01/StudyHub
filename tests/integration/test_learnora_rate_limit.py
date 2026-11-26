@@ -11,6 +11,10 @@ import pytest
 
 pytestmark = pytest.mark.integration
 
+# A bare "New chat" no longer spends the AI budget (LRN-21); a seeded one
+# asks the model for a title, so it does, and is what these tests exercise.
+SEEDED = {"initial_message": "Explain how photosynthesis works"}
+
 
 def test_one_students_ai_usage_does_not_throttle_another_student(
     client, make_user, auth_headers, csrf_headers
@@ -21,13 +25,13 @@ def test_one_students_ai_usage_does_not_throttle_another_student(
     other = {**auth_headers(other_user), **csrf}
 
     statuses = [
-        client.post("/student/learnora/api/conversation/new", headers=heavy).status_code
+        client.post("/student/learnora/api/conversation/new", headers=heavy, json=SEEDED).status_code
         for _ in range(12)
     ]
     assert 429 in statuses  # the heavy user really is limited
 
     # A different student from the same IP must be unaffected.
-    assert client.post("/student/learnora/api/conversation/new", headers=other).status_code == 201
+    assert client.post("/student/learnora/api/conversation/new", headers=other, json=SEEDED).status_code == 201
 
 
 def test_the_limit_still_applies_per_user(client, make_user, auth_headers, csrf_headers):
@@ -35,7 +39,7 @@ def test_the_limit_still_applies_per_user(client, make_user, auth_headers, csrf_
     headers = {**auth_headers(user), **csrf_headers(client)}
 
     statuses = [
-        client.post("/student/learnora/api/conversation/new", headers=headers).status_code
+        client.post("/student/learnora/api/conversation/new", headers=headers, json=SEEDED).status_code
         for _ in range(12)
     ]
 

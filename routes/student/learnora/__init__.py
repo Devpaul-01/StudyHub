@@ -54,6 +54,7 @@ from flask import (
 )
 
 from extensions import db
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import load_only
 
@@ -1206,8 +1207,17 @@ def _chat(current_user, lock):
 # CONVERSATION MANAGEMENT
 # -----------------------------------------------------------
 
+def _is_bare_new_chat():
+    """True for "New chat" without a seed: it makes no AI call (LRN-21)."""
+    data = request.get_json(silent=True)
+    return not (isinstance(data, dict) and (data.get("initial_message") or "").strip())
+
+
 @learnora_bp.route("/api/conversation/new", methods=["POST"])
-@limiter.limit(RateLimitTier.AI_EXPENSIVE, key_func=user_or_ip_key)
+@limiter.limit(RateLimitTier.WRITE_HEAVY, key_func=user_or_ip_key)
+# The expensive-AI budget is only spent when a seed message will be titled by
+# the model; an empty "New chat" click costs nothing and must not burn it.
+@limiter.limit(RateLimitTier.AI_EXPENSIVE, key_func=user_or_ip_key, exempt_when=_is_bare_new_chat)
 @token_required
 def create_conversation(current_user):
     """
@@ -1233,6 +1243,28 @@ def create_conversation(current_user):
     try:
         data = request.get_json(silent=True) or {}
         initial_message = (data.get("initial_message") or "").strip()[:2000]
+
+        if not initial_message:
+            # LRN-21: one empty conversation is enough. Clicking "New chat"
+            # repeatedly hands back the one that is already waiting instead
+            # of inserting a row per click.
+            existing = (
+                AIConversation.query
+                .filter_by(user_id=current_user.id, is_archived=False, total_messages=0)
+                .order_by(AIConversation.created_at.desc())
+                .first()
+            )
+            if existing is not None:
+                return jsonify({
+                    "status": "success",
+                    "data": {
+                        "conversation_id": existing.id,
+                        "title": existing.title,
+                        "initial_message": None,
+                        "created_at": _iso_utc(existing.created_at),
+                        "reused": True,
+                    }
+                }), 200
 
         conversation = AIConversation(
             user_id=current_user.id,
@@ -1329,7 +1361,12 @@ def get_conversations(current_user):
         ).filter_by(
             user_id=current_user.id,
             is_archived=False
-        ).order_by(AIConversation.last_message_at.desc()).limit(limit).all()
+        ).order_by(
+            # NULLs sort FIRST under DESC on PostgreSQL (last on SQLite); fall back
+            # to created_at so empty/cleared chats are ordered by when they were made.
+            func.coalesce(AIConversation.last_message_at, AIConversation.created_at).desc(),
+            AIConversation.id.desc(),
+        ).limit(limit).all()
 
         conversation_data = [
             {
@@ -1338,7 +1375,7 @@ def get_conversations(current_user):
                 "total_messages": conv.total_messages,
                 "tokens_used": conv.tokens_used,
                 "is_last_message_complete": conv.is_last_message_complete,
-                "last_message_at": _iso_utc(conv.last_message_at),
+                "last_message_at": _iso_utc(conv.last_message_at or conv.created_at),
                 "created_at": _iso_utc(conv.created_at)
             }
             for conv in conversations

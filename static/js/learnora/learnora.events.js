@@ -177,7 +177,10 @@ export async function createNewConversation() {
       last_message_at: res.data.created_at,
     };
 
-    const convs = [newConv, ...learnoraState.get('conversations')];
+    // The server hands back the empty conversation that is already waiting
+    // instead of creating another one (LRN-21); don't list it twice.
+    const existing = learnoraState.get('conversations').filter(c => c.conversation_id !== newConv.conversation_id);
+    const convs = [newConv, ...existing];
     learnoraState.set({ conversations: convs });
     renderConversationList();
 
