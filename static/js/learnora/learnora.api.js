@@ -9,6 +9,8 @@
  * ============================================================================
  */
 
+import { chatRequestErrorFromResponse, ChatRequestError } from './learnora.errors.js';
+
 // ---------------------------------------------------------------------------
 // Auth helper — mirrors whatever the global api.js does internally
 // ---------------------------------------------------------------------------
@@ -53,12 +55,14 @@ export const learnoraAPI = {
 
   /**
    * Fetch a conversation with its paginated messages.
-   * page=1 → most recent N messages.
+   * page=1 → most recent N messages. Pass `before` (the timestamp of the
+   * oldest message already shown) to get the N messages older than it; unlike
+   * page numbers, the cursor stays correct when new messages arrive meanwhile.
    */
-  getConversation(id, page = 1, perPage = 50) {
-    return api.get(
-      `/learnora/api/conversations/${id}?page=${page}&per_page=${perPage}`
-    );
+  getConversation(id, page = 1, perPage = 50, before = null) {
+    let url = `/learnora/api/conversations/${id}?page=${page}&per_page=${perPage}`;
+    if (before) url += `&before=${encodeURIComponent(before)}`;
+    return api.get(url);
   },
 
   /** Soft-delete (archive) a conversation */
@@ -126,19 +130,20 @@ async streamChat(formData) {
     });
 
     if (!response.ok) {
-      let errMsg = `HTTP ${response.status}`;
+      // Typed error: callers choose the wording from status/code, never by
+      // searching the message text (LRN-08).
+      let body = null;
       try {
-        const body = await response.json();
-        errMsg = body.error || body.message || errMsg;
+        body = await response.json();
       } catch (_) {
-        // Ignore parse error
+        // Non-JSON error body (e.g. a proxy error page)
       }
-      throw new Error(errMsg);
+      throw chatRequestErrorFromResponse(response.status, body);
     }
 
     return response;
   } catch (error) {
-    console.error('[streamChat] Error:', error);
+    if (!(error instanceof ChatRequestError)) console.error('[streamChat] Error:', error);
     throw error;
   }
 }
