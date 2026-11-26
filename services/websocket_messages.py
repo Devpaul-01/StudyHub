@@ -44,6 +44,7 @@ from models import User, Message, Connection, MessageReaction, ThreadMember, Thr
 from extensions import db
 from sqlalchemy import or_, and_
 from services.websocket_config import ALLOWED_REACTIONS
+from services import direct_message_service as dms
 from services.message_serializer import serialize_message
 from services.message_validation import (
     MessageValidationError,
@@ -97,6 +98,20 @@ _PRESENCE_TOUCH_INTERVAL_SECONDS = 45
 def _utcnow() -> datetime:
     """Naive UTC now, matching how the messages table stores timestamps."""
     return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+MAX_MARK_READ_IDS = 200
+
+
+def _as_int(value):
+    """int for ints / digit strings, otherwise None (bool is not an id)."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.isdigit():
+        return int(value)
+    return None
 
 
 class MessageWebSocketManager:
@@ -794,110 +809,98 @@ class MessageWebSocketManager:
         @self.socketio.on('mark_read')
         @self.auth_required
         def handle_mark_read(current_user_id, data):
-            """Mark messages as read"""
+            """Mark messages addressed to the caller as read.
+
+            Only messages whose receiver is the caller are touched (the
+            service filters on it) and each sender is notified once with
+            just their own message ids, so a caller can neither forge
+            receipts for other people's conversations nor amplify one
+            request into thousands of emits.
+            """
             try:
-                message_ids = data.get('message_ids', [])
-                
+                raw_ids = data.get('message_ids') if isinstance(data, dict) else None
+                if not isinstance(raw_ids, list) or not raw_ids:
+                    return
+                if len(raw_ids) > MAX_MARK_READ_IDS:
+                    self.emit_error('Too many message ids', code='too_many_ids', event='mark_read')
+                    return
+                message_ids = [i for i in (_as_int(v) for v in raw_ids) if i is not None]
                 if not message_ids:
                     return
-                
-                # Update messages
-                Message.query.filter(
-                    Message.id.in_(message_ids),
-                    Message.receiver_id == current_user_id,
-                    Message.is_read == False
-                ).update({'is_read': True}, synchronize_session=False)
-                
-                db.session.commit()
-                
-                # Notify sender
-                messages = Message.query.filter(Message.id.in_(message_ids)).all()
-                for msg in messages:
-                    self.emit_to_user(msg.sender_id, 'messages_read', {
-                        'message_ids': message_ids,
-                        'reader_id': current_user_id
+
+                result = dms.mark_messages_read(user_id=current_user_id, message_ids=message_ids)
+
+                for sender_id, ids in result.sender_ids_to_notify.items():
+                    self.emit_to_user(sender_id, 'messages_read', {
+                        'message_ids': ids,
+                        'reader_id': current_user_id,
                     })
-                
+
             except Exception as e:
-                current_app.logger.error(f'Mark read error: {e}')
+                current_app.logger.error(f'Mark read error: {e}', exc_info=True)
                 db.session.rollback()
-        
+
         @self.socketio.on('delete_message_for_me')
         @self.auth_required
         def handle_delete_for_me(current_user_id, data):
             """Delete message for current user only"""
             try:
-                message_id = data.get('message_id')
-                
-                if not message_id:
+                message_id = _as_int(data.get('message_id')) if isinstance(data, dict) else None
+                if message_id is None:
+                    self.emit_error('message_id required', code='invalid_message_id',
+                                    event='delete_message_for_me')
                     return
-                
-                message = Message.query.get(message_id)
-                
-                if not message:
-                    self.emit_error('Message not found')
+
+                try:
+                    dms.delete_message_for_me(user_id=current_user_id, message_id=message_id)
+                except dms.DirectMessageError as e:
+                    self.emit_error(e.message, code=e.code, event='delete_message_for_me')
                     return
-                
-                # Mark as deleted for appropriate user
-                if message.sender_id == current_user_id:
-                    message.deleted_by_sender = True
-                elif message.receiver_id == current_user_id:
-                    message.deleted_by_receiver = True
-                else:
-                    self.emit_error('Unauthorized')
-                    return
-                
-                db.session.commit()
-                print("Emitting deleted for tou message")
-                
-                emit('message_deleted_for_you', {'message_id': message_id})
-                
+
+                # Every open tab/device of this user, not just the caller.
+                self.emit_to_user(current_user_id, 'message_deleted_for_you',
+                                  {'message_id': message_id})
+
             except Exception as e:
-                current_app.logger.error(f'Delete message error: {e}')
+                current_app.logger.error(f'Delete message error: {e}', exc_info=True)
                 db.session.rollback()
-        
+                self.emit_error('Failed to delete message', code='delete_failed',
+                                event='delete_message_for_me')
+
         @self.socketio.on('delete_message_for_everyone')
         @self.auth_required
         def handle_delete_for_everyone(current_user_id, data):
-            """Delete message for everyone (within 5 min window)"""
+            """Delete message for everyone (within the service's time window).
+
+            Delegates to direct_message_service so REST and WebSocket share
+            one implementation. The inline copy compared a tz-aware 'now'
+            with the naive sent_at column, raised TypeError every time and
+            swallowed it, so the UI showed a deletion that never happened.
+            """
             try:
-                message_id = data.get('message_id')
-                
-                if not message_id:
+                message_id = _as_int(data.get('message_id')) if isinstance(data, dict) else None
+                if message_id is None:
+                    self.emit_error('message_id required', code='invalid_message_id',
+                                    event='delete_message_for_everyone')
                     return
-                
-                message = Message.query.get(message_id)
-                
-                if not message or message.sender_id != current_user_id:
-                    self.emit_error('Unauthorized')
+
+                try:
+                    result = dms.delete_message_for_everyone(
+                        user_id=current_user_id, message_id=message_id)
+                except dms.DirectMessageError as e:
+                    self.emit_error(e.message, code=e.code, event='delete_message_for_everyone')
                     return
-                
-                # Check 5 minute window
-                now = datetime.now(timezone.utc)
-                diff = (now - message.sent_at).total_seconds()
-                
-                if diff > 300:  # 5 minutes
-                    self.emit_error('Can only delete messages within 5 minutes')
-                    return
-                
-                # Mark as deleted for both
-                message.deleted_by_sender = True
-                message.deleted_by_receiver = True
-                message.body = '[Message deleted]'
-                
-                db.session.commit()
-                print("Emitting deleted for everyone")
-                
-                # Notify both users
-                emit('message_deleted_for_everyone', {'message_id': message_id})
-                self.emit_to_user(message.receiver_id, 'message_deleted_for_everyone', {
-                    'message_id': message_id
-                })
-                
+
+                payload = {'message_id': message_id}
+                self.emit_to_user(result.sender_id, 'message_deleted_for_everyone', payload)
+                self.emit_to_user(result.receiver_id, 'message_deleted_for_everyone', payload)
+
             except Exception as e:
-                current_app.logger.error(f'Delete for everyone error: {e}')
+                current_app.logger.error(f'Delete for everyone error: {e}', exc_info=True)
                 db.session.rollback()
-        
+                self.emit_error('Failed to delete message', code='delete_failed',
+                                event='delete_message_for_everyone')
+
         # ====================================================================
         # REACTIONS
         # ====================================================================
