@@ -110,6 +110,8 @@ class Config:
 
     # Session Security
     SESSION_COOKIE_SECURE = os.environ.get('SESSION_COOKIE_SECURE', 'False').lower() == 'true'
+    # Enforce the CSP script-src (otherwise it is sent as Report-Only).
+    CSP_ENFORCE_SCRIPT_SRC = os.environ.get('CSP_ENFORCE_SCRIPT_SRC', 'false').lower() == 'true'
     SESSION_COOKIE_HTTPONLY = True
     SESSION_COOKIE_SAMESITE = 'Lax'
     PERMANENT_SESSION_LIFETIME = 3600  # 1 hour

@@ -351,13 +351,29 @@ def create_app(config_class=None):
         response.headers['X-Content-Type-Options'] = 'nosniff'
         response.headers['X-Frame-Options'] = 'DENY'
         response.headers['X-XSS-Protection'] = '1; mode=block'
-        # Conservative CSP: does not restrict scripts/styles (the app relies on
-        # inline handlers) but blocks plugin content and <base> hijacking, which
-        # removes two common follow-on techniques after a markup injection.
-        response.headers.setdefault(
-            'Content-Security-Policy', "object-src 'none'; base-uri 'self'"
+        # Content-Security-Policy.
+        # Enforced: directives that can't break existing pages (no plugins,
+        # no <base> hijacking, no framing, forms only to ourselves).
+        # Report-only: a script policy without 'unsafe-inline', so violations
+        # show up in the browser console / report endpoint before it is
+        # enforced (several templates still use inline <script> blocks and
+        # the Tailwind CDN). Set CSP_ENFORCE_SCRIPT_SRC=1 once clean.
+        script_src = (
+            "script-src 'self' https://cdnjs.cloudflare.com "
+            "https://cdn.tailwindcss.com https://cdn.socket.io"
         )
-        
+        base_policy = (
+            "object-src 'none'; base-uri 'self'; frame-ancestors 'none'; "
+            "form-action 'self'"
+        )
+        if app.config.get('CSP_ENFORCE_SCRIPT_SRC'):
+            response.headers['Content-Security-Policy'] = f"{base_policy}; {script_src}"
+        else:
+            response.headers['Content-Security-Policy'] = base_policy
+            response.headers['Content-Security-Policy-Report-Only'] = (
+                f"{base_policy}; {script_src}"
+            )
+
         # Only set HSTS in production with HTTPS
         if not app.debug and app.config.get('SESSION_COOKIE_SECURE'):
             response.headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains'
