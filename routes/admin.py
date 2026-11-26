@@ -193,14 +193,38 @@ def _iso_utc(value):
     return value.isoformat() + "Z"
 
 
-def _get(model, pk):
-    """db.session.get that tolerates a detached (NULL) foreign key."""
-    return db.session.get(model, pk) if pk is not None else None
+def _load_lookups(typed_reports):
+    """
+    One query each for the users, posts and messages a page of reports
+    refers to (typed_reports: [(content_type, report), ...]). The page used
+    to cost a User/Post/Message lookup per report.
+    """
+    user_ids, post_ids, message_ids = set(), set(), set()
+    for content_type, report in typed_reports:
+        user_ids.update(i for i in (report.reported_by, report.reviewed_by) if i is not None)
+        if content_type == "post" and report.post_id is not None:
+            post_ids.add(report.post_id)
+        elif content_type == "message" and report.message_id is not None:
+            message_ids.add(report.message_id)
+
+    def fetch(model, ids):
+        if not ids:
+            return {}
+        return {row.id: row for row in model.query.filter(model.id.in_(ids)).all()}
+
+    return {
+        "users": fetch(User, user_ids),
+        "posts": fetch(Post, post_ids),
+        "messages": fetch(Message, message_ids),
+    }
 
 
-def _report_to_dict(report, content_type):
-    reporter = _get(User, report.reported_by)
-    reviewer = _get(User, report.reviewed_by)
+def _report_to_dict(report, content_type, lookups=None):
+    if lookups is None:
+        lookups = _load_lookups([(content_type, report)])
+    users = lookups["users"]
+    reporter = users.get(report.reported_by)
+    reviewer = users.get(report.reviewed_by)
     data = {
         "id": report.id,
         "type": content_type,
@@ -222,7 +246,7 @@ def _report_to_dict(report, content_type):
     # filed, so a report stays reviewable after its content is gone.
     snapshot = report.content_snapshot or {}
     if content_type == "post":
-        post = _get(Post, report.post_id)
+        post = lookups["posts"].get(report.post_id)
         data["content_id"] = report.post_id
         if post:
             data["content_preview"] = {
@@ -241,7 +265,7 @@ def _report_to_dict(report, content_type):
         else:
             data["content_preview"] = None
     else:  # "message"
-        message = _get(Message, report.message_id)
+        message = lookups["messages"].get(report.message_id)
         data["content_id"] = report.message_id
         if message:
             data["content_preview"] = {
@@ -260,56 +284,76 @@ def _report_to_dict(report, content_type):
     return data
 
 
+STATUS_FILTERS = ("pending", "reviewed", "all")
+TYPE_FILTERS = ("post", "message", "all")
+MAX_PER_PAGE = 100
+
+
 @admin_bp.route("/moderation/reports", methods=["GET"])
 @moderator_required
 @limiter.limit(RateLimitTier.ADMIN, key_func=user_or_ip_key)
 def list_moderation_reports(current_user):
     """
-    List content reports (posts and messages together, newest first),
-    for the moderation queue.
+    List content reports (posts and messages together) for the moderation
+    queue.
 
     Query params:
       status: "pending" (default) | "reviewed" | "all"
       type:   "post" | "message" | "all" (default)
       page, per_page: pagination (default 1, 20; max per_page 100)
+
+    Order: the pending queue is oldest-first (the report that has waited
+    longest comes first); "reviewed" and "all" are newest-first.
+
+    Filtering, ordering and the LIMIT happen in SQL. Each table contributes
+    at most page * per_page rows, which are merged and sliced, so the cost
+    depends on the page requested rather than on the whole report history.
     """
     status = request.args.get("status", "pending")
     content_type = request.args.get("type", "all")
+    if status not in STATUS_FILTERS:
+        return error_response(f"status must be one of: {', '.join(STATUS_FILTERS)}", 400)
+    if content_type not in TYPE_FILTERS:
+        return error_response(f"type must be one of: {', '.join(TYPE_FILTERS)}", 400)
+
     page = max(1, request.args.get("page", 1, type=int))
-    per_page = min(100, max(1, request.args.get("per_page", 20, type=int)))
+    per_page = min(MAX_PER_PAGE, max(1, request.args.get("per_page", 20, type=int)))
+    oldest_first = status == "pending"
 
-    items = []
-
+    sources = []
     if content_type in ("post", "all"):
-        q = PostReport.query
-        if status != "all":
-            q = q.filter(PostReport.status == status)
-        for r in q.all():
-            items.append((r.reported_at, _report_to_dict(r, "post")))
-
+        sources.append(("post", PostReport))
     if content_type in ("message", "all"):
-        q = MessageReport.query
-        if status != "all":
-            q = q.filter(MessageReport.status == status)
-        for r in q.all():
-            items.append((r.reported_at, _report_to_dict(r, "message")))
+        sources.append(("message", MessageReport))
 
-    # Both report types are pulled and merged in Python rather than with
-    # a SQL UNION, since they're two separate tables/models with no
-    # shared base — fine at moderation-queue volumes (this is an
-    # operator tool, not a high-traffic endpoint), but would need
-    # revisiting if report volume ever grew large enough for this to be
-    # a real cost.
-    items.sort(key=lambda pair: pair[0] or datetime.min, reverse=True)
-    total = len(items)
+    total = 0
+    candidates = []  # (content_type, report)
+    for kind, model in sources:
+        query = model.query
+        if status != "all":
+            query = query.filter(model.status == status)
+        total += query.order_by(None).count()
+        order = (model.reported_at.asc(), model.id.asc()) if oldest_first \
+            else (model.reported_at.desc(), model.id.desc())
+        candidates.extend(
+            (kind, row) for row in query.order_by(*order).limit(page * per_page).all()
+        )
+
+    candidates.sort(
+        key=lambda pair: (pair[1].reported_at or datetime.min, pair[1].id, pair[0]),
+        reverse=not oldest_first,
+    )
     start = (page - 1) * per_page
-    page_items = [d for _, d in items[start:start + per_page]]
+    page_rows = candidates[start:start + per_page]
+
+    lookups = _load_lookups(page_rows)
+    reports = [_report_to_dict(row, kind, lookups) for kind, row in page_rows]
 
     return success_response("Reports loaded", data={
-        "reports": page_items,
+        "reports": reports,
         "pagination": {
             "page": page, "per_page": per_page, "total": total,
-            "pages": (total + per_page - 1) // per_page if per_page else 0,
+            "pages": (total + per_page - 1) // per_page,
         },
     })
 
