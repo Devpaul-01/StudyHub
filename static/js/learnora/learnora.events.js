@@ -27,6 +27,7 @@ import {
   renderUserMessage,
   renderAiMessage,
   renderTypingIndicator,
+  renderLoadOlderButton,
   renderContinueBanner,
   renderQuotaDisplay,
   renderFileChip,
@@ -37,6 +38,7 @@ import {
 // ---------------------------------------------------------------------------
 
 const MAX_PENDING_FILES = 5;
+const MESSAGE_PAGE_SIZE = 50;
 
 let $sidebar, $convList, $messages, $inputText, $sendBtn,
     $filePreviews, $fileInput, $modeSelect, $quotaDisplay,
@@ -196,6 +198,7 @@ export async function switchConversation(id) {
     activeConversationId: id,
     messages: [],
     isLoadingMessages: true,
+    isLoadingOlder: false,
     hasMoreMessages: false,
     currentPage: 1,
   });
@@ -210,7 +213,9 @@ export async function switchConversation(id) {
   }
 
   try {
-    const res = await learnoraAPI.getConversation(id, 1, 50);
+    const res = await learnoraAPI.getConversation(id, 1, MESSAGE_PAGE_SIZE);
+    // The student may have opened another conversation while this one loaded.
+    if (learnoraState.get('activeConversationId') !== id) return;
     if (res.status !== 'success') throw new Error(res.message);
 
     const data = res.data;
@@ -252,8 +257,66 @@ function renderMessages() {
     return renderAiMessage(msg.content, false);
   }).join('');
 
-  $messages.innerHTML = html;
+  const loadOlder = learnoraState.get('hasMoreMessages') ? renderLoadOlderButton() : '';
+  $messages.innerHTML = loadOlder + html;
   applyHighlighting($messages);
+}
+
+/**
+ * Fetch the page of messages older than the oldest one on screen and insert
+ * it above, keeping the student's scroll position. Uses the oldest message's
+ * timestamp as a cursor, so turns appended meanwhile cannot shift the page.
+ * Messages streamed in this session live only in the DOM, which is why the
+ * older page is inserted rather than re-rendering everything.
+ */
+export async function loadOlderMessages() {
+  const conversationId = learnoraState.get('activeConversationId');
+  const loaded = learnoraState.get('messages');
+  if (!conversationId || !loaded.length || !$messages) return;
+  if (learnoraState.get('isLoadingOlder') || !learnoraState.get('hasMoreMessages')) return;
+
+  const cursor = loaded[0].timestamp;
+  if (!cursor) return;
+
+  const setButton = (isLoading) => {
+    const $el = document.getElementById('lr-load-older');
+    if ($el) $el.outerHTML = renderLoadOlderButton(isLoading);
+  };
+
+  learnoraState.set({ isLoadingOlder: true });
+  setButton(true);
+
+  try {
+    const res = await learnoraAPI.getConversation(conversationId, 1, MESSAGE_PAGE_SIZE, cursor);
+    if (learnoraState.get('activeConversationId') !== conversationId) return; // switched away
+    if (res.status !== 'success') throw new Error(res.message);
+
+    const older = res.data.messages ?? [];
+    const hasMore = res.data.pagination?.has_more ?? false;
+
+    const html = older.map(msg => (
+      msg.role === 'user'
+        ? renderUserMessage(msg.content, msg.attachments ?? [])
+        : renderAiMessage(msg.content, false)
+    )).join('');
+
+    // Insert after the control and keep the same message under the student's eyes.
+    const heightBefore = $messages.scrollHeight;
+    const topBefore = $messages.scrollTop;
+    document.getElementById('lr-load-older')?.remove();
+    $messages.insertAdjacentHTML('afterbegin', (hasMore ? renderLoadOlderButton() : '') + html);
+    // 'instant': the container has CSS scroll-behavior: smooth, which would animate a jump.
+    $messages.scrollTo({ top: topBefore + ($messages.scrollHeight - heightBefore), behavior: 'instant' });
+    applyHighlighting($messages);
+
+    learnoraState.set({ messages: [...older, ...loaded], hasMoreMessages: hasMore });
+  } catch (err) {
+    console.error('[Learnora] loadOlderMessages:', err);
+    if (typeof showToast === 'function') showToast('Could not load earlier messages', 'error');
+    setButton(false);
+  } finally {
+    learnoraState.set({ isLoadingOlder: false });
+  }
 }
 
 // ---------------------------------------------------------------------------

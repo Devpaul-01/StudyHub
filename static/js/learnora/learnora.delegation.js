@@ -15,6 +15,7 @@ import {
   deleteConversation,
   clearConversation,
   sendMessage,
+  loadOlderMessages,
   continueResponse,
   toggleSidebar,
   setSidebarOpen,
@@ -63,6 +64,11 @@ export const LearnoraHandlers = {
   /** Continue an incomplete AI response */
   'learnora-continue': (_target, _event, _container) => {
     continueResponse();
+  },
+
+  /** Load the page of messages older than the oldest one shown */
+  'learnora-load-older': (_target, _event, _container) => {
+    loadOlderMessages();
   },
 
   /** Toggle the conversation sidebar */

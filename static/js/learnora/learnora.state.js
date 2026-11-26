@@ -43,6 +43,7 @@ const DEFAULT_STATE = {
 
   /** Pagination state for message history */
   hasMoreMessages: false,
+  isLoadingOlder: false,
   currentPage: 1,
 };
 

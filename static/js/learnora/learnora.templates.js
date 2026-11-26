@@ -173,6 +173,16 @@ export function renderAiMessage(content = '', isStreaming = false) {
     </div>`;
 }
 
+/** "Load earlier messages" control shown above the oldest loaded message */
+export function renderLoadOlderButton(isLoading = false) {
+  return `
+    <div class="lr-load-older" id="lr-load-older">
+      <button type="button" class="lr-load-older__btn" data-action="learnora-load-older"${isLoading ? ' disabled' : ''}>
+        ${isLoading ? 'Loading…' : 'Load earlier messages'}
+      </button>
+    </div>`;
+}
+
 /** Three-dot typing indicator while waiting for the first token */
 export function renderTypingIndicator() {
   return `
