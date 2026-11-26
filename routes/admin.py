@@ -193,9 +193,14 @@ def _iso_utc(value):
     return value.isoformat() + "Z"
 
 
+def _get(model, pk):
+    """db.session.get that tolerates a detached (NULL) foreign key."""
+    return db.session.get(model, pk) if pk is not None else None
+
+
 def _report_to_dict(report, content_type):
-    reporter = User.query.get(report.reported_by)
-    reviewer = User.query.get(report.reviewed_by) if report.reviewed_by else None
+    reporter = _get(User, report.reported_by)
+    reviewer = _get(User, report.reviewed_by)
     data = {
         "id": report.id,
         "type": content_type,
@@ -213,21 +218,45 @@ def _report_to_dict(report, content_type):
             "id": reviewer.id, "username": reviewer.username, "name": reviewer.name,
         } if reviewer else None,
     }
+    # "removed" content is shown from the snapshot taken when the report was
+    # filed, so a report stays reviewable after its content is gone.
+    snapshot = report.content_snapshot or {}
     if content_type == "post":
-        post = Post.query.get(report.post_id)
+        post = _get(Post, report.post_id)
         data["content_id"] = report.post_id
-        data["content_preview"] = {
-            "title": post.title,
-            "excerpt": (post.text_content or "")[:200],
-            "author_id": post.student_id,
-        } if post else None
+        if post:
+            data["content_preview"] = {
+                "title": post.title,
+                "excerpt": (post.text_content or "")[:200],
+                "author_id": post.student_id,
+                "removed": False,
+            }
+        elif snapshot:
+            data["content_preview"] = {
+                "title": snapshot.get("title"),
+                "excerpt": (snapshot.get("excerpt") or "")[:200],
+                "author_id": snapshot.get("author_id"),
+                "removed": True,
+            }
+        else:
+            data["content_preview"] = None
     else:  # "message"
-        message = Message.query.get(report.message_id)
+        message = _get(Message, report.message_id)
         data["content_id"] = report.message_id
-        data["content_preview"] = {
-            "body": (message.body or "")[:200],
-            "sender_id": message.sender_id,
-        } if message else None
+        if message:
+            data["content_preview"] = {
+                "body": (message.body or "")[:200],
+                "sender_id": message.sender_id,
+                "removed": bool(message.is_deleted),
+            }
+        elif snapshot:
+            data["content_preview"] = {
+                "body": (snapshot.get("body") or "")[:200],
+                "sender_id": snapshot.get("sender_id"),
+                "removed": True,
+            }
+        else:
+            data["content_preview"] = None
     return data
 
 

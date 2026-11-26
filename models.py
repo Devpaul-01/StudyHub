@@ -15,6 +15,7 @@ import datetime
 from enum import Enum
 from flask_login import UserMixin
 from sqlalchemy.ext.mutable import MutableDict, MutableList 
+from sqlalchemy import text as sa_text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import validates
 from extensions import db
@@ -1698,22 +1699,47 @@ class Notification(db.Model):
 
 
 class PostReport(db.Model):
-    """Content moderation."""
+    """
+    Content moderation.
+
+    Retention: a report outlives the content it is about. Deleting the post
+    (the author deleting it, or a moderator removing it) sets post_id to
+    NULL instead of being blocked by the foreign key or taking the report
+    with it; content_snapshot, captured when the report is filed, keeps the
+    queue and the decision record readable afterwards. The same applies to
+    the reporter and reviewer accounts.
+    """
     __tablename__ = "post_reports"
 
     id          = db.Column(db.Integer, primary_key=True)
-    post_id     = db.Column(db.Integer, db.ForeignKey("posts.id"), nullable=False, index=True)
-    reported_by = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
+    post_id     = db.Column(db.Integer, db.ForeignKey("posts.id", ondelete="SET NULL"), nullable=True, index=True)
+    reported_by = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
 
     reason       = db.Column(db.String(100), nullable=False)
     description  = db.Column(db.Text)
     status       = db.Column(db.String(20), default="pending", index=True)
-    reviewed_by  = db.Column(db.Integer, db.ForeignKey("users.id"))
+    reviewed_by  = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="SET NULL"))
     review_notes = db.Column(db.Text)
     action_taken = db.Column(db.String(100))
 
+    # {"title", "excerpt", "author_id"} taken when the report is filed.
+    content_snapshot = db.Column(db.JSON)
+
     reported_at = db.Column(db.DateTime, default=datetime.datetime.utcnow)
     reviewed_at = db.Column(db.DateTime)
+
+    __table_args__ = (
+        # The moderation queue filters on status and sorts by reported_at.
+        db.Index("ix_post_reports_status_reported_at", "status", "reported_at"),
+        # One pending report per reporter per post, enforced by the database
+        # (the route's check-then-insert alone lets a double submit through).
+        db.Index(
+            "uq_post_reports_pending_per_reporter", "post_id", "reported_by",
+            unique=True,
+            postgresql_where=sa_text("status = 'pending'"),
+            sqlite_where=sa_text("status = 'pending'"),
+        ),
+    )
 
     def __repr__(self):
         return f"<Report {self.id}: Post {self.post_id} - {self.reason} [{self.status}]>"
@@ -1724,12 +1750,13 @@ class UserWarning(db.Model):
     __tablename__ = "user_warnings"
 
     id      = db.Column(db.Integer, primary_key=True)
-    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
+    # Warnings about a deleted account have no subject left, so they go with it.
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
 
     reason      = db.Column(db.String(200), nullable=False)
     description = db.Column(db.Text)
     severity    = db.Column(db.String(20), default="low")
-    issued_by   = db.Column(db.Integer, db.ForeignKey("users.id"))
+    issued_by   = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="SET NULL"))
 
     related_type = db.Column(db.String(20))
     related_id   = db.Column(db.Integer)
@@ -1764,18 +1791,31 @@ class MessageReport(db.Model):
     __tablename__ = "message_reports"
 
     id          = db.Column(db.Integer, primary_key=True)
-    message_id  = db.Column(db.Integer, db.ForeignKey("messages.id"), nullable=False, index=True)
-    reported_by = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
+    message_id  = db.Column(db.Integer, db.ForeignKey("messages.id", ondelete="SET NULL"), nullable=True, index=True)
+    reported_by = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
 
     reason       = db.Column(db.String(100), nullable=False)
     description  = db.Column(db.Text)
     status       = db.Column(db.String(20), default="pending", index=True)
-    reviewed_by  = db.Column(db.Integer, db.ForeignKey("users.id"))
+    reviewed_by  = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="SET NULL"))
     review_notes = db.Column(db.Text)
     action_taken = db.Column(db.String(100))
 
+    # {"body", "sender_id"} taken when the report is filed (see PostReport).
+    content_snapshot = db.Column(db.JSON)
+
     reported_at = db.Column(db.DateTime, default=datetime.datetime.utcnow)
     reviewed_at = db.Column(db.DateTime)
+
+    __table_args__ = (
+        db.Index("ix_message_reports_status_reported_at", "status", "reported_at"),
+        db.Index(
+            "uq_message_reports_pending_per_reporter", "message_id", "reported_by",
+            unique=True,
+            postgresql_where=sa_text("status = 'pending'"),
+            sqlite_where=sa_text("status = 'pending'"),
+        ),
+    )
 
     def __repr__(self):
         return f"<MessageReport {self.id}: Message {self.message_id} - {self.reason} [{self.status}]>"

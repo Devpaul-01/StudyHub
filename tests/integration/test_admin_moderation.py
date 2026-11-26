@@ -41,3 +41,41 @@ class TestTimestamps:
 
         reported_at = resp.get_json()["data"]["reports"][0]["reported_at"]
         assert UTC_ISO.match(reported_at), reported_at
+
+
+class TestReportsOutliveTheirContent:
+    def test_queue_shows_the_snapshot_after_the_post_is_deleted(
+        self, client, db_session, make_user, make_post, make_post_report, auth_headers
+    ):
+        from models import Post
+
+        mod = make_user(role="moderator", status="approved")
+        author = make_user(role="student", status="approved")
+        reporter = make_user(role="student", status="approved")
+        post = make_post(author, title="Gone")
+        make_post_report(post, reporter, content_snapshot={
+            "title": "Gone", "excerpt": "was here", "author_id": author.id})
+        db_session.delete(post)
+        db_session.commit()
+
+        resp = client.get("/admin/moderation/reports", headers=auth_headers(mod))
+
+        report = resp.get_json()["data"]["reports"][0]
+        assert report["content_preview"] == {
+            "title": "Gone", "excerpt": "was here", "author_id": author.id, "removed": True}
+        assert db_session.get(Post, post.id) is None
+
+    def test_queue_copes_with_a_deleted_reporter(
+        self, client, db_session, make_user, make_post, make_post_report, auth_headers
+    ):
+        mod = make_user(role="moderator", status="approved")
+        author = make_user(role="student", status="approved")
+        post = make_post(author, title="t")
+        report = make_post_report(post, author)
+        report.reported_by = None
+        db_session.commit()
+
+        resp = client.get("/admin/moderation/reports", headers=auth_headers(mod))
+
+        assert resp.status_code == 200
+        assert resp.get_json()["data"]["reports"][0]["reporter"] is None
