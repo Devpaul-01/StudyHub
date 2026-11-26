@@ -29,11 +29,11 @@ export function conversationItemTemplate(conversation) {
     <div class="flex items-center gap-3 px-4 py-3 bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-surface)]
                 transition-colors cursor-pointer conversation-item"
          data-action="open-conversation"
-         data-partner-id="${partner.id}">
+         data-partner-id="${escapeHtml(partner.id)}">
 
       <!-- Avatar -->
       <div class="relative flex-shrink-0">
-        <img src="${partner.avatar || '/static/default-avatar.png'}"
+        <img src="${safeUrl(partner.avatar) || '/static/default-avatar.png'}"
              alt="${escapeHtml(partner.name)}"
              loading="lazy"
              class="w-12 h-12 rounded-full object-cover bg-[var(--bg-surface)]">
@@ -107,7 +107,7 @@ export function conversationSkeletonTemplate() {
   const senderAvatar = message.sender?.avatar || '/static/default-avatar.png';
   const timestamp    = formatMessageTime(message.sent_at);
 
-  const statusClass = message.status ? `message-${message.status}` : '';
+  const statusClass = message.status ? `message-${escapeHtml(message.status)}` : '';
   const failedClass = message.status === 'failed' ? 'message-failed' : '';
 
   // Bubble colors (own = accent, partner = white) are owned by message.css
@@ -119,15 +119,15 @@ export function conversationSkeletonTemplate() {
 
   return `
     <div class="message-wrapper message ${isOwn ? 'message-own' : 'message-partner'} ${statusClass} ${failedClass}"
-         data-message-id="${message.id || ''}"
-         data-temp-id="${message.client_temp_id || ''}"
+         data-message-id="${escapeHtml(message.id || '')}"
+         data-temp-id="${escapeHtml(message.client_temp_id || '')}"
          data-is-own="${isOwn}"
-         data-sent-at="${message.sent_at || ''}"
-         data-sender-id="${message.sender_id || ''}">
+         data-sent-at="${escapeHtml(message.sent_at || '')}"
+         data-sender-id="${escapeHtml(message.sender_id || '')}">
 
       ${!isOwn ? `
         <div class="message-avatar">
-          <img src="${senderAvatar}" alt="${senderName}" loading="lazy">
+          <img src="${safeUrl(senderAvatar)}" alt="${escapeHtml(senderName)}" loading="lazy">
         </div>
       ` : ''}
 
@@ -166,8 +166,8 @@ export function conversationSkeletonTemplate() {
                            border-[var(--border-light)] rounded-full px-2 py-0.5 shadow-sm cursor-pointer
                            hover:bg-[var(--accent-subtle)] transition-colors"
                     data-action="react-to-message"
-                    data-reaction="${type}"
-                    data-message-id="${message.id}">
+                    data-reaction="${escapeHtml(type)}"
+                    data-message-id="${escapeHtml(message.id)}">
                 ${data.emoji} <span class="font-medium text-[var(--text-secondary)]">${data.count}</span>
               </span>
             `).join('')}
@@ -177,7 +177,7 @@ export function conversationSkeletonTemplate() {
         ${message.status === 'failed' ? `
           <button class="message-retry-btn text-[var(--danger)]"
                   data-action="retry-message"
-                  data-temp-id="${message.client_temp_id}">
+                  data-temp-id="${escapeHtml(message.client_temp_id)}">
             Retry
           </button>
         ` : ''}
@@ -198,11 +198,11 @@ export function resourceTemplate(resource) {
   if (resource.type === 'image') {
     return `
       <div class="message-resource message-image">
-        <img src="${resource.url}" 
-             alt="${resource.filename}"
+        <img src="${safeUrl(resource.url)}" 
+             alt="${escapeHtml(resource.filename)}"
              loading="lazy"
              data-action="view-image"
-             data-url="${resource.url}">
+             data-url="${safeUrl(resource.url)}">
       </div>
     `;
   }
@@ -211,7 +211,7 @@ export function resourceTemplate(resource) {
     return `
       <div class="message-resource message-video">
         <video controls preload="metadata">
-          <source src="${resource.url}" type="video/mp4">
+          <source src="${safeUrl(resource.url)}" type="video/mp4">
           Your browser does not support video playback.
         </video>
       </div>
@@ -220,7 +220,7 @@ export function resourceTemplate(resource) {
   
   // Document or file
   return `
-    <a href="${resource.url}" 
+    <a href="${safeUrl(resource.url)}" 
        target="_blank" 
        class="message-resource message-file">
       <span class="file-icon">${icon}</span>
@@ -311,7 +311,7 @@ export function reactionPickerTemplate() {
       ${reactions.map(r => `
         <button class="reaction-option" 
                 data-action="select-message-reaction" 
-                data-reaction="${r.type}">
+                data-reaction="${escapeHtml(r.type)}">
           ${r.emoji}
         </button>
       `).join('')}
@@ -391,7 +391,7 @@ export function conversationHeaderTemplate(partner, isOnline) {
     <div class="flex items-center gap-2.5 flex-1 min-w-0 cursor-pointer"
      data-action="open-partner-info">
       <div class="relative flex-shrink-0">
-        <img data-action='view-avatar' src="${partner.avatar || '/static/default-avatar.png'}"
+        <img data-action='view-avatar' src="${safeUrl(partner.avatar) || '/static/default-avatar.png'}"
              alt="${escapeHtml(partner.name)}"
              class="w-9 h-9 rounded-full object-cover bg-[var(--bg-surface)]">
         <span class="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full border-2 border-[var(--bg-card)]
@@ -451,9 +451,30 @@ export function conversationHeaderTemplate(partner, isOnline) {
  * Escape HTML to prevent XSS
  */
 function escapeHtml(text) {
-  const div = document.createElement('div');
-  div.textContent = text;
-  return div.innerHTML;
+  // Escapes quotes as well, so the result is safe in text *and* attribute
+  // context (the DOM-based variant left " and ' untouched).
+  return String(text ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
+ * Only allow URLs that are safe to put in src/href: http(s), blob:, image
+ * data URIs and same-site paths. Anything else (javascript:, data:text/html,
+ * ...) becomes an empty string.
+ */
+function safeUrl(url) {
+  const value = String(url ?? '').trim();
+  if (/^(https?:|blob:)/i.test(value) || /^data:image\/(png|jpe?g|gif|webp);/i.test(value)) {
+    return escapeHtml(value);
+  }
+  if (value.startsWith('/') && !value.startsWith('//')) {
+    return escapeHtml(value);
+  }
+  return '';
 }
 
 /**
@@ -490,12 +511,12 @@ export function pendingAttachmentPreviewTemplate(attachment) {
   const isUploading = attachment.uploading;
 
   return `
-    <div class="relative flex-shrink-0 group" data-attachment-id="${attachment.id}">
+    <div class="relative flex-shrink-0 group" data-attachment-id="${escapeHtml(attachment.id)}">
 
       ${isImage && attachment.localUrl ? `
         <!-- Image thumbnail -->
         <div class="w-16 h-16 rounded-xl overflow-hidden bg-[var(--bg-surface)] border border-[var(--border-light)]">
-          <img src="${attachment.localUrl || attachment.url}"
+          <img src="${safeUrl(attachment.localUrl || attachment.url)}"
                alt="${escapeHtml(attachment.filename)}"
                class="w-full h-full object-cover">
         </div>
@@ -513,7 +534,7 @@ export function pendingAttachmentPreviewTemplate(attachment) {
       `}
 
       <!-- Upload progress overlay -->
-      <div data-upload-id="${attachment.id}"
+      <div data-upload-id="${escapeHtml(attachment.id)}"
            class="${isUploading ? 'flex' : 'hidden'} absolute inset-0 rounded-xl
                   bg-black/50 items-center justify-center flex-col gap-0.5">
         <svg class="w-4 h-4 text-white animate-spin" fill="none" viewBox="0 0 24 24">
@@ -527,7 +548,7 @@ export function pendingAttachmentPreviewTemplate(attachment) {
       <!-- Remove button -->
       ${!isUploading ? `
         <button data-action="remove-pending-attachment"
-                data-attachment-id="${attachment.id}"
+                data-attachment-id="${escapeHtml(attachment.id)}"
                 class="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-[var(--primary-active)] text-white
                        flex items-center justify-center opacity-0 group-hover:opacity-100
                        transition-opacity hover:bg-[var(--danger)] z-10">
@@ -554,7 +575,7 @@ export function deletedMessageTemplate(message, currentUserId) {
          data-message-id="${message.id || ''}"
          data-is-own="${isOwn}"
          data-is-deleted="true"
-         data-sent-at="${message.sent_at || ''}">
+         data-sent-at="${escapeHtml(message.sent_at || '')}">
 
       ${!isOwn ? `
         <div class="message-avatar">
