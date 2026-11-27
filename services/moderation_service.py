@@ -94,3 +94,63 @@ def delete_post_with_dependents(post):
     author = db.session.get(User, author_id)
     if author is not None:
         db.session.expire(author, ["total_posts"])
+
+
+# ============================================================================
+# WARNINGS
+# ============================================================================
+
+WARNING_SEVERITIES = ("low", "medium", "high")
+WARNING_DEDUPE_SECONDS = 60
+
+
+def issue_warning(*, user, issued_by, reason, severity="low", description=None,
+                  related_type=None, related_id=None, expires_in_days=None):
+    """
+    Create a warning and tell the warned user. Does NOT commit.
+
+    Returns (warning, created). A repeat of the same warning (same issuer,
+    subject, reason and related item) inside WARNING_DEDUPE_SECONDS returns
+    the existing row with created=False, so a double click or a retried
+    request does not warn the user twice.
+    """
+    from datetime import datetime, timedelta
+    from models import UserWarning
+    from services.notification_service import notify
+
+    cutoff = datetime.utcnow() - timedelta(seconds=WARNING_DEDUPE_SECONDS)
+    existing = UserWarning.query.filter(
+        UserWarning.user_id == user.id,
+        UserWarning.issued_by == issued_by.id,
+        UserWarning.reason == reason,
+        UserWarning.related_type.is_(None) if related_type is None
+        else UserWarning.related_type == related_type,
+        UserWarning.related_id.is_(None) if related_id is None
+        else UserWarning.related_id == related_id,
+        UserWarning.issued_at >= cutoff,
+    ).first()
+    if existing:
+        return existing, False
+
+    warning = UserWarning(
+        user_id=user.id,
+        issued_by=issued_by.id,
+        reason=reason,
+        severity=severity,
+        description=description,
+        related_type=related_type,
+        related_id=related_id,
+        expires_at=(datetime.utcnow() + timedelta(days=expires_in_days)) if expires_in_days else None,
+    )
+    db.session.add(warning)
+    db.session.flush()
+
+    notify(
+        user.id,
+        "You have received a warning",
+        f"A moderator issued you a warning: {reason}",
+        "moderation_warning",
+        related_type="warning",
+        related_id=warning.id,
+    )
+    return warning, True

@@ -175,8 +175,11 @@ def admin_trigger_reconciliation(current_user):
 # primary user, not a secondary admin capability. See the matching note
 # on moderator_required's definition for the precedent this follows.
 
+from sqlalchemy import or_
+
 from models import db, PostReport, MessageReport, UserWarning, User, Post, Message
 from datetime import datetime
+from services.moderation_service import delete_post_with_dependents, issue_warning, WARNING_SEVERITIES
 
 
 def _iso_utc(value):
@@ -358,119 +361,270 @@ def list_moderation_reports(current_user):
     })
 
 
+RESOLVE_ACTIONS = ("no_action", "warning_issued", "content_removed")
+MAX_REVIEW_NOTES = 2000
+MAX_WARNING_DESCRIPTION = 2000
+WARNING_RELATED_TYPES = ("post", "message")
+
+
+def _audit(event, actor, **fields):
+    """One structured, greppable line per privileged admin action.
+
+    The request log records the route and IP but not who called it; this
+    records who did what, so "who ran that reconciliation / removed that
+    post" has an answer.
+    """
+    details = " ".join(f"{key}={value}" for key, value in fields.items())
+    current_app.logger.info(
+        "admin_audit event=%s actor_id=%s actor_role=%s %s", event, actor.id, actor.role, details
+    )
+
+
+def _report_subject(report, report_type, lookups):
+    """(user_id, related_type, related_id) of the account a report is about:
+    the post's author or the message's sender, from the snapshot when the
+    content itself is already gone."""
+    snapshot = report.content_snapshot or {}
+    if report_type == "post":
+        post = lookups["posts"].get(report.post_id)
+        return (post.student_id if post else snapshot.get("author_id")), "post", report.post_id
+    message = lookups["messages"].get(report.message_id)
+    return (message.sender_id if message else snapshot.get("sender_id")), "message", report.message_id
+
+
 @admin_bp.route("/moderation/reports/<report_type>/<int:report_id>/resolve", methods=["POST"])
 @moderator_required
 @limiter.limit(RateLimitTier.ADMIN, key_func=user_or_ip_key)
 def resolve_moderation_report(current_user, report_type, report_id):
     """
-    Mark a report reviewed.
+    Resolve a pending report, and carry out the action chosen.
 
-    report_type: "post" | "message" (matches the "type" field each
-    report in GET .../reports already carries, so the frontend never
-    has to guess which table a given report id belongs to).
+    report_type: "post" | "message" (matches the "type" field each report in
+    GET .../reports carries).
 
-    Body: { "action_taken": "content_removed" | "warning_issued" |
-            "no_action" | "...", "review_notes": "optional free text" }
+    Body: { "action_taken": "no_action" | "warning_issued" | "content_removed",
+            "review_notes": "optional, max 2000 characters",
+            "severity": "low" | "medium" | "high"   (warning_issued only, default low) }
+
+    What each action does, in one transaction with the resolution itself:
+      content_removed  post -> deleted (reports kept, detached, with their
+                       snapshot); message -> hidden for everyone. Other
+                       pending reports about the same content are closed
+                       with the same decision.
+      warning_issued   a UserWarning for the content's author/sender plus a
+                       notification to them.
+      no_action        nothing beyond closing the report.
+
+    A report can be resolved once: the pending -> reviewed transition is a
+    conditional UPDATE, so of two moderators (or a double click) acting at
+    once exactly one wins and the other gets 409 with the winner's name,
+    rather than silently overwriting the first decision.
     """
     if report_type not in ("post", "message"):
         return error_response("report_type must be 'post' or 'message'", 400)
 
+    data = request.get_json(silent=True) or {}
+    action_taken = (data.get("action_taken") or "").strip()
+    review_notes = (data.get("review_notes") or "").strip() or None
+    severity = (data.get("severity") or "low").strip()
+
+    if action_taken not in RESOLVE_ACTIONS:
+        return error_response(f"action_taken must be one of: {', '.join(RESOLVE_ACTIONS)}", 400)
+    if review_notes and len(review_notes) > MAX_REVIEW_NOTES:
+        return error_response(f"review_notes is too long ({MAX_REVIEW_NOTES} characters max)", 400)
+    if severity not in WARNING_SEVERITIES:
+        return error_response(f"severity must be one of: {', '.join(WARNING_SEVERITIES)}", 400)
+
     model = PostReport if report_type == "post" else MessageReport
-    report = model.query.get(report_id)
-    if not report:
+    if db.session.get(model, report_id) is None:
         return error_response("Report not found", 404)
 
     try:
-        data = request.get_json(silent=True) or {}
-        action_taken = (data.get("action_taken") or "").strip()
-        if not action_taken:
-            return error_response("action_taken is required")
+        now = datetime.utcnow()
+        claimed = model.query.filter(
+            model.id == report_id, model.status == "pending"
+        ).update(
+            {
+                "status": "reviewed",
+                "reviewed_by": current_user.id,
+                "reviewed_at": now,
+                "review_notes": review_notes,
+                "action_taken": action_taken,
+            },
+            synchronize_session=False,
+        )
+        if not claimed:
+            db.session.rollback()
+            report = db.session.get(model, report_id)
+            resolver = db.session.get(User, report.reviewed_by) if report.reviewed_by else None
+            who = f" by {resolver.name or resolver.username}" if resolver else ""
+            return error_response(f"This report was already resolved{who}", 409)
 
-        report.status = "reviewed"
-        report.reviewed_by = current_user.id
-        report.review_notes = (data.get("review_notes") or "").strip() or None
-        report.action_taken = action_taken
-        report.reviewed_at = datetime.utcnow()
+        db.session.refresh(db.session.get(model, report_id))
+        report = db.session.get(model, report_id)
+        lookups = _load_lookups([(report_type, report)])
+        subject_id, related_type, related_id = _report_subject(report, report_type, lookups)
+        warning = None
+
+        if action_taken == "warning_issued":
+            subject = db.session.get(User, subject_id) if subject_id else None
+            if subject is None:
+                db.session.rollback()
+                return error_response("The author of this content no longer exists, so there is nobody to warn", 409)
+            if subject.role != "student":
+                db.session.rollback()
+                return error_response("Only student accounts can be warned", 400)
+            warning, _ = issue_warning(
+                user=subject, issued_by=current_user,
+                reason=f"Content reported: {report.reason}"[:200], severity=severity,
+                description=review_notes, related_type=related_type, related_id=related_id,
+            )
+
+        elif action_taken == "content_removed":
+            content_id = related_id
+            content_col = model.post_id if report_type == "post" else model.message_id
+            if content_id is not None:
+                # Close the other pending reports about the same content with
+                # this decision, before a post delete detaches them.
+                model.query.filter(
+                    content_col == content_id, model.status == "pending", model.id != report_id
+                ).update(
+                    {
+                        "status": "reviewed", "reviewed_by": current_user.id, "reviewed_at": now,
+                        "action_taken": "content_removed",
+                        "review_notes": f"Closed together with report #{report_id}",
+                    },
+                    synchronize_session=False,
+                )
+            if report_type == "post":
+                post = lookups["posts"].get(report.post_id)
+                if post:
+                    delete_post_with_dependents(post)
+            else:
+                message = lookups["messages"].get(report.message_id)
+                if message and not message.is_deleted:
+                    message.is_deleted = True
+
         db.session.commit()
+        _audit(
+            "moderation_resolve", current_user, report_type=report_type, report_id=report_id,
+            action=action_taken, content_id=related_id, warning_id=warning.id if warning else None,
+        )
 
-        return success_response("Report resolved", data=_report_to_dict(report, report_type))
+        db.session.expire_all()
+        report = db.session.get(model, report_id)
+        payload = _report_to_dict(report, report_type)
+        if warning:
+            payload["warning_id"] = warning.id
+        return success_response("Report resolved", data=payload)
     except Exception as e:
         db.session.rollback()
-        current_app.logger.error(f"Resolve moderation report error: {str(e)}")
-        return error_response("Failed to resolve report")
+        current_app.logger.error(f"Resolve moderation report error: {str(e)}", exc_info=True)
+        return error_response("Failed to resolve report", 500)
+
+
+def _bad_int(value):
+    """True unless value is a positive int (bool is rejected: True == 1)."""
+    return isinstance(value, bool) or not isinstance(value, int) or value < 1
 
 
 @admin_bp.route("/moderation/warnings", methods=["POST"])
 @moderator_required
 @limiter.limit(RateLimitTier.ADMIN, key_func=user_or_ip_key)
-def issue_warning(current_user):
+def issue_warning_route(current_user):
     """
-    Issue a warning to a user. UserWarning (models.py) existed with no
-    route anywhere ever writing to it.
+    Issue a warning to a student. The warned user is notified.
 
-    Body: { "user_id": int, "reason": "...", "severity": "low" | "medium" | "high",
-            "description": "optional longer explanation",
-            "related_type": "post" | "message" (optional),
-            "related_id": int (optional) }
+    Body: { "user_id": int, "reason": "<=200 chars", "severity": "low" | "medium" | "high",
+            "description": "optional, <=2000 chars",
+            "related_type": "post" | "message" (optional, requires related_id),
+            "related_id": int (optional; must exist and belong to user_id),
+            "expires_in_days": 1..365 (optional) }
 
-    related_type/related_id let a warning point back at the specific
-    report, post, or message that prompted it — both columns already
-    existed on UserWarning with nothing populating them.
+    Only student accounts can be warned (so staff cannot warn themselves or
+    each other). Repeating the same warning within a minute returns the
+    existing one (200) instead of creating a duplicate.
     """
+    data = request.get_json(silent=True) or {}
+    user_id = data.get("user_id")
+    reason = (data.get("reason") or "").strip()
+    severity = (data.get("severity") or "low").strip()
+    description = (data.get("description") or "").strip() or None
+    related_type = (data.get("related_type") or "").strip() or None
+    related_id = data.get("related_id")
+    expires_in_days = data.get("expires_in_days")
+
+    if _bad_int(user_id) or not reason:
+        return error_response("user_id (a positive integer) and reason are required", 400)
+    if len(reason) > 200:  # matches UserWarning.reason's db.String(200)
+        return error_response("reason is too long (200 characters max)", 400)
+    if severity not in WARNING_SEVERITIES:
+        return error_response(f"severity must be one of: {', '.join(WARNING_SEVERITIES)}", 400)
+    if description and len(description) > MAX_WARNING_DESCRIPTION:
+        return error_response(f"description is too long ({MAX_WARNING_DESCRIPTION} characters max)", 400)
+    if expires_in_days is not None and (_bad_int(expires_in_days) or expires_in_days > 365):
+        return error_response("expires_in_days must be an integer from 1 to 365", 400)
+    if (related_type is None) != (related_id is None):
+        return error_response("related_type and related_id must be provided together", 400)
+    if related_type is not None:
+        if related_type not in WARNING_RELATED_TYPES:
+            return error_response(f"related_type must be one of: {', '.join(WARNING_RELATED_TYPES)}", 400)
+        if _bad_int(related_id):
+            return error_response("related_id must be a positive integer", 400)
+
     try:
-        data = request.get_json(silent=True) or {}
-        user_id = data.get("user_id")
-        reason = (data.get("reason") or "").strip()
-        severity = (data.get("severity") or "low").strip()
-        description = (data.get("description") or "").strip() or None
-        related_type = (data.get("related_type") or "").strip() or None
-        related_id = data.get("related_id")
-
-        if not user_id or not reason:
-            return error_response("user_id and reason are required")
-        if len(reason) > 200:  # matches UserWarning.reason's db.String(200)
-            return error_response("reason is too long (200 characters max)")
-        if severity not in ("low", "medium", "high"):
-            return error_response("severity must be low, medium, or high")
-
-        user = User.query.get(user_id)
+        user = db.session.get(User, user_id)
         if not user:
             return error_response("User not found", 404)
+        if user.role != "student":
+            return error_response("Only student accounts can be warned", 400)
 
-        warning = UserWarning(
-            user_id=user_id,
-            issued_by=current_user.id,
-            reason=reason,
-            severity=severity,
-            description=description,
-            related_type=related_type,
-            related_id=related_id,
+        if related_type is not None:
+            item = db.session.get(Post if related_type == "post" else Message, related_id)
+            if item is None:
+                return error_response("Related content not found", 404)
+            owner_id = item.student_id if related_type == "post" else item.sender_id
+            if owner_id != user.id:
+                return error_response("The related content does not belong to this user", 400)
+
+        warning, created = issue_warning(
+            user=user, issued_by=current_user, reason=reason, severity=severity,
+            description=description, related_type=related_type, related_id=related_id,
+            expires_in_days=expires_in_days,
         )
-        db.session.add(warning)
         db.session.commit()
+        if created:
+            _audit("warning_issued", current_user, warning_id=warning.id, user_id=user.id,
+                   severity=severity, related_type=related_type, related_id=related_id)
 
-        return success_response("Warning issued", data={
-            "id": warning.id, "user_id": user_id, "severity": severity,
-            "issued_at": _iso_utc(warning.issued_at),
-        }), 201
+        return success_response("Warning issued" if created else "Warning already issued", data={
+            "id": warning.id, "user_id": user.id, "severity": warning.severity,
+            "issued_at": _iso_utc(warning.issued_at), "created": created,
+        }), (201 if created else 200)
     except Exception as e:
         db.session.rollback()
-        current_app.logger.error(f"Issue warning error: {str(e)}")
-        return error_response("Failed to issue warning")
+        current_app.logger.error(f"Issue warning error: {str(e)}", exc_info=True)
+        return error_response("Failed to issue warning", 500)
 
 
 @admin_bp.route("/moderation/warnings/<int:user_id>", methods=["GET"])
 @moderator_required
 @limiter.limit(RateLimitTier.ADMIN, key_func=user_or_ip_key)
 def get_user_warnings(current_user, user_id):
-    """A user's warning history — useful context before issuing a new one."""
-    user = User.query.get(user_id)
+    """A user's warning history — useful context before issuing a new one.
+    ?active=true limits it to warnings that are active and not expired."""
+    user = db.session.get(User, user_id)
     if not user:
         return error_response("User not found", 404)
 
-    warnings = UserWarning.query.filter_by(user_id=user_id).order_by(
-        UserWarning.issued_at.desc()
-    ).all()
+    now = datetime.utcnow()
+    query = UserWarning.query.filter_by(user_id=user_id)
+    if request.args.get("active", "").lower() in ("1", "true", "yes"):
+        query = query.filter(
+            UserWarning.is_active.is_(True),
+            or_(UserWarning.expires_at.is_(None), UserWarning.expires_at > now),
+        )
+    warnings = query.order_by(UserWarning.issued_at.desc()).limit(200).all()
 
     return success_response("Warnings loaded", data={
         "user": {"id": user.id, "username": user.username, "name": user.name},
@@ -478,7 +632,10 @@ def get_user_warnings(current_user, user_id):
             "id": w.id, "reason": w.reason, "description": w.description,
             "severity": w.severity, "issued_by": w.issued_by,
             "related_type": w.related_type, "related_id": w.related_id,
-            "is_active": w.is_active, "issued_at": _iso_utc(w.issued_at),
+            "is_active": bool(w.is_active),
+            "expired": bool(w.expires_at and w.expires_at <= now),
+            "expires_at": _iso_utc(w.expires_at),
+            "issued_at": _iso_utc(w.issued_at),
         } for w in warnings],
         "total": len(warnings),
     })
