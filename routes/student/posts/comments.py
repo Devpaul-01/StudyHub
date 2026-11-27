@@ -290,6 +290,7 @@ def like_comment(current_user, comment_id):
                     related_type="comment",
                     related_id=comment_id,
                     actor_id=current_user.id,
+                    dedupe=True,  # like -> unlike -> like must not re-notify
                 )
         db.session.commit()
         return success_response("Comment liked", data={"liked": True, "count": comment.likes_count})

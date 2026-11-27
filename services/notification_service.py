@@ -253,6 +253,7 @@ def notify(
     related_id: int | None = None,
     link: str | None = None,
     actor_id: int | None = None,
+    dedupe: bool = False,
 ) -> Notification | None:
     """
     Create a notification and queue its live push. Does not commit —
@@ -271,7 +272,13 @@ def notify(
     blocked user could still comment, like and @mention the person who
     blocked them and generate notifications for them). Pass it from every
     producer that has a human actor; system notifications (badges, welcome,
-    level-ups) have none.
+    level-ups) have none. It is stored on the row.
+
+    With dedupe=True, nothing is created if this actor already caused a
+    notification of the same type about the same object for this recipient
+    (audit NOTIF-13: like -> unlike -> like created a new notification each
+    time). Use it for idempotent events such as likes, not for events where
+    every occurrence matters, such as comments.
 
     Use this directly for one-off notifications; use the named
     notify_*() functions below for the notification "templates" that are
@@ -287,8 +294,24 @@ def notify(
     if actor_id is not None and actor_id != user_id and _recipient_blocked_actor(user_id, actor_id):
         return None
 
+    if dedupe and actor_id is not None and related_type is not None and related_id is not None:
+        already = (
+            db.session.query(Notification.id)
+            .filter(
+                Notification.user_id == user_id,
+                Notification.notification_type == notification_type,
+                Notification.related_type == related_type,
+                Notification.related_id == related_id,
+                Notification.actor_id == actor_id,
+            )
+            .first()
+        )
+        if already:
+            return None
+
     notification = Notification(
         user_id=user_id,
+        actor_id=actor_id,
         title=title,
         body=body,
         notification_type=notification_type,

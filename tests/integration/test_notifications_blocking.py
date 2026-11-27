@@ -70,3 +70,15 @@ def test_thread_join_request_still_notifies_when_not_blocked(
 
     assert resp.status_code in (200, 201), resp.get_json()
     assert _types(creator) == ["thread_join_request"]
+
+
+def test_like_unlike_toggling_notifies_the_author_once(
+    client, db_session, make_user, make_post, make_comment, auth_headers, csrf_headers
+):
+    """Audit NOTIF-13: five toggles used to create three notifications."""
+    author, fan = make_user(status="approved"), make_user(status="approved")
+    comment = make_comment(make_post(author), author)
+    headers = {**auth_headers(fan), **csrf_headers(client)}
+    for _ in range(5):
+        assert client.post(f"/student/comments/{comment.id}/like", headers=headers).status_code == 200
+    assert _types(author) == ["like"]

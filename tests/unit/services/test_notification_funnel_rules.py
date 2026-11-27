@@ -186,3 +186,48 @@ def test_push_failure_after_commit_never_raises(db_session, make_user):
         notification_service.notify(user.id, "t", "b", "x")
         db_session.commit()  # must not raise
     assert len(_stored(user.id)) == 1
+
+
+# --- actor stored, repeats collapsed (NOTIF-13) --------------------------------
+
+def test_actor_is_stored_on_the_row(db_session, make_user):
+    me, other = make_user(), make_user()
+    with patch("services.websocket_messages.message_ws_manager"):
+        notification_service.notify(me.id, "t", "b", "like", actor_id=other.id)
+    db_session.commit()
+    assert _stored(me.id)[0].actor_id == other.id
+
+
+def test_dedupe_collapses_repeats_by_the_same_actor_on_the_same_object(db_session, make_user):
+    me, fan = make_user(), make_user()
+    with patch("services.websocket_messages.message_ws_manager") as manager:
+        results = [
+            notification_service.notify(me.id, "t", "b", "like", related_type="comment", related_id=9,
+                                        actor_id=fan.id, dedupe=True)
+            for _ in range(5)
+        ]
+        db_session.commit()
+    assert [r is not None for r in results] == [True, False, False, False, False]
+    assert len(_stored(me.id)) == 1
+    assert manager.emit_to_user.call_count == 1
+
+
+def test_dedupe_does_not_merge_different_actors_or_objects(db_session, make_user):
+    me, a, b = make_user(), make_user(), make_user()
+    with patch("services.websocket_messages.message_ws_manager"):
+        for actor, obj in ((a, 1), (b, 1), (a, 2)):
+            assert notification_service.notify(me.id, "t", "b", "like", related_type="comment",
+                                               related_id=obj, actor_id=actor.id, dedupe=True) is not None
+    db_session.commit()
+    assert len(_stored(me.id)) == 3
+
+
+def test_without_dedupe_every_event_notifies(db_session, make_user):
+    """Comments must always notify; only idempotent events opt in to dedupe."""
+    me, other = make_user(), make_user()
+    with patch("services.websocket_messages.message_ws_manager"):
+        for _ in range(3):
+            notification_service.notify(me.id, "t", "b", "comment", related_type="post",
+                                        related_id=1, actor_id=other.id)
+    db_session.commit()
+    assert len(_stored(me.id)) == 3
