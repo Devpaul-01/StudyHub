@@ -14,6 +14,9 @@ from routes.student.helpers import token_required, success_response, error_respo
 # update (less frequent, more consequential).
 from services import notification_types
 from services.rate_limit_service import limiter, RateLimitTier, user_or_ip_key, ip_key
+DEFAULT_PAGE_SIZE = 50
+MAX_PAGE_SIZE = 100
+
 notifications_bp = Blueprint("student_notifications", __name__)
 
 
@@ -25,23 +28,28 @@ notifications_bp = Blueprint("student_notifications", __name__)
 @token_required
 def get_notifications(current_user):
     '''
-    Get all notifications at once (no pagination)
-    
+    One page of the user's notifications, newest first.
+
     Query params:
-    - type: Filter by notification type (optional)
-    - unread_only: Boolean to fetch only unread notifications (default: false)
-    
-    Returns:
-    - notifications: List of all notification objects
-    - unread_count: Total unread notifications count
+    - type:        filter chip value (see services/notification_types) or an exact type
+    - unread_only: "true" to fetch only unread notifications (default: false)
+    - limit:       page size, default 50, max 100
+    - before_id:   cursor - only notifications older than this one (the
+                   next_cursor of the previous page)
+
+    Returns notifications, count (this page), unread_count (all unread, for
+    badges), has_more and next_cursor (pass as before_id for the next page).
+
+    This used to return the newest 500 in one response and silently drop the
+    rest while unread_count still counted them, so older notifications could
+    never be reached (audit NOTIF-14).
     '''
-    
+
     try:
         user = User.query.get(current_user.id)
         if not user:
             return error_response("User not found", 404)
-        
-        # Get user notification settings
+
         notification_settings = user.notification_settings or {}
         enable_notification_sound = notification_settings.get("enable_notification_sound", True)
         enable_notification = notification_settings.get("enable_notification", True)
@@ -49,70 +57,81 @@ def get_notifications(current_user):
         # The setting is enforced when notifications are CREATED (see
         # notification_service.notify). Existing history stays visible and the
         # unread count stays truthful (audit NOTIF-05).
-        current_app.logger.info(f"Fetching all notifications for user {current_user.id}")
-        
-        # Base query - fetch ALL notifications
+        try:
+            limit = int(request.args.get("limit", DEFAULT_PAGE_SIZE))
+            raw_cursor = request.args.get("before_id")
+            before_id = int(raw_cursor) if raw_cursor not in (None, "") else None
+        except (TypeError, ValueError):
+            return error_response("limit and before_id must be integers")
+        if limit < 1:
+            return error_response("limit must be at least 1")
+        limit = min(limit, MAX_PAGE_SIZE)
+
         query = Notification.query.filter_by(user_id=current_user.id)
-        
-        # Optional: filter by type if provided
+
         notif_type = request.args.get("type")
         if notif_type and notif_type != "all":
             query = query.filter(_build_type_filter(notif_type))
-        
-        # Optional: filter by unread only
+
         unread_only = request.args.get("unread_only", "false").lower() == "true"
         if unread_only:
             query = query.filter(Notification.is_read == False)
-        
-        # Order by created_at descending (newest first)
-        query = query.order_by(Notification.created_at.desc())
 
-        # Safety cap: never load more than 500 notifications at once to prevent OOM.
-        notifications = query.limit(500).all()
-        
-        current_app.logger.info(f"Found {len(notifications)} total notifications for user {current_user.id}")
-        
-        # Format notifications
-        notifications_data = []
-        for notif in notifications:
-            notifications_data.append({
+        if before_id is not None:
+            cursor = Notification.query.filter_by(id=before_id, user_id=current_user.id).first()
+            if not cursor:
+                return error_response("Unknown cursor", 400)
+            query = query.filter(or_(
+                Notification.created_at < cursor.created_at,
+                and_(Notification.created_at == cursor.created_at, Notification.id < cursor.id),
+            ))
+
+        # Newest first; id breaks ties so pages never overlap or skip rows.
+        rows = (
+            query.order_by(Notification.created_at.desc(), Notification.id.desc())
+            .limit(limit + 1)
+            .all()
+        )
+        has_more = len(rows) > limit
+        notifications = rows[:limit]
+
+        notifications_data = [
+            {
                 "id": notif.id,
                 "title": notif.title,
                 "body": notif.body,
                 "type": notif.notification_type,
                 "related_type": notif.related_type,
                 "related_id": notif.related_id,
-                "link": notif.link if hasattr(notif, "link") else None,
+                "link": notif.link,
                 "is_read": notif.is_read,
                 "created_at": notif.created_at.isoformat(),
-                "read_at": notif.read_at.isoformat() if notif.read_at else None
-            })
-        
-        # Get total unread count (for badge display)
+                "read_at": notif.read_at.isoformat() if notif.read_at else None,
+            }
+            for notif in notifications
+        ]
+
         unread_count = Notification.query.filter_by(
-            user_id=current_user.id,
-            is_read=False
+            user_id=current_user.id, is_read=False
         ).count()
-        
+
         return jsonify({
             "status": "success",
             "data": {
                 "notifications": notifications_data,
-                'enable_notification': enable_notification,
-                'enable_notification_sound': enable_notification_sound,
+                "enable_notification": enable_notification,
+                "enable_notification_sound": enable_notification_sound,
                 "unread_count": unread_count,
-                "count": len(notifications_data)
+                "count": len(notifications_data),
+                "has_more": has_more,
+                "next_cursor": notifications[-1].id if has_more else None,
             }
         })
-    
+
     except Exception as e:
         current_app.logger.error(f"Get notifications error: {str(e)}")
         return error_response("Failed to load notifications", 500)
 
-
-
-
-       
 
 # ============================================================================
 # UNREAD COUNT (for badges)
