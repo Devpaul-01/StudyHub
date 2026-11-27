@@ -371,3 +371,50 @@ class TestExplicitSettingValue:
         db_session.refresh(user)
         assert user.notification_settings["enable_notification"] is False
         assert user.notification_settings["enable_notification_sound"] is False
+
+
+class TestTypeFilters:
+    """Chips come from services/notification_types (audit NOTIF-11)."""
+
+    URL = "/student/profile/notifications/all"
+
+    def _titles(self, client, headers, chip):
+        data = client.get(f"{self.URL}?type={chip}", headers=headers).get_json()["data"]
+        return sorted(n["type"] for n in data["notifications"])
+
+    def test_every_produced_type_is_reachable_through_its_chip(
+        self, client, make_user, make_notification, auth_headers
+    ):
+        from services import notification_types as nt
+
+        user = make_user(status="approved")
+        for t in sorted(nt.KNOWN_TYPES):
+            make_notification(user, notification_type=t)
+        headers = auth_headers(user)
+
+        reachable = set()
+        for value, _label, types in nt.GROUPS:
+            if value:
+                got = set(self._titles(client, headers, value))
+                assert got == set(types), value
+                reachable |= got
+        everything = set(self._titles(client, headers, ""))
+        assert everything == set(nt.KNOWN_TYPES)
+        assert (everything - reachable) == set(nt.ALL_ONLY_TYPES)
+
+    def test_thread_mentions_are_under_mentions_not_threads(
+        self, client, make_user, make_notification, auth_headers
+    ):
+        user = make_user(status="approved")
+        make_notification(user, notification_type="thread_mention")
+        headers = auth_headers(user)
+        assert self._titles(client, headers, "mentions") == ["thread_mention"]
+        assert self._titles(client, headers, "threads") == []
+
+    def test_unknown_value_still_filters_by_exact_type(
+        self, client, make_user, make_notification, auth_headers
+    ):
+        user = make_user(status="approved")
+        make_notification(user, notification_type="welcome")
+        make_notification(user, notification_type="like")
+        assert self._titles(client, auth_headers(user), "welcome") == ["welcome"]

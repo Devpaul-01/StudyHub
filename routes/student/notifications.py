@@ -12,6 +12,7 @@ from routes.student.helpers import token_required, success_response, error_respo
 # Phase 5b (Document 4 §1): BURST_OK for mark-read/delete actions (low-risk,
 # high-frequency as users clear notifications), WRITE_HEAVY for the settings
 # update (less frequent, more consequential).
+from services import notification_types
 from services.rate_limit_service import limiter, RateLimitTier, user_or_ip_key, ip_key
 notifications_bp = Blueprint("student_notifications", __name__)
 
@@ -147,33 +148,12 @@ def get_unread_notification_count(current_user):
 
 
 def _build_type_filter(notif_type):
-    """Helper function to build notification type filters"""
-    if notif_type == "badges":
-        return or_(
-            Notification.notification_type == "badge_earned",
-            Notification.notification_type == "reputation_level_up"
-        )
-    elif notif_type == "engagements":
-        return or_(
-            Notification.notification_type == "comment",
-            Notification.notification_type == "like",
-            Notification.notification_type == "helpful",
-            Notification.notification_type == "solution_accepted"
-        )
-    elif notif_type == "connections":
-        return or_(
-            Notification.notification_type == "connection_request",
-            Notification.notification_type == "connection_accepted"
-        )
-    elif notif_type == "threads":
-        return Notification.notification_type.like("thread_%")
-    elif notif_type == "messages":
-        return Notification.notification_type == "message"
-    elif notif_type == "mentions":
-        return Notification.notification_type == "mention"
-    else:
-        # Exact match for other types
-        return Notification.notification_type == notif_type
+    """Filter for a chip value (see services/notification_types.GROUPS), or for
+    one exact notification type if the value is not a chip."""
+    types = notification_types.types_for_group(notif_type)
+    if types:
+        return Notification.notification_type.in_(types)
+    return Notification.notification_type == notif_type
 
 
 # ============================================================================
