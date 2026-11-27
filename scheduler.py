@@ -100,6 +100,8 @@ COUNTER RECONCILIATION:
 import atexit
 import datetime
 import logging
+import os
+import socket
 import time
 
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -171,6 +173,56 @@ def _check_overdue(job_id: str, cadence_seconds: int) -> None:
         f"[SCHED_JOB_OVERDUE] job_id={job_id} last succeeded "
         f"{int(overdue_by // 3600)}h ago (cadence {cadence_seconds // 3600}h)"
     )
+
+
+# Every job registered in init_scheduler, by id. The admin panel lists these
+# (not whatever the answering instance's local scheduler happens to hold),
+# so the card is the same on every instance.
+SCHEDULED_JOBS = {
+    "weekly_leaderboard_snapshot": "Weekly Leaderboard Snapshot",
+    "monthly_leaderboard_snapshot": "Monthly Leaderboard Snapshot",
+    "counter_reconciliation": "Denormalized Counter Reconciliation",
+    "activity_feed_cleanup": "Activity Feed Cleanup",
+    "auth_cleanup": "Auth Cleanup (abandoned sign-ups, expired tokens)",
+    "help_request_expiry": "Help Request Expiry",
+    "stale_ai_conversation_alert": "Stale AI Conversation Alert",
+}
+
+_LAST_RUN_TTL_SECONDS = 60 * 60 * 24 * 30  # keep the last outcome for 30 days
+
+
+def _last_run_key(job_id: str) -> str:
+    return f"sh:1:sched:lastresult:{job_id}"
+
+
+def record_job_run(job_id: str, status: str, started_monotonic: float, error: str | None = None) -> None:
+    """
+    Remember the outcome of the latest execution of a job, in Redis, so any
+    instance (and the admin panel) can show when it last ran and whether it
+    succeeded; the lock only says a run is in progress. Fail-open: a Redis
+    problem here must never break the job itself.
+    """
+    from services import cache_service
+
+    cache_service.set(
+        _last_run_key(job_id),
+        {
+            "status": status,
+            "finished_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "duration_seconds": round(time.monotonic() - started_monotonic, 2),
+            "instance": f"{socket.gethostname()}:{os.getpid()}",
+            "error": error,
+        },
+        ttl_seconds=_LAST_RUN_TTL_SECONDS,
+    )
+
+
+def last_job_run(job_id: str):
+    """The record written by record_job_run, or None (never ran, expired, or
+    Redis unreachable)."""
+    from services import cache_service
+
+    return cache_service.get(_last_run_key(job_id))
 
 
 def job_lock(job_id: str) -> DistributedLock:
@@ -264,7 +316,13 @@ def _run_locked(job_id: str, work_fn, cadence_seconds: int | None = None, retry_
                     pass
             return
         cache_service.set(skip_counter_key, 0, ttl_seconds=86400)
-        work_fn()
+        started = time.monotonic()
+        try:
+            work_fn()
+        except Exception as exc:
+            record_job_run(job_id, "error", started, error=type(exc).__name__)
+            raise
+        record_job_run(job_id, "ok", started)
         if cadence_seconds:
             _retry_attempts.pop(job_id, None)
             cache_service.set(

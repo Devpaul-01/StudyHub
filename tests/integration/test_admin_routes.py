@@ -159,8 +159,9 @@ class TestAdminSchedulerStatus:
     def test_reports_not_running_under_test_config(self, client, make_user, auth_headers):
         """
         The integration app fixture sets SCHEDULER_ENABLED=false (see
-        this suite's conftest), so scheduler.running must be False and
-        the jobs list empty — not an error.
+        this suite's conftest), so the local scheduler is not running. The
+        job list is still returned (it is shared state, not this instance's
+        scheduler), with no next_run_time and no recorded runs.
         """
         admin = make_user(role="admin", status="approved")
 
@@ -169,7 +170,9 @@ class TestAdminSchedulerStatus:
         assert resp.status_code == 200
         data = resp.get_json()["data"]
         assert data["running"] is False
-        assert data["jobs"] == []
+        assert data["instance_runs_scheduler"] is False
+        assert {j["id"] for j in data["jobs"]} == set(__import__("scheduler").SCHEDULED_JOBS)
+        assert all(j["next_run_time"] is None and j["last_run"] is None for j in data["jobs"])
 
 
 # ============================================================================
@@ -390,3 +393,59 @@ class TestSnapshotEndpoint:
         lines = _capture_app_log(app, lambda: self._post(client, admin, auth_headers, csrf_headers))
 
         assert any(f"admin_audit event=leaderboard_snapshot actor_id={admin.id}" in l for l in lines)
+
+
+class TestSchedulerLastRunIsSharedState:
+    """The card used to describe the answering instance's own APScheduler, so
+    it flipped between refreshes behind a load balancer and could not say when
+    anything last ran. Outcomes are now written to Redis by whichever instance
+    ran the job, and read back by any instance."""
+
+    def test_a_job_run_is_recorded_and_visible_from_the_admin_endpoint(
+        self, client, make_user, auth_headers, fakeredis_client
+    ):
+        import scheduler
+
+        scheduler._run_locked("counter_reconciliation", lambda: None)
+        admin = make_user(role="admin", status="approved")
+
+        jobs = client.get("/admin/scheduler", headers=auth_headers(admin)).get_json()["data"]["jobs"]
+
+        job = next(j for j in jobs if j["id"] == "counter_reconciliation")
+        assert job["last_run"]["status"] == "ok"
+        assert job["last_run"]["finished_at"]
+        assert job["last_run"]["instance"]
+
+    def test_a_failing_job_is_recorded_as_an_error_and_still_raises(
+        self, client, make_user, auth_headers, fakeredis_client
+    ):
+        import scheduler
+
+        def boom():
+            raise RuntimeError("db gone")
+
+        with pytest.raises(RuntimeError):
+            scheduler._run_locked("auth_cleanup", boom)
+
+        record = scheduler.last_job_run("auth_cleanup")
+        assert record["status"] == "error" and record["error"] == "RuntimeError"
+
+    def test_a_skipped_tick_does_not_overwrite_the_last_run(self, fakeredis_client):
+        import scheduler
+
+        scheduler._run_locked("auth_cleanup", lambda: None)
+        fakeredis_client.set("sh:1:sched:lock:auth_cleanup", "other-instance", nx=True, ex=600)
+        scheduler._run_locked("auth_cleanup", lambda: (_ for _ in ()).throw(AssertionError("must not run")))
+
+        assert scheduler.last_job_run("auth_cleanup")["status"] == "ok"
+
+    def test_every_registered_job_is_listed(self):
+        """SCHEDULED_JOBS must stay in step with init_scheduler's add_job calls."""
+        import re
+        from pathlib import Path
+        import scheduler
+
+        source = (Path(scheduler.__file__)).read_text()
+        registered = set(re.findall(r'id="([a-z_]+)",\s*\n\s*name="', source))
+
+        assert registered == set(scheduler.SCHEDULED_JOBS)

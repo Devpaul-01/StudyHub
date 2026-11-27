@@ -73,15 +73,23 @@ async function loadScheduler() {
       return;
     }
     const d = res.data;
+    // Job list and last-run outcomes are shared state (the same on every
+    // instance); only the first row describes the instance that answered.
+    const lastRun = (j) => {
+      if (!j.last_run) return 'never recorded';
+      const when = new Date(j.last_run.finished_at).toLocaleString();
+      return `${j.last_run.status === 'ok' ? 'ok' : 'FAILED'} · ${when}`;
+    };
     const jobRows = (d.jobs || []).map(j => `
       <div class="admin-status-row">
         <span>${escapeHtml(j.name || j.id)}</span>
-        <span>${j.next_run_time ? new Date(j.next_run_time).toLocaleString() : '—'}</span>
+        <span class="${j.last_run && j.last_run.status !== 'ok' ? 'admin-status-error' : ''}">${escapeHtml(lastRun(j))}</span>
       </div>`).join('');
     el.innerHTML = `
-      <div class="admin-status-row"><span>Running</span>
-        <span class="${d.running ? 'admin-status-ok' : 'admin-status-error'}">${d.running ? 'Yes' : 'No'}</span></div>
-      ${jobRows || '<div class="admin-card-desc">No scheduled jobs.</div>'}
+      <div class="admin-status-row"><span>Scheduler on this instance</span>
+        <span class="${d.instance_runs_scheduler ? 'admin-status-ok' : 'admin-status-warn'}">${d.instance_runs_scheduler ? 'Running' : 'Off here'}</span></div>
+      <div class="admin-card-desc">Last run of each job (shared across instances)</div>
+      ${jobRows}
     `;
   } catch (error) {
     console.error('Admin scheduler error:', error);

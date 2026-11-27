@@ -103,22 +103,36 @@ def admin_health(current_user):
 @admin_required
 @limiter.limit(RateLimitTier.ADMIN, key_func=user_or_ip_key)
 def admin_scheduler_status(current_user):
-    from scheduler import scheduler
+    """
+    Scheduled jobs and when each last ran.
+
+    The job list and the last-run records come from shared state (the known
+    job ids, and the outcome each execution writes to Redis), so this is the
+    same whichever instance answers. Only `running` and `next_run_time`
+    describe the answering instance's own APScheduler, which is off on an
+    instance started with SCHEDULER_ENABLED=false; they are labelled
+    accordingly (`instance_runs_scheduler`).
+    """
+    from scheduler import SCHEDULED_JOBS, last_job_run, scheduler
+
+    local = {job.id: job for job in scheduler.get_jobs()} if scheduler.running else {}
 
     jobs = []
-    if scheduler.running:
-        for job in scheduler.get_jobs():
-            jobs.append({
-                "id": job.id,
-                "name": job.name,
-                "next_run_time": job.next_run_time.isoformat() if job.next_run_time else None,
-                "trigger": str(job.trigger),
-            })
+    for job_id, name in SCHEDULED_JOBS.items():
+        job = local.get(job_id)
+        jobs.append({
+            "id": job_id,
+            "name": name,
+            "next_run_time": _iso_utc(job.next_run_time) if job and job.next_run_time else None,
+            "trigger": str(job.trigger) if job else None,
+            "last_run": last_job_run(job_id),
+        })
 
     return jsonify({
         "status": "success",
         "data": {
             "running": scheduler.running,
+            "instance_runs_scheduler": scheduler.running,
             "jobs": jobs,
         }
     })
