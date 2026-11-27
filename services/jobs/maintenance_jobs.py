@@ -33,7 +33,7 @@ import datetime
 import logging
 import os
 
-from sqlalchemy import func
+from sqlalchemy import and_, func, or_
 
 from extensions import db
 from models import (
@@ -427,3 +427,97 @@ def purge_orphan_message_uploads_job():
 
     logger.info("[MESSAGE_UPLOAD_SWEEP] removed=%d", removed_total)
     return removed_total
+
+
+# ---------------------------------------------------------------------------
+# Notification retention (audit NOTIF-14)
+# ---------------------------------------------------------------------------
+# Nothing ever deleted notifications, so the table grew without bound. Policy:
+#   * read notifications are removed after NOTIFICATION_READ_RETENTION_DAYS
+#   * unread ones after NOTIFICATION_UNREAD_RETENTION_DAYS (a long grace period:
+#     someone returning after a term should still find what they missed)
+#   * no user keeps more than NOTIFICATION_PER_USER_CAP, newest first
+NOTIFICATION_READ_RETENTION_DAYS = 60
+NOTIFICATION_UNREAD_RETENTION_DAYS = 365
+NOTIFICATION_PER_USER_CAP = 1000
+NOTIFICATION_CLEANUP_BATCH_SIZE = 1000
+NOTIFICATION_CLEANUP_MAX_BATCHES = 200
+NOTIFICATION_CAP_USERS_PER_RUN = 200
+
+
+def _delete_notifications_in_batches(*criteria) -> int:
+    """Delete rows matching `criteria`, one bounded batch and commit at a time."""
+    deleted = 0
+    for _ in range(NOTIFICATION_CLEANUP_MAX_BATCHES):
+        ids = [
+            row.id for row in
+            db.session.query(Notification.id).filter(*criteria)
+            .order_by(Notification.id).limit(NOTIFICATION_CLEANUP_BATCH_SIZE)
+        ]
+        if not ids:
+            break
+        Notification.query.filter(Notification.id.in_(ids)).delete(synchronize_session=False)
+        db.session.commit()
+        deleted += len(ids)
+    return deleted
+
+
+def _enforce_notification_cap() -> dict:
+    """Trim users who hold more than NOTIFICATION_PER_USER_CAP notifications."""
+    over = (
+        db.session.query(Notification.user_id)
+        .group_by(Notification.user_id)
+        .having(func.count(Notification.id) > NOTIFICATION_PER_USER_CAP)
+        .limit(NOTIFICATION_CAP_USERS_PER_RUN)
+        .all()
+    )
+    deleted = 0
+    for (user_id,) in over:
+        # The CAP-th newest row is the last one kept; everything older goes.
+        boundary = (
+            db.session.query(Notification.created_at, Notification.id)
+            .filter(Notification.user_id == user_id)
+            .order_by(Notification.created_at.desc(), Notification.id.desc())
+            .offset(NOTIFICATION_PER_USER_CAP - 1).limit(1).first()
+        )
+        if boundary is None:
+            continue
+        deleted += _delete_notifications_in_batches(
+            Notification.user_id == user_id,
+            or_(
+                Notification.created_at < boundary.created_at,
+                and_(Notification.created_at == boundary.created_at, Notification.id < boundary.id),
+            ),
+        )
+    return {"users_over_cap": len(over), "deleted": deleted}
+
+
+def purge_old_notifications_job() -> dict:
+    """
+    Daily retention for the notifications table (see the policy above).
+
+    Bounded batches with one commit each, idempotent on retry, no arguments and
+    no reliance on the request context - same shape as the other maintenance
+    jobs.
+    """
+    now = datetime.datetime.utcnow()
+    read_deleted = _delete_notifications_in_batches(
+        Notification.is_read.is_(True),
+        Notification.created_at < now - datetime.timedelta(days=NOTIFICATION_READ_RETENTION_DAYS),
+    )
+    unread_deleted = _delete_notifications_in_batches(
+        Notification.is_read.is_(False),
+        Notification.created_at < now - datetime.timedelta(days=NOTIFICATION_UNREAD_RETENTION_DAYS),
+    )
+    capped = _enforce_notification_cap()
+
+    logger.info(
+        "[NOTIFICATION_CLEANUP_DONE] read_deleted=%s unread_deleted=%s over_cap_users=%s over_cap_deleted=%s",
+        read_deleted, unread_deleted, capped["users_over_cap"], capped["deleted"],
+    )
+    return {
+        "read_deleted": read_deleted,
+        "unread_deleted": unread_deleted,
+        "over_cap_users": capped["users_over_cap"],
+        "over_cap_deleted": capped["deleted"],
+    }

@@ -189,6 +189,7 @@ SCHEDULED_JOBS = {
     "stale_ai_conversation_alert": "Stale AI Conversation Alert",
     "ai_archive_purge": "Deleted AI Conversation Purge",
     "message_upload_sweep": "Message Upload Sweep (unattached files)",
+    "notification_cleanup": "Notification Retention Cleanup",
 }
 
 _LAST_RUN_TTL_SECONDS = 60 * 60 * 24 * 30  # keep the last outcome for 30 days
@@ -477,6 +478,20 @@ def _job_message_upload_sweep(app):
     _run_locked("message_upload_sweep", _work)
 
 
+def _job_notification_cleanup(app):
+    """Enqueue the daily notification retention job (audit NOTIF-14)."""
+    def _work():
+        logger.info("[Scheduler] ▶ Enqueueing notification cleanup job")
+        with app.app_context():
+            from services.job_queue import maintenance_queue
+            from services.jobs.maintenance_jobs import purge_old_notifications_job
+            from services.jobs.job_specs import NOTIFICATION_CLEANUP_RETRY
+            job = maintenance_queue.enqueue(purge_old_notifications_job, retry=NOTIFICATION_CLEANUP_RETRY)
+            logger.info("[SCHED_JOB_ENQUEUED] job_id=%s queue=%s", job.id, maintenance_queue.name)
+
+    _run_locked("notification_cleanup", _work)
+
+
 def _job_stale_conversation_alert(app):
     """See _job_activity_feed_cleanup's docstring — identical shape."""
     def _work():
@@ -624,6 +639,16 @@ def init_scheduler(app) -> None:
         trigger=CronTrigger(hour=3, minute=30, timezone="UTC"),
         id="auth_cleanup",
         name="Auth Cleanup (abandoned sign-ups, expired tokens)",
+        replace_existing=True,
+    )
+
+    # Notification retention: daily, off-peak, after the auth cleanup slot.
+    scheduler.add_job(
+        func=_job_notification_cleanup,
+        args=[app],
+        trigger=CronTrigger(hour=4, minute=10, timezone="UTC"),
+        id="notification_cleanup",
+        name="Notification Retention Cleanup",
         replace_existing=True,
     )
 
