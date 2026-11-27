@@ -53,8 +53,8 @@ KNOWN_TYPES = frozenset(
 NO_LINK_TYPES = frozenset({"thread_deleted", "thread_removed"})
 
 # Types whose related object has no page of its own: they open the app home.
+# (Help requests are not here: they have a route, see _derive_link.)
 APP_HOME_TYPES = frozenset({
-    "help_request", "help_volunteer",
     "homework_help_offer", "homework_solution_submitted",
     "homework_feedback_received", "homework_help_cancelled",
 })

@@ -51,7 +51,8 @@ from sqlalchemy import and_, event, or_
 from sqlalchemy.orm import Session
 
 from extensions import db
-from models import Notification, Badge, User, Connection, ConnectionStatus
+from models import Notification, Badge, User, Connection, ConnectionStatus, Comment
+from services import notification_types
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +96,46 @@ def _notifications_enabled(user_id: int) -> bool:
     if not isinstance(settings, dict):
         return True
     return settings.get("enable_notification", True) is not False
+
+
+_APP_HOME = "/student/profile/homepage"
+
+
+def _derive_link(user_id: int, notification_type: str, related_type: str | None, related_id: int | None) -> str | None:
+    """
+    Where clicking a notification should go, from what it is about.
+
+    Almost every producer passed no link, so clicking only marked the card read;
+    the two that did pointed at pages that do not exist (/help-request/<id>,
+    /student/badges/) (audit NOTIF-10). The targets here are real routes:
+    /student/posts/view/<id>, /student/threads/view/<id>,
+    /student/connections/help/<id>, /student/profile/view/<username> and the
+    app home.
+    """
+    if notification_type in notification_types.NO_LINK_TYPES:
+        return None
+    if notification_type in notification_types.APP_HOME_TYPES:
+        return _APP_HOME
+    if related_type is None or related_id is None:
+        return None
+
+    if related_type == "post":
+        return f"/student/posts/view/{related_id}"
+    if related_type == "comment":
+        post_id = db.session.query(Comment.post_id).filter(Comment.id == related_id).scalar()
+        return f"/student/posts/view/{post_id}" if post_id else None
+    if related_type == "thread":
+        return f"/student/threads/view/{related_id}"
+    if related_type == "help_request":
+        # Same route the connections code links to explicitly (HELP_REQUEST_LINK).
+        return f"/student/connections/help/{related_id}"
+    if related_type in ("user", "badge"):
+        # A user notification opens that person's profile; a badge opens the
+        # recipient's own profile, where their badges are shown.
+        profile_id = related_id if related_type == "user" else user_id
+        username = db.session.query(User.username).filter(User.id == profile_id).scalar()
+        return f"/student/profile/view/{username}" if username else None
+    return None
 
 
 def _recipient_blocked_actor(recipient_id: int, actor_id: int) -> bool:
@@ -253,7 +294,7 @@ def notify(
         notification_type=notification_type,
         related_type=related_type,
         related_id=related_id,
-        link=_safe_link(link),
+        link=_safe_link(link) or _derive_link(user_id, notification_type, related_type, related_id),
     )
     db.session.add(notification)
     db.session.flush()  # populate notification.id/created_at for the push payload
@@ -271,9 +312,8 @@ def notify_badge_earned(user_id: int, badge: Badge) -> Notification:
     """
     Badge-earned notification. Extracted from badges.py::check_and_award_badge.
 
-    FIX (carried over from badges.py): link uses an f-string, not the
-    literal string "#badge-{badge.id}" that shipped from a missing f-prefix
-    in the original code.
+    The link is derived by notify() (the recipient's profile). The old
+    /student/badges/#badge-N link pointed at a page that does not exist.
     """
     return notify(
         user_id=user_id,
@@ -282,7 +322,6 @@ def notify_badge_earned(user_id: int, badge: Badge) -> Notification:
         notification_type="badge_earned",
         related_type="badge",
         related_id=badge.id,
-        link=f"/student/badges/#badge-{badge.id}",
     )
 
 
