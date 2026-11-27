@@ -49,7 +49,7 @@ async function loadHealth() {
       <div class="admin-status-row"><span>Database</span>
         <span class="${statusClass(d.database.connected)}">${d.database.connected ? 'Connected' : 'Down'}</span></div>
       <div class="admin-status-row"><span>Redis</span>
-        <span class="${statusClass(d.redis.connected)}">${d.redis.connected ? `Connected (${d.redis.latency_ms}ms)` : 'Down'}</span></div>
+        <span class="${statusClass(d.redis.connected)}">${d.redis.connected ? `Connected (${d.redis.latency_ms}ms)` : (d.redis.configured === false ? 'Not configured' : 'Down')}</span></div>
       <div class="admin-status-row"><span>Email configured</span>
         <span class="${d.email_configured ? 'admin-status-ok' : 'admin-status-warn'}">${d.email_configured ? 'Yes' : 'No'}</span></div>
       <div class="admin-status-row"><span>Rate limiter storage</span><span>${escapeHtml(d.rate_limiter_storage)}</span></div>

@@ -485,48 +485,32 @@ def create_app(config_class=None):
 
     @app.route("/health")
     def health_check():
-        """Health check endpoint for monitoring"""
+        """
+        Unauthenticated liveness/readiness check for load balancers and
+        uptime monitors: database reachability and whether this instance
+        runs the scheduler. Configuration (mail server, email setup) and the
+        scheduled job list are not exposed here; the admin panel
+        (/admin/health, /admin/scheduler) has them behind a login.
+        """
         try:
-            # Check database connection
             db.session.execute(text('SELECT 1'))
-            
-            # Check email configuration
-            email_status = bool(
-                app.config.get('MAIL_USERNAME') and app.config.get('MAIL_PASSWORD')
-            )
 
-            # ── Scheduler status ───────────────────────────────────────────────
             from scheduler import scheduler
-            scheduler_jobs = []
-            if scheduler.running:
-                for job in scheduler.get_jobs():
-                    scheduler_jobs.append({
-                        "id":            job.id,
-                        "name":          job.name,
-                        "next_run_time": (
-                            job.next_run_time.isoformat()
-                            if job.next_run_time else None
-                        ),
-                    })
 
             return jsonify({
-                "status":           "healthy",
-                "database":         "connected",
-                "email_configured": email_status,
-                "mail_server":      app.config.get('MAIL_SERVER'),
-                "scheduler": {
-                    "running": scheduler.running,
-                    "jobs":    scheduler_jobs,
-                },
+                "status":    "healthy",
+                "database":  "connected",
+                "scheduler": {"running": scheduler.running},
             }), 200
 
         except Exception as e:
+            db.session.rollback()
             app.logger.error(f"Health check failed: {e}")
             return jsonify({
                 "status":   "unhealthy",
                 "database": "disconnected",
             }), 500
-    
+
     @app.route("/robots.txt")
     def robots():
         """Robots.txt for search engines"""

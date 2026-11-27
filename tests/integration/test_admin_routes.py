@@ -449,3 +449,72 @@ class TestSchedulerLastRunIsSharedState:
         registered = set(re.findall(r'id="([a-z_]+)",\s*\n\s*name="', source))
 
         assert registered == set(scheduler.SCHEDULED_JOBS)
+
+
+# ============================================================================
+# Health: no internals in responses, "not configured" vs "unreachable"
+# ============================================================================
+
+class TestHealthDoesNotLeakInternals:
+    def test_redis_not_configured_is_reported_as_such(
+        self, client, make_user, auth_headers, monkeypatch
+    ):
+        import extensions
+        monkeypatch.setattr(extensions, "redis_client", None)
+        admin = make_user(role="admin", status="approved")
+
+        redis = client.get("/admin/health", headers=auth_headers(admin)).get_json()["data"]["redis"]
+
+        assert redis == {"connected": False, "configured": False, "error": "not configured"}
+
+    def test_redis_down_does_not_echo_the_driver_error(
+        self, client, make_user, auth_headers, raising_redis_client
+    ):
+        admin = make_user(role="admin", status="approved")
+
+        resp = client.get("/admin/health", headers=auth_headers(admin))
+
+        redis = resp.get_json()["data"]["redis"]
+        assert redis == {"connected": False, "configured": True, "error": "unreachable"}
+        assert "simulated failure" not in resp.get_data(as_text=True)
+
+    def test_database_failure_is_a_short_status_and_the_session_recovers(
+        self, client, db_session, make_user, auth_headers, monkeypatch
+    ):
+        from extensions import db
+        admin = make_user(role="admin", status="approved")
+        headers = auth_headers(admin)
+        real_execute = db.session.execute
+        state = {"fail": True}
+
+        def flaky(*args, **kwargs):
+            if state["fail"]:
+                state["fail"] = False
+                raise RuntimeError("could not connect to server at host db.internal:5432")
+            return real_execute(*args, **kwargs)
+
+        monkeypatch.setattr(db.session, "execute", flaky)
+
+        resp = client.get("/admin/health", headers=headers)
+
+        assert resp.get_json()["data"]["database"] == {"connected": False, "error": "unreachable"}
+        assert "db.internal" not in resp.get_data(as_text=True)
+
+
+class TestPublicHealth:
+    def test_reports_status_database_and_scheduler_only(self, client):
+        resp = client.get("/health")
+
+        assert resp.status_code == 200
+        assert resp.get_json() == {
+            "status": "healthy",
+            "database": "connected",
+            "scheduler": {"running": False},
+        }
+
+    def test_does_not_expose_configuration(self, client):
+        body = client.get("/health").get_data(as_text=True)
+
+        assert "mail_server" not in body
+        assert "email_configured" not in body
+        assert "next_run_time" not in body

@@ -67,7 +67,17 @@ def admin_panel(current_user):
 @admin_required
 @limiter.limit(RateLimitTier.ADMIN, key_func=user_or_ip_key)
 def admin_health(current_user):
-    from extensions import db, redis_client
+    """
+    Connectivity and configuration summary.
+
+    Failure details go to the server log, not the response: driver errors
+    can carry hostnames, ports and usernames, and "'NoneType' object has no
+    attribute 'ping'" is a code error, not a status an operator can act on.
+    The response distinguishes "not configured" from "configured but
+    unreachable".
+    """
+    import extensions
+    from extensions import db
     from sqlalchemy import text
     import time
 
@@ -76,16 +86,26 @@ def admin_health(current_user):
     try:
         db.session.execute(text("SELECT 1"))
         data["database"] = {"connected": True}
-    except Exception as e:
-        data["database"] = {"connected": False, "error": str(e)}
+    except Exception:
+        # A failed statement leaves the session needing a rollback; without
+        # it every later query on this session fails too.
+        db.session.rollback()
+        current_app.logger.error("Admin health: database check failed", exc_info=True)
+        data["database"] = {"connected": False, "error": "unreachable"}
 
-    try:
-        start = time.monotonic()
-        redis_client.ping()
-        latency_ms = round((time.monotonic() - start) * 1000, 2)
-        data["redis"] = {"connected": True, "latency_ms": latency_ms}
-    except Exception as e:
-        data["redis"] = {"connected": False, "error": str(e)}
+    # Read at call time: extensions.redis_client is bound during app setup.
+    redis_client = getattr(extensions, "redis_client", None)
+    if redis_client is None:
+        data["redis"] = {"connected": False, "configured": False, "error": "not configured"}
+    else:
+        try:
+            start = time.monotonic()
+            redis_client.ping()
+            latency_ms = round((time.monotonic() - start) * 1000, 2)
+            data["redis"] = {"connected": True, "configured": True, "latency_ms": latency_ms}
+        except Exception:
+            current_app.logger.error("Admin health: redis check failed", exc_info=True)
+            data["redis"] = {"connected": False, "configured": True, "error": "unreachable"}
 
     data["email_configured"] = bool(
         current_app.config.get("MAIL_USERNAME") and current_app.config.get("MAIL_PASSWORD")
