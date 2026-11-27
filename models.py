@@ -1707,12 +1707,23 @@ class Notification(db.Model):
     title             = db.Column(db.String(200), nullable=False)
     body              = db.Column(db.Text, nullable=False)
     link              = db.Column(db.String(200))
-    notification_type = db.Column(db.String(50), index=True)
+    # Every producer sets a type (services/notification_types.py is the registry).
+    notification_type = db.Column(db.String(50), nullable=False, index=True)
     related_type      = db.Column(db.String(20))
     related_id        = db.Column(db.Integer)
+    # The user whose action caused this notification (None for system ones).
+    # Lets notify() skip blocked users and collapse repeats such as like/unlike
+    # toggling. SET NULL: the notification outlives the actor's account.
+    actor_id          = db.Column(db.Integer, db.ForeignKey('users.id', ondelete="SET NULL"), nullable=True)
     is_read           = db.Column(db.Boolean, default=False, index=True)
     created_at        = db.Column(db.DateTime, default=datetime.datetime.utcnow, index=True)
     read_at           = db.Column(db.DateTime)
+
+    __table_args__ = (
+        # Serves "newest notifications for a user" and "COUNT unread for a user":
+        # both filter on user_id [and is_read] and sort/range on created_at.
+        db.Index("ix_notifications_user_read_created", "user_id", "is_read", "created_at"),
+    )
 
     def __repr__(self):
         return f"<Notification {self.id}: {self.notification_type} for User {self.user_id}>"
