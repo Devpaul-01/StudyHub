@@ -1,19 +1,18 @@
-// Refined Notification API Calls
-// Fetches all notifications at once instead of cursor-based pagination
+// Notification API calls
 
 export const notificationAPI = {
   /**
-   * Get all notifications at once
-   * No cursor implementation - fetches everything in one call
+   * One page of notifications, newest first.
+   * @param {string} type      optional filter chip value (see notification.constants.js)
+   * @param {number} beforeId  optional cursor: the previous page's next_cursor
+   * Response data includes has_more and next_cursor.
    */
-  async getNotifications(type) {
-    // Batch 2: accept an optional type filter (see NOTIFICATION_TYPES in
-    // notification.constants.js) — '/profile/notifications/all' already
-    // supported a ?type= query param on the backend, nothing on the
-    // frontend passed one.
-    const qs = type ? `?type=${encodeURIComponent(type)}` : '';
-    const response = await api.get(`/profile/notifications/all${qs}`);
-    return response;
+  async getNotifications(type, beforeId) {
+    const params = new URLSearchParams();
+    if (type) params.set('type', type);
+    if (beforeId) params.set('before_id', String(beforeId));
+    const qs = params.toString() ? `?${params}` : '';
+    return api.get(`/profile/notifications/all${qs}`);
   },
 
   async toggleEnableNotification(data) {

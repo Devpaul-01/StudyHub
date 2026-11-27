@@ -8,6 +8,7 @@
 import {
   handleDeleteNotification, toggleNotificationSettings,
   handleMarkAllRead, handleClearReadNotifications, handleFilterNotifications,
+  loadMoreNotifications,
 } from './notification.events.js';
 import { notificationAPI } from './notification.api.js';
 import { adjustBadgeCount, safeNotificationLink } from './notification.utils.js';
@@ -93,5 +94,13 @@ export const NotificationHandlers = {
   'filter-notifications': (target, event) => {
     event.stopPropagation();
     handleFilterNotifications(target.dataset.type || '');
+  },
+
+  /**
+   * Fetch and append the next page of notifications.
+   */
+  'load-more-notifications': (target, event) => {
+    event.stopPropagation();
+    loadMoreNotifications();
   },
 };

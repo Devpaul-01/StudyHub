@@ -1620,3 +1620,26 @@ section#notifications .hud-notification.read .hud-body {
   color: white !important;
   border: none !important;
 }
+
+
+/* "Load more" under the list (audit NOTIF-14) */
+.notification-load-more {
+  display: flex;
+  justify-content: center;
+  padding: 0.75rem 0 1.25rem;
+}
+
+.notification-load-more-btn {
+  padding: 0.5rem 1.25rem;
+  border-radius: 999px;
+  border: 1px solid var(--border-color, rgba(255, 255, 255, 0.15));
+  background: transparent;
+  color: var(--text-primary, inherit);
+  font: inherit;
+  cursor: pointer;
+}
+
+.notification-load-more-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}

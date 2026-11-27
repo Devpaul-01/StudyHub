@@ -43,6 +43,27 @@ export async function handleDeleteNotification(id, event) {
  */
 const loadGuard = createLatestGuard();
 
+const LOAD_MORE_HTML = `
+  <div class="notification-load-more">
+    <button type="button" class="notification-load-more-btn" data-action="load-more-notifications">
+      Load more
+    </button>
+  </div>`;
+
+function appendCards(container, notifications) {
+  container.querySelector('.notification-load-more')?.remove();
+  const fragment = document.createDocumentFragment();
+  notifications.forEach((notification) => {
+    const tempDiv = document.createElement('div');
+    tempDiv.innerHTML = createNotificationCard(notification);
+    fragment.appendChild(tempDiv.firstElementChild);
+  });
+  container.appendChild(fragment);
+  if (notificationState.canLoadMore()) {
+    container.insertAdjacentHTML('beforeend', LOAD_MORE_HTML);
+  }
+}
+
 export async function loadNotifications() {
   const container = document.getElementById("notifications-list-container");
   if (!container) return;
@@ -95,15 +116,11 @@ export async function loadNotifications() {
       return;
     }
 
-    // Render all notifications at once
-    const fragment = document.createDocumentFragment();
-    notifications.forEach(notification => {
-      const tempDiv = document.createElement('div');
-      tempDiv.innerHTML = createNotificationCard(notification);
-      fragment.appendChild(tempDiv.firstElementChild);
-    });
-
-    container.appendChild(fragment);
+    // First page; "Load more" follows the cursor (audit NOTIF-14)
+    notificationState.reset();
+    notificationState.updateHasMore(Boolean(data.has_more));
+    notificationState.updateCursor(data.next_cursor || null);
+    appendCards(container, notifications);
 
   } catch (error) {
     if (!loadGuard.isLatest(ticket)) return;
@@ -115,6 +132,41 @@ export async function loadNotifications() {
       </div>
     `;
 
+  } finally {
+    if (loadGuard.isLatest(ticket)) notificationState.setLoading(false);
+  }
+}
+
+/**
+ * Append the next page. Shares the latest-wins guard with loadNotifications(), so
+ * switching filter while a page is in flight discards that page.
+ */
+export async function loadMoreNotifications() {
+  const container = document.getElementById("notifications-list-container");
+  if (!container || !notificationState.canLoadMore()) return;
+
+  const ticket = loadGuard.next();
+  const button = container.querySelector('.notification-load-more-btn');
+  if (button) { button.disabled = true; button.textContent = 'Loading…'; }
+
+  try {
+    notificationState.setLoading(true);
+    const response = await notificationAPI.getNotifications(
+      notificationState.getActiveType(), notificationState.getLastCursor(),
+    );
+    if (!loadGuard.isLatest(ticket)) return;
+
+    const data = response.data || {};
+    notificationState.setLoading(false);
+    notificationState.updateHasMore(Boolean(data.has_more));
+    notificationState.updateCursor(data.next_cursor || null);
+    updateBadgeCount(data.unread_count || 0);
+    appendCards(container, data.notifications || []);
+  } catch (error) {
+    if (!loadGuard.isLatest(ticket)) return;
+    console.error('❌ Load more notifications error:', error);
+    showToast('Could not load more notifications', 'error');
+    if (button) { button.disabled = false; button.textContent = 'Load more'; }
   } finally {
     if (loadGuard.isLatest(ticket)) notificationState.setLoading(false);
   }
