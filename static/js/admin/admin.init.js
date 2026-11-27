@@ -19,7 +19,9 @@
 function $(id) { return document.getElementById(id); }
 function escapeHtml(str) {
   if (str == null) return '';
-  return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return String(str)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 // rootApi throws on any non-2xx response, with the server's message on
@@ -194,35 +196,74 @@ async function runSnapshot(type) {
 
 // ── Moderation queue ────────────────────────────────────────────────────
 
-async function loadReports() {
+// Pagination state for the queue, and a counter so a slow response for an
+// old filter/page cannot overwrite the list for the current one.
+let reportPage = 1;
+let reportsRequestSeq = 0;
+
+async function loadReports({ resetPage = false } = {}) {
   const el = $('admin-mod-reports');
+  if (resetPage) reportPage = 1;
+  const seq = ++reportsRequestSeq;
   el.textContent = 'Loading…';
   const status = $('admin-mod-status-filter')?.value || 'pending';
   const type   = $('admin-mod-type-filter')?.value || 'all';
 
   try {
-    const res = await rootApi.get(`/admin/moderation/reports?status=${status}&type=${type}`);
+    const res = await rootApi.get(
+      `/admin/moderation/reports?status=${status}&type=${type}&page=${reportPage}`
+    );
+    if (seq !== reportsRequestSeq) return; // a newer request superseded this one
     if (res?.status !== 'success') {
       el.innerHTML = `<div class="admin-error">${escapeHtml(res?.message || 'Could not load reports')}</div>`;
       return;
     }
-    const reports = res.data.reports || [];
+    const { reports = [], pagination } = res.data;
+    if (!reports.length && reportPage > 1) {
+      // The last report on this page was just resolved: step back a page.
+      reportPage = Math.max(1, Math.min(reportPage - 1, pagination.pages || 1));
+      return loadReports();
+    }
+    renderPager(pagination);
     if (!reports.length) {
       el.innerHTML = `<div class="admin-card-desc">No reports match this filter.</div>`;
       return;
     }
     el.innerHTML = reports.map(reportCard).join('');
   } catch (error) {
+    if (seq !== reportsRequestSeq) return;
     console.error('Load reports error:', error);
     el.innerHTML = `<div class="admin-error">${escapeHtml(errorText(error, 'Could not load reports.'))}</div>`;
   }
 }
 
+function renderPager(pagination) {
+  const pager = $('admin-mod-pager');
+  if (!pager) return;
+  const pages = pagination?.pages || 1;
+  if (!pagination || pagination.total === 0) {
+    pager.innerHTML = '';
+    return;
+  }
+  pager.innerHTML = `
+    <button class="admin-action-btn" data-action="admin-reports-prev" ${reportPage <= 1 ? 'disabled' : ''}>Previous</button>
+    <span class="admin-mod-meta">Page ${reportPage} of ${pages} · ${pagination.total} report${pagination.total === 1 ? '' : 's'}</span>
+    <button class="admin-action-btn" data-action="admin-reports-next" ${reportPage >= pages ? 'disabled' : ''}>Next</button>`;
+}
+
+const ACTION_LABELS = {
+  content_removed: 'Content removed',
+  warning_issued: 'Warning issued',
+  no_action: 'No action needed',
+  duplicate: 'Duplicate',
+};
+
 function reportCard(r) {
   const preview = r.content_preview;
+  const removedNote = preview?.removed ? ' <em>(content removed)</em>' : '';
   const previewText = r.type === 'post'
-    ? (preview ? `${escapeHtml(preview.title || '(untitled)')} — ${escapeHtml(preview.excerpt || '')}` : '(post not found)')
-    : (preview ? escapeHtml(preview.body || '') : '(message not found)');
+    ? (preview ? `${escapeHtml(preview.title || '(untitled)')} — ${escapeHtml(preview.excerpt || '')}${removedNote}` : '(post not available)')
+    : (preview ? `${escapeHtml(preview.body || '')}${removedNote}` : '(message not available)');
 
   const actionsHtml = r.status === 'pending' ? `
     <div class="admin-mod-actions">
@@ -231,14 +272,19 @@ function reportCard(r) {
         <option value="warning_issued">Issue warning</option>
         <option value="no_action">No action needed</option>
       </select>
-      <input type="text" class="admin-mod-notes-input" placeholder="Notes (optional)">
+      <select class="admin-mod-severity-select" hidden title="Warning severity">
+        <option value="low">Low severity</option>
+        <option value="medium">Medium severity</option>
+        <option value="high">High severity</option>
+      </select>
+      <input type="text" class="admin-mod-notes-input" maxlength="2000" placeholder="Notes (optional)">
       <button class="admin-action-btn" data-action="admin-resolve-report"
-              data-report-id="${r.id}" data-report-type="${r.type}">Resolve</button>
+              data-report-id="${r.id}" data-report-type="${escapeHtml(r.type)}">Resolve</button>
     </div>
-  ` : `<div class="admin-mod-meta">Resolved by ${escapeHtml(r.reviewer?.name || '—')} • ${r.action_taken ? escapeHtml(r.action_taken) : ''}</div>`;
+  ` : `<div class="admin-mod-meta">Resolved by ${escapeHtml(r.reviewer?.name || '—')} • ${escapeHtml(ACTION_LABELS[r.action_taken] || r.action_taken || '')}${r.review_notes ? ` — “${escapeHtml(r.review_notes)}”` : ''}</div>`;
 
   return `
-    <div class="admin-mod-report" data-report-id="${r.id}" data-report-type="${r.type}">
+    <div class="admin-mod-report" data-report-id="${r.id}" data-report-type="${escapeHtml(r.type)}">
       <div class="admin-mod-report-header">
         <span class="admin-mod-badge">${escapeHtml(r.type)} • ${escapeHtml(r.reason)}</span>
         <span class="admin-mod-meta">${r.reported_at ? new Date(r.reported_at).toLocaleString() : ''}</span>
@@ -273,6 +319,9 @@ async function resolveReport(reportId, reportType, card) {
     const res = await rootApi.post(`/admin/moderation/reports/${reportType}/${reportId}/resolve`, {
       action_taken: select.value,
       review_notes: notesInput.value.trim(),
+      ...(select.value === 'warning_issued'
+        ? { severity: card.querySelector('.admin-mod-severity-select').value }
+        : {}),
     });
     if (res?.status === 'success') {
       loadReports(); // simplest correct refresh — re-fetches the current filter
@@ -305,14 +354,23 @@ function setupDelegation() {
     else if (action === 'admin-run-reconciliation') runReconciliation();
     else if (action === 'admin-run-snapshot')        runSnapshot(target.dataset.type);
     else if (action === 'admin-refresh-reports')     loadReports();
+    else if (action === 'admin-reports-prev')        { reportPage = Math.max(1, reportPage - 1); loadReports(); }
+    else if (action === 'admin-reports-next')        { reportPage += 1; loadReports(); }
     else if (action === 'admin-resolve-report') {
       const card = target.closest('.admin-mod-report');
       if (card) resolveReport(target.dataset.reportId, target.dataset.reportType, card);
     }
   });
 
-  $('admin-mod-status-filter')?.addEventListener('change', loadReports);
-  $('admin-mod-type-filter')?.addEventListener('change', loadReports);
+  $('admin-mod-status-filter')?.addEventListener('change', () => loadReports({ resetPage: true }));
+  $('admin-mod-type-filter')?.addEventListener('change', () => loadReports({ resetPage: true }));
+
+  // The severity picker only applies to warnings.
+  document.addEventListener('change', (event) => {
+    if (!event.target.matches('.admin-mod-action-select')) return;
+    const severity = event.target.closest('.admin-mod-actions')?.querySelector('.admin-mod-severity-select');
+    if (severity) severity.hidden = event.target.value !== 'warning_issued';
+  });
 }
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -327,7 +385,11 @@ document.addEventListener('DOMContentLoaded', () => {
     // AI provider health is the one card worth auto-refreshing — a
     // provider going down mid-session is the most time-sensitive thing
     // here; the others are checked on demand via their refresh buttons.
-    setInterval(loadProviders, 30000);
+    // Skipped while the tab is hidden (every poll spends from the 20/min
+    // admin rate limit shared by all of this user's tabs) and refreshed as
+    // soon as the tab is visible again.
+    setInterval(() => { if (!document.hidden) loadProviders(); }, 30000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) loadProviders(); });
   }
   if ($('admin-mod-reports'))    loadReports();
 });

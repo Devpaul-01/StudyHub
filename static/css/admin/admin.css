@@ -141,3 +141,8 @@
 }
 
 .admin-mod-actions input[type="text"] { flex: 1; min-width: 120px; }
+
+.admin-mod-pager { display: flex; gap: 0.75rem; align-items: center; justify-content: center; margin-top: 0.75rem; }
+.admin-mod-pager .admin-mod-meta { margin: 0; }
+.admin-mod-pager button:disabled { opacity: 0.5; cursor: default; }
+.admin-mod-severity-select[hidden] { display: none; }
