@@ -341,24 +341,7 @@ export async function initAnalytics() {
 // PUBLIC: AnalyticsHandlers — spread into UNIFIED_ACTIONS in app.unified.js
 // ─────────────────────────────────────────────────────────────────────────────
 
-export const AnalyticsHandlers = {
-
-  // ── Manual refresh button ──────────────────────────────────────────────────
-  'analytics-refresh': async (target) => {
-    target.classList.add('an-spinning');
-    analyticsState.invalidateAll();
-    analyticsState.setInitialized(false);
-
-    await loadAll(true);
-
-    target.classList.remove('an-spinning');
-    showToast('Analytics refreshed', 'success');
-  },
-
-  // ── Export dropdown ────────────────────────────────────────────────────────
-  'analytics-export': async (target) => {
-    const type = target.dataset.exportType;
-    if (!type) return;
-    await doExport(type);
-  },
-};
+// Nothing in the markup uses data-action="analytics-*": the refresh button and
+// the export <select> are wired directly in _bindDirectListeners(). The object
+// is kept (empty) because app.unified.js spreads it into UNIFIED_ACTIONS.
+export const AnalyticsHandlers = {};
