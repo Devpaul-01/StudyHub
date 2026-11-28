@@ -982,3 +982,34 @@ class TestInsightFiltersAndCost:
         assert resp.status_code == 200
         # Budget: auth + insight queries + at most ~1 query per unearned badge.
         assert len(statements) <= 25 + 2 * 15, f"{len(statements)} queries"
+
+
+# ============================================================================
+# AN-14: export is bounded
+# ============================================================================
+
+class TestExportRowCap:
+    def test_export_is_capped_and_flags_truncation(self, client, db_session, make_user, make_post, auth_headers, monkeypatch):
+        from routes.student import analytics
+
+        monkeypatch.setattr(analytics, "EXPORT_ROW_LIMIT", 3)
+        user = make_user()
+        for i in range(5):
+            make_post(user, title=f"p{i}")
+        db_session.commit()
+
+        data = client.get("/student/analytics/export?type=posts", headers=auth_headers(user)).get_json()["data"]
+
+        assert len(data["records"]) == 3
+        assert data["truncated"] is True
+        assert [r["title"] for r in data["records"]] == ["p4", "p3", "p2"]  # newest first
+
+    def test_small_export_is_not_flagged(self, client, db_session, make_user, make_post, auth_headers):
+        user = make_user()
+        make_post(user)
+        db_session.commit()
+
+        data = client.get("/student/analytics/export?type=posts", headers=auth_headers(user)).get_json()["data"]
+
+        assert len(data["records"]) == 1
+        assert data["truncated"] is False
