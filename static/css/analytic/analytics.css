@@ -174,7 +174,38 @@
   border-color: var(--an-primary);
   background: var(--an-primary-light);
 }
-.an-refresh-btn.spinning svg { animation: an-spin 0.8s linear infinite; }
+.an-refresh-btn.spinning svg,
+.an-refresh-btn.an-spinning svg { animation: an-spin 0.8s linear infinite; }  /* JS toggles .an-spinning */
+.an-refresh-btn.an-spinning { pointer-events: none; opacity: 0.8; }
+
+.an-last-updated { font-size: 0.72rem; color: var(--an-muted); white-space: nowrap; }
+
+/* Per-section load failure (AN-08) */
+.an-error {
+  grid-column: 1 / -1;           /* span the whole hero grid when inside it */
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  margin-bottom: 8px;
+  border: 1px solid var(--an-danger);
+  border-radius: 8px;
+  background: rgba(239, 68, 68, 0.08);
+  color: var(--an-text);
+  font-size: 0.82rem;
+}
+.an-retry-btn {
+  background: transparent;
+  border: 1px solid var(--an-danger);
+  color: var(--an-danger);
+  border-radius: 6px;
+  padding: 4px 12px;
+  font: inherit;
+  cursor: pointer;
+}
+.an-retry-btn:hover:not(:disabled) { background: var(--an-danger); color: #fff; }
+.an-retry-btn:disabled { opacity: 0.6; cursor: default; }
 
 @keyframes an-spin { to { transform: rotate(360deg); } }
 

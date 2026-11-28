@@ -19,6 +19,7 @@ class AnalyticsState {
     this.impact     = null;   // /analytics/impact
     this.insights   = null;   // /analytics/insights
     this.comparison = null;   // /analytics/comparison
+    this.lastUpdated = null;  // Date of the last successful load/refresh
 
     // ── Which endpoints have already been fetched ────────────────────────────
     this.loaded = {
@@ -38,6 +39,7 @@ class AnalyticsState {
 
   // ── Loaded flags ─────────────────────────────────────────────────────────
 
+  /** Only call after a SUCCESSFUL fetch — a failed section must stay retryable. */
   markLoaded(key)  { this.loaded[key] = true; }
   isLoaded(key)    { return this.loaded[key] === true; }
 

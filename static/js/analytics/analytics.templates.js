@@ -31,6 +31,16 @@ export function buildAnalyticsSkeleton() {
     </div>`;
 }
 
+// ── Per-section error state ──────────────────────────────────────────────────
+
+export function buildSectionError(key, label) {
+  return `
+    <div class="an-error" id="an-error-${esc(key)}" role="alert">
+      <span class="an-error-msg">Couldn't load ${esc(label)}.</span>
+      <button type="button" class="an-retry-btn" data-an-retry="${esc(key)}">Retry</button>
+    </div>`;
+}
+
 // ── Hero Stats ───────────────────────────────────────────────────────────────
 
 export function buildHeroStats(data) {

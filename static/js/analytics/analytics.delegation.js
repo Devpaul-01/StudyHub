@@ -20,6 +20,7 @@ import {
   buildHeroStats,
   buildInsights,
   buildAnalyticsSkeleton,
+  buildSectionError,
 } from './analytics.templates.js';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -39,29 +40,15 @@ function setHTML(id, html) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// PRIVATE RENDERERS
+// SECTIONS — each endpoint renders independently and fails independently
 // ─────────────────────────────────────────────────────────────────────────────
 
-async function renderOverview(force = false) {
-  if (analyticsState.isLoaded('overview') && !force) return;
-
-  const data = await analyticsApi.fetchOverview();
-  analyticsState.overview = data;
-  analyticsState.markLoaded('overview');
-
-  // renderOverview replaces the whole an-hero-grid — this ID exists in HTML ✅
+function renderOverview(data) {
+  // replaces the whole an-hero-grid — this ID exists in HTML ✅
   setHTML('an-hero-grid', buildHeroStats(data));
 }
 
-async function renderHeatmap(force = false) {
-  if (analyticsState.isLoaded('heatmap') && !force) return;
-
-  const data = await analyticsApi.fetchActivityHeatmap(90);
-  analyticsState.heatmap = data;
-  analyticsState.markLoaded('heatmap');
-
-  if (!data) return;
-
+function renderHeatmap(data) {
   const { heatmap, summary } = data;
 
   // ── Month labels → an-heatmap-months ──────────────────────────────────────
@@ -70,7 +57,7 @@ async function renderHeatmap(force = false) {
     const m = new Date(day.date).getMonth();
     if (m !== lastMonth) {
       lastMonth = m;
-      return `<span class="an-month-lbl">${new Date(day.date).toLocaleString('default', { month: 'short' })}</span>`;
+      return `<span class="an-month-lbl">${esc(new Date(day.date).toLocaleString('default', { month: 'short' }))}</span>`;
     }
     return '';
   }).join('');
@@ -94,26 +81,11 @@ async function renderHeatmap(force = false) {
   _bindHeatmapTooltips();
 }
 
-async function renderInsights(force = false) {
-  if (analyticsState.isLoaded('insights') && !force) return;
-
-  const data = await analyticsApi.fetchInsights();
-  analyticsState.insights = data;
-  analyticsState.markLoaded('insights');
-
-  // an-insights-list exists in HTML ✅
+function renderInsights(data) {
   setHTML('an-insights-list', buildInsights(data));
 }
 
-async function renderEngagement(force = false) {
-  if (analyticsState.isLoaded('engagement') && !force) return;
-
-  const data = await analyticsApi.fetchEngagement();
-  analyticsState.engagement = data;
-  analyticsState.markLoaded('engagement');
-
-  if (!data) return;
-
+function renderEngagement(data) {
   const p = data.posts;
   const c = data.comments;
   const t = data.threads;
@@ -144,19 +116,12 @@ async function renderEngagement(force = false) {
         <div class="an-best-post-stats">
           ${fmt(p.best_post.views)} views · ${fmt(p.best_post.likes)} likes · ${fmt(p.best_post.comments)} comments
         </div>`;
+      bestPostEl.style.display = '';
     }
   }
 }
 
-async function renderImpact(force = false) {
-  if (analyticsState.isLoaded('impact') && !force) return;
-
-  const data = await analyticsApi.fetchImpact();
-  analyticsState.impact = data;
-  analyticsState.markLoaded('impact');
-
-  if (!data) return;
-
+function renderImpact(data) {
   const imp = data.impact;
 
   setText('an-imp-reached',     fmt(imp.people_reached));
@@ -168,21 +133,13 @@ async function renderImpact(force = false) {
   setText('an-impact-score',    `Score: ${fmt(data.impact_score)}`);
 }
 
-async function renderComparison(force = false) {
-  if (analyticsState.isLoaded('comparison') && !force) return;
-
-  const data = await analyticsApi.fetchComparison();
-  analyticsState.comparison = data;
-  analyticsState.markLoaded('comparison');
-
-  if (!data) return;
-
+function renderComparison(data) {
   const y = data.your_stats;
   const a = data.average_stats;
   const c = data.comparison;
 
   // Helper to populate one comparison row
-  function fillRow(key, youVal, avgVal, cmpEntry, barId, youId, avgId, badgeId) {
+  function fillRow(youVal, avgVal, cmpEntry, barId, youId, avgId, badgeId) {
     const { status, multiplier } = cmpEntry;
     const pct      = Math.min((multiplier / 2) * 100, 100);
     const bar      = $id(barId);
@@ -201,10 +158,75 @@ async function renderComparison(force = false) {
     }
   }
 
-  fillRow('posts',       y.posts,       a.posts,       c.posts,       'an-cmp-posts-bar', 'an-cmp-posts-you',    'an-cmp-posts-avg',    'an-cmp-posts-badge');
-  fillRow('reputation',  y.reputation,  a.reputation,  c.reputation,  'an-cmp-rep-bar',   'an-cmp-rep-you',      'an-cmp-rep-avg',      'an-cmp-rep-badge');
-  fillRow('helpful',     y.helpful,     a.helpful,     c.helpful,     'an-cmp-helpful-bar','an-cmp-helpful-you', 'an-cmp-helpful-avg',  'an-cmp-helpful-badge');
-  fillRow('connections', y.connections, a.connections, c.connections, 'an-cmp-conn-bar',  'an-cmp-conn-you',     'an-cmp-conn-avg',     'an-cmp-conn-badge');
+  fillRow(y.posts,       a.posts,       c.posts,       'an-cmp-posts-bar', 'an-cmp-posts-you',    'an-cmp-posts-avg',    'an-cmp-posts-badge');
+  fillRow(y.reputation,  a.reputation,  c.reputation,  'an-cmp-rep-bar',   'an-cmp-rep-you',      'an-cmp-rep-avg',      'an-cmp-rep-badge');
+  fillRow(y.helpful,     a.helpful,     c.helpful,     'an-cmp-helpful-bar','an-cmp-helpful-you', 'an-cmp-helpful-avg',  'an-cmp-helpful-badge');
+  fillRow(y.connections, a.connections, c.connections, 'an-cmp-conn-bar',  'an-cmp-conn-you',     'an-cmp-conn-avg',     'an-cmp-conn-badge');
+}
+
+const HEATMAP_DAYS = 90;
+
+// key → how to fetch it, how to render it, where its error banner goes.
+const SECTIONS = {
+  overview:   { label: 'your overview',   anchor: 'an-hero-grid',     fetch: (o) => analyticsApi.fetchOverview(o),                    render: renderOverview },
+  heatmap:    { label: 'the heatmap',     anchor: 'an-heatmap-grid',  fetch: (o) => analyticsApi.fetchActivityHeatmap(HEATMAP_DAYS, o), render: renderHeatmap },
+  insights:   { label: 'insights',        anchor: 'an-insights-list', fetch: (o) => analyticsApi.fetchInsights(o),                    render: renderInsights },
+  engagement: { label: 'engagement',      anchor: 'an-eng-posts',     fetch: (o) => analyticsApi.fetchEngagement(o),                  render: renderEngagement },
+  impact:     { label: 'impact',          anchor: 'an-imp-reached',   fetch: (o) => analyticsApi.fetchImpact(o),                      render: renderImpact },
+  comparison: { label: 'the comparison',  anchor: 'an-cmp-posts-bar', fetch: ()  => analyticsApi.fetchComparison(),                   render: renderComparison },
+};
+
+function clearSectionError(key) {
+  $id(`an-error-${key}`)?.remove();
+}
+
+function showSectionError(key) {
+  clearSectionError(key);
+  const spec   = SECTIONS[key];
+  const anchor = $id(spec.anchor);
+  if (!anchor) return;
+
+  // Cards get the banner at the top of the card; the hero grid / insights list
+  // (no card wrapper) get it inside the container itself.
+  const host = key === 'overview' || key === 'insights'
+    ? anchor
+    : (anchor.closest('.an-card') || anchor);
+  if (key === 'overview') host.innerHTML = '';   // drop the skeleton placeholders
+  host.insertAdjacentHTML('afterbegin', buildSectionError(key, spec.label));
+}
+
+/**
+ * Load one section. Returns true on success.
+ * A failure NEVER marks the section loaded, so it stays retryable, and it
+ * shows an inline error with a Retry button instead of an empty panel.
+ * On a forced refresh that fails, the previously rendered data stays visible
+ * (with the error banner on top) rather than being wiped.
+ */
+async function loadSection(key, force = false) {
+  if (analyticsState.isLoaded(key) && !force) return true;
+
+  const spec = SECTIONS[key];
+  const data = await spec.fetch({ refresh: force });
+
+  if (data == null) {
+    if (!analyticsState.isLoaded(key)) analyticsState.invalidate(key);
+    showSectionError(key);
+    return false;
+  }
+
+  clearSectionError(key);
+  analyticsState[key] = data;
+  analyticsState.markLoaded(key);
+  try {
+    spec.render(data);
+  } catch (e) {
+    // A payload we can't render is a failure too, not a blank panel.
+    console.error(`[analytics] render ${key} failed:`, e);
+    analyticsState.invalidate(key);
+    showSectionError(key);
+    return false;
+  }
+  return true;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -268,14 +290,18 @@ async function doExport(type) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 async function loadAll(force = false) {
-  await Promise.all([
-    renderOverview(force),
-    renderHeatmap(force),
-    renderInsights(force),
-    renderEngagement(force),
-    renderImpact(force),
-    renderComparison(force),
-  ]);
+  const results = await Promise.all(Object.keys(SECTIONS).map(key => loadSection(key, force)));
+  const allOk = results.every(Boolean);
+  if (allOk) analyticsState.lastUpdated = new Date();
+  _renderLastUpdated();
+  return allOk;
+}
+
+/** "Updated 14:05" next to the refresh button, so staleness is visible. */
+function _renderLastUpdated() {
+  const el = $id('an-last-updated');
+  if (!el || !analyticsState.lastUpdated) return;
+  el.textContent = `Updated ${analyticsState.lastUpdated.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -304,17 +330,29 @@ function _bindDirectListeners() {
   const refreshBtn = $id('an-refresh-btn');
   if (refreshBtn) {
     refreshBtn.addEventListener('click', async () => {
+      if (refreshBtn.classList.contains('an-spinning')) return;   // already refreshing
       refreshBtn.classList.add('an-spinning');
-      analyticsState.invalidateAll();
-      analyticsState.setInitialized(false);
-
-      await loadAll(true);
-
-      analyticsState.setInitialized(true);    // re-arm after forced reload
-      refreshBtn.classList.remove('an-spinning');
-      showToast('Analytics refreshed', 'success');
+      try {
+        // force=true → ?refresh=1: the server drops this user's cached payloads
+        // (at most once per 30s) so the numbers really are recomputed.
+        const ok = await loadAll(true);
+        showToast(ok ? 'Analytics refreshed' : 'Some sections could not be refreshed', ok ? 'success' : 'error');
+      } finally {
+        refreshBtn.classList.remove('an-spinning');
+      }
     });
   }
+
+  // ── Per-section Retry buttons (rendered dynamically → delegate) ────────────
+  $id('analytics')?.addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-an-retry]');
+    if (!btn || !SECTIONS[btn.dataset.anRetry]) return;
+    btn.disabled = true;
+    const ok = await loadSection(btn.dataset.anRetry, true);
+    if (ok) analyticsState.lastUpdated = new Date();
+    _renderLastUpdated();
+    // On failure showSectionError() re-rendered a fresh banner; nothing else to do.
+  });
 }
 
 export async function initAnalytics() {
