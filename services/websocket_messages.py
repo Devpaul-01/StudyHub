@@ -65,7 +65,7 @@ from services.message_validation import (
 #
 # TypingStatusManager stays process-local by design (design doc §2/§6.1) —
 # not touched by the horizontal-scaling refactor.
-from services.websocket_rate_limiter import TypingStatusManager
+from services.websocket_rate_limiter import RedisFixedWindowLimiter, TypingStatusManager
 
 # Plan §4.7/§5.4/§17.6: unread-message-count Redis counter, incremented at
 # the message-creation funnel point (handle_send_message below) via a
@@ -104,6 +104,23 @@ def _utcnow() -> datetime:
 
 MAX_MARK_READ_IDS = 200
 
+# Per-user fixed-window limits for direct-message socket events:
+# {action: (max events, window seconds)}. Backed by Redis so the budget is
+# shared across instances (fails open if Redis is down, like the thread
+# limiter). Override per deployment with app.config['DM_WS_RATE_LIMITS'].
+DM_WS_RATE_LIMITS = {
+    'send_message': (30, 60),
+    'typing': (120, 60),
+    'mark_read': (60, 60),
+    'reaction': (60, 60),
+    'delete': (30, 60),
+    'sync_state': (10, 60),
+}
+
+# Largest inbound Socket.IO packet accepted. Message payloads are small JSON
+# (attachments are Cloudinary URLs, not bytes); the library default is 1 MB.
+DM_WS_MAX_BUFFER_BYTES = 100_000
+
 
 def _as_int(value):
     """int for ints / digit strings, otherwise None (bool is not an id)."""
@@ -138,6 +155,7 @@ class MessageWebSocketManager:
         self._presence_touch_timer = None
         # {(low_id, high_id): (monotonic_ts, connected)} - see are_connected()
         self._connection_cache = {}
+        self._dm_rate_limiter = RedisFixedWindowLimiter(key_prefix="sh:1:ws:dmrate")
     
     def init_app(self, app):
         """Initialize SocketIO with Flask app"""
@@ -160,6 +178,7 @@ class MessageWebSocketManager:
         redis_url = app.config.get("REDIS_URL")
         socketio_kwargs = dict(
             cors_allowed_origins="*",
+            max_http_buffer_size=DM_WS_MAX_BUFFER_BYTES,
             async_mode='threading',  # was 'threading' — must match your server
             logger=True,
             engineio_logger=False,
@@ -387,6 +406,25 @@ class MessageWebSocketManager:
             self._presence_touch_timer.cancel()
             self._presence_touch_timer = None
     
+    def _rate_limited(self, user_id: int, action: str, *, event: str,
+                      client_temp_id: str = None, quiet: bool = False) -> bool:
+        """True (after telling the client) when ``user_id`` exceeded the budget
+        for ``action``. ``quiet`` drops the event silently (typing)."""
+        limits = current_app.config.get('DM_WS_RATE_LIMITS') or DM_WS_RATE_LIMITS
+        limit, window = limits.get(action, DM_WS_RATE_LIMITS[action])
+        allowed, _remaining = self._dm_rate_limiter.check_rate_limit(
+            f"{action}:{user_id}", limit, window)
+        if allowed:
+            return False
+        if not quiet:
+            if event == 'send_message':
+                self.emit_send_failure('You are sending messages too fast. Please slow down.',
+                                       client_temp_id, 'rate_limited')
+            else:
+                self.emit_error('Too many requests. Please slow down.',
+                                code='rate_limited', event=event)
+        return True
+
     # ------------------------------------------------------------------
     # Authorisation helpers
     # ------------------------------------------------------------------
@@ -698,6 +736,10 @@ class MessageWebSocketManager:
                     self.emit_send_failure(str(e), code='invalid_client_temp_id')
                     return
 
+                if self._rate_limited(current_user_id, 'send_message', event='send_message',
+                                      client_temp_id=client_temp_id):
+                    return
+
                 receiver_id = data.get('receiver_id')
                 if isinstance(receiver_id, str) and receiver_id.isdigit():
                     receiver_id = int(receiver_id)
@@ -769,6 +811,8 @@ class MessageWebSocketManager:
         def handle_typing(current_user_id, data):
             """Handle typing indicator (only between connected users)."""
             try:
+                if self._rate_limited(current_user_id, 'typing', event='typing', quiet=True):
+                    return
                 if not isinstance(data, dict):
                     return
                 receiver_id = _as_int(data.get('receiver_id'))
@@ -811,6 +855,8 @@ class MessageWebSocketManager:
             request into thousands of emits.
             """
             try:
+                if self._rate_limited(current_user_id, 'mark_read', event='mark_read'):
+                    return
                 raw_ids = data.get('message_ids') if isinstance(data, dict) else None
                 if not isinstance(raw_ids, list) or not raw_ids:
                     return
@@ -838,6 +884,8 @@ class MessageWebSocketManager:
         def handle_delete_for_me(current_user_id, data):
             """Delete message for current user only"""
             try:
+                if self._rate_limited(current_user_id, 'delete', event='delete_message_for_me'):
+                    return
                 message_id = _as_int(data.get('message_id')) if isinstance(data, dict) else None
                 if message_id is None:
                     self.emit_error('message_id required', code='invalid_message_id',
@@ -871,6 +919,8 @@ class MessageWebSocketManager:
             swallowed it, so the UI showed a deletion that never happened.
             """
             try:
+                if self._rate_limited(current_user_id, 'delete', event='delete_message_for_everyone'):
+                    return
                 message_id = _as_int(data.get('message_id')) if isinstance(data, dict) else None
                 if message_id is None:
                     self.emit_error('message_id required', code='invalid_message_id',
@@ -903,6 +953,8 @@ class MessageWebSocketManager:
         def handle_add_reaction(current_user_id, data):
             """Add (or change) the caller's reaction on a message they can see."""
             try:
+                if self._rate_limited(current_user_id, 'reaction', event='add_message_reaction'):
+                    return
                 if not isinstance(data, dict):
                     return
                 message_id = _as_int(data.get('message_id'))
@@ -966,6 +1018,8 @@ class MessageWebSocketManager:
         def handle_remove_reaction(current_user_id, data):
             """Remove the caller's reaction from a message they can see."""
             try:
+                if self._rate_limited(current_user_id, 'reaction', event='remove_message_reaction'):
+                    return
                 if not isinstance(data, dict):
                     return
                 message_id = _as_int(data.get('message_id'))
