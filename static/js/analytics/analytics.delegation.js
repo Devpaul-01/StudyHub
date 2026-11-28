@@ -15,7 +15,7 @@
 
 import { analyticsState } from './analytics.state.js';
 import * as analyticsApi  from './analytics.api.js';
-import { escapeHTML as esc, fmt } from './analytics.utils.js';
+import { escapeHTML as esc, fmt, buildCsv } from './analytics.utils.js';
 import {
   buildHeroStats,
   buildInsights,
@@ -246,20 +246,21 @@ async function doExport(type) {
     return;
   }
 
-  const keys = Object.keys(data.records[0]);
-  const csv  = [
-    keys.join(','),
-    ...data.records.map(r => keys.map(k => `"${r[k] ?? ''}"`).join(',')),
-  ].join('\n');
+  const csv = buildCsv(data.records);
 
-  const blob = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+  // Leading BOM so Excel opens the file as UTF-8 (emoji / non-ASCII titles).
+  const blob = URL.createObjectURL(new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }));
   const a    = Object.assign(document.createElement('a'), {
     href:     blob,
     download: `analytics_${type}_${new Date().toISOString().slice(0, 10)}.csv`,
   });
   a.click();
-  URL.revokeObjectURL(blob);
-  showToast('Export ready ✅', 'success');
+  // Revoke on the next tick: revoking synchronously can cancel the download in some browsers.
+  setTimeout(() => URL.revokeObjectURL(blob), 1000);
+  showToast(
+    data.truncated ? 'Export ready — limited to the most recent rows' : 'Export ready ✅',
+    data.truncated ? 'info' : 'success',
+  );
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
