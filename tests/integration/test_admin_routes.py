@@ -518,3 +518,35 @@ class TestPublicHealth:
         assert "mail_server" not in body
         assert "email_configured" not in body
         assert "next_run_time" not in body
+
+
+# ============================================================================
+# The /admin page for a browser
+# ============================================================================
+
+class TestAdminPageNavigation:
+    BROWSER = {"Accept": "text/html,application/xhtml+xml"}
+
+    def test_signed_out_browser_is_redirected_to_login(self, client):
+        resp = client.get("/admin", headers=self.BROWSER)
+
+        assert resp.status_code == 302
+        assert resp.headers["Location"].endswith("/student/login")
+
+    def test_signed_out_api_call_still_gets_json(self, client):
+        resp = client.get("/admin")
+
+        assert resp.status_code == 401
+        assert resp.is_json
+
+    def test_signed_in_student_gets_403_not_a_redirect(self, client, make_user, auth_headers):
+        student = make_user(role="student", status="approved")
+
+        resp = client.get("/admin", headers={**auth_headers(student), **self.BROWSER})
+
+        assert resp.status_code == 403
+
+    def test_trailing_slash_serves_the_page(self, client, make_user, auth_headers):
+        admin = make_user(role="admin", status="approved")
+
+        assert client.get("/admin/", headers=auth_headers(admin)).status_code == 200
