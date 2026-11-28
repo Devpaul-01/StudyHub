@@ -9,16 +9,7 @@
  * ============================================================================
  */
 
-// ── Shared formatter ─────────────────────────────────────────────────────────
-
-function fmt(n) {
-  if (n === null || n === undefined) return '—';
-  n = Number(n);
-  if (isNaN(n)) return '—';
-  if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + 'M';
-  if (n >= 1_000)     return (n / 1_000).toFixed(1) + 'k';
-  return n.toString();
-}
+import { escapeHTML as esc, fmt } from './analytics.utils.js';
 
 function signed(n) {
   n = Number(n);
@@ -75,9 +66,9 @@ export function buildHeroStats(data) {
     <!-- Dept rank -->
     <div class="an-hero-card">
       <div class="an-hero-icon">🏆</div>
-      <div class="an-hero-value">#${h.department_rank}</div>
+      <div class="an-hero-value">${h.department_rank != null ? `#${fmt(h.department_rank)}` : '—'}</div>
       <div class="an-hero-label">Dept. rank</div>
-      <div class="an-hero-badge an-badge--pos">${c.reputation_level}</div>
+      <div class="an-hero-badge an-badge--pos">${esc(c.reputation_level)}</div>
     </div>
 
     <!-- Reputation change -->
@@ -90,10 +81,10 @@ export function buildHeroStats(data) {
 
     <!-- Activity level -->
     <div class="an-hero-card an-hero-card--wide">
-      <div class="an-hero-icon">${al.emoji}</div>
-      <div class="an-hero-value">${al.level}</div>
+      <div class="an-hero-icon">${esc(al.emoji)}</div>
+      <div class="an-hero-value">${esc(al.level)}</div>
       <div class="an-hero-label">Activity level</div>
-      <div class="an-activity-dot" style="background:${al.color}"></div>
+      <div class="an-activity-dot" style="background:${esc(al.color)}"></div>
     </div>`;
 }
 
@@ -159,9 +150,9 @@ export function buildInsights(data) {
 
   return data.insights.map((ins, i) => `
     <div class="an-insight-card" style="animation-delay:${i * 0.08}s">
-      <div class="an-insight-head">${ins.icon} ${ins.title}</div>
-      <div class="an-insight-msg">${ins.message}</div>
-      <div class="an-insight-action">→ ${ins.actionable}</div>
+      <div class="an-insight-head">${esc(ins.icon)} ${esc(ins.title)}</div>
+      <div class="an-insight-msg">${esc(ins.message)}</div>
+      <div class="an-insight-action">→ ${esc(ins.actionable)}</div>
     </div>`).join('');
 }
 
