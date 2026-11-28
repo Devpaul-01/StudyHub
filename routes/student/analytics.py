@@ -87,6 +87,7 @@ def _avg_hours_between(later, earlier):
     return func.avg(func.julianday(later) - func.julianday(earlier)) * 24
 
 # Allowed values for the export endpoint's ?type= query parameter.
+EXPORT_ROW_LIMIT = 5000
 _VALID_EXPORT_TYPES = {"activity", "reputation", "posts", "overview"}
 
 
@@ -967,13 +968,18 @@ def export_analytics(current_user):
         if export_type not in _VALID_EXPORT_TYPES:
             export_type = "overview"
 
+        # Hard cap so one request can never materialise an unbounded result
+        # set (a very prolific user has tens of thousands of history rows).
+        # We fetch one extra row to tell the client the export was cut short.
+        limit = EXPORT_ROW_LIMIT + 1
+
         if export_type == "activity":
             # Export activity heatmap
             ninety_days_ago = utc_today() - datetime.timedelta(days=90)
             activities = UserActivity.query.filter(
                 UserActivity.user_id == current_user.id,
                 UserActivity.activity_date >= ninety_days_ago
-            ).order_by(UserActivity.activity_date.asc()).all()
+            ).order_by(UserActivity.activity_date.asc()).limit(limit).all()
 
             export_data = [{
                 "date": a.activity_date.isoformat(),
@@ -986,7 +992,7 @@ def export_analytics(current_user):
             # Export reputation history
             history = ReputationHistory.query.filter_by(
                 user_id=current_user.id
-            ).order_by(ReputationHistory.created_at.desc()).all()
+            ).order_by(ReputationHistory.created_at.desc()).limit(limit).all()
 
             export_data = [{
                 "date": h.created_at.isoformat(),
@@ -998,13 +1004,18 @@ def export_analytics(current_user):
 
         elif export_type == "posts":
             # Export post performance
-            posts = Post.query.filter_by(student_id=current_user.id).all()
+            posts = (
+                Post.query.filter_by(student_id=current_user.id)
+                .order_by(Post.id.desc())
+                .limit(limit)
+                .all()
+            )
 
             export_data = [{
                 "id": p.id,
                 "title": p.title,
                 "post_type": p.post_type,
-                "posted_at": p.posted_at.isoformat(),
+                "posted_at": p.posted_at.isoformat() if p.posted_at else None,
                 "views": p.views_count,
                 "likes": p.positive_reactions_count,
                 "comments": p.comments_count,
@@ -1031,11 +1042,15 @@ def export_analytics(current_user):
                 "value": current_streak(current_user.id)
             }]
 
+        truncated = len(export_data) > EXPORT_ROW_LIMIT
+        export_data = export_data[:EXPORT_ROW_LIMIT]
+
         return jsonify({
             "status": "success",
             "data": {
                 "export_type": export_type,
                 "records": export_data,
+                "truncated": truncated,
                 "generated_at": datetime.datetime.utcnow().isoformat()
             }
         })
