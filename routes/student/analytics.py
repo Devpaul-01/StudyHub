@@ -87,6 +87,26 @@ def _avg_hours_between(later, earlier):
     return func.avg(func.julianday(later) - func.julianday(earlier)) * 24
 
 # Allowed values for the export endpoint's ?type= query parameter.
+REFRESH_COOLDOWN_SECONDS = 30
+
+
+def _honor_refresh(cache_key):
+    """
+    `?refresh=1` lets the dashboard's Refresh button actually refresh: it
+    drops the caller's OWN cached payload (cache keys are per user) so the
+    next read recomputes it. Limited to once per REFRESH_COOLDOWN_SECONDS
+    per key, on top of the route's rate limit, so it cannot be used to
+    defeat the cache and hammer the database.
+    """
+    if request.args.get("refresh") != "1":
+        return
+    cooldown_key = f"{cache_key}:refresh_cd"
+    if cache_service.get(cooldown_key):
+        return
+    cache_service.set(cooldown_key, 1, ttl_seconds=REFRESH_COOLDOWN_SECONDS)
+    cache_service.delete(cache_key)
+
+
 EXPORT_ROW_LIMIT = 5000
 _VALID_EXPORT_TYPES = {"activity", "reputation", "posts", "overview"}
 
@@ -322,6 +342,7 @@ def get_analytics_overview(current_user):
         # this TTL is the backstop for the case an invalidation is missed,
         # not the primary correctness mechanism.
         cache_key = f"sh:1:an:overview:{current_user.id}"
+        _honor_refresh(cache_key)
         data = cache_service.get(cache_key)
         if data is not None:
             return jsonify({"status": "success", "data": data})
@@ -419,6 +440,7 @@ def get_activity_heatmap(current_user):
         # discipline: every parameter affecting the result belongs in the
         # key, not just page numbers).
         cache_key = f"sh:1:an:heatmap:{current_user.id}:{days}"
+        _honor_refresh(cache_key)
         data = cache_service.get(cache_key)
         if data is not None:
             return jsonify({"status": "success", "data": data})
@@ -515,6 +537,7 @@ def get_engagement_stats(current_user):
     try:
         # Plan §4.4/§17.5: cache-aside, TTL 180s, TTL fallback only.
         cache_key = f"sh:1:an:engage:{current_user.id}"
+        _honor_refresh(cache_key)
         data = cache_service.get(cache_key)
         if data is not None:
             return jsonify({"status": "success", "data": data})
@@ -614,6 +637,7 @@ def get_impact_metrics(current_user):
     try:
         # Plan §4.4/§17.5: cache-aside, TTL 180s, TTL fallback only.
         cache_key = f"sh:1:an:impact:{current_user.id}"
+        _honor_refresh(cache_key)
         data = cache_service.get(cache_key)
         if data is not None:
             return jsonify({"status": "success", "data": data})
@@ -705,6 +729,7 @@ def get_insights(current_user):
         # a hit, since a live timestamp on stale-relative-to-DB data would
         # misrepresent when these insights were actually computed.
         cache_key = f"sh:1:an:insights:{current_user.id}"
+        _honor_refresh(cache_key)
         data = cache_service.get(cache_key)
         if data is not None:
             return jsonify({"status": "success", "data": data})
@@ -890,6 +915,7 @@ def get_weekly_summary(current_user):
         # and purpose (a weekly digest) justifies an hour of staleness
         # outright, per plan §4.2's table for this row.
         cache_key = f"sh:1:an:weekly_summary:{current_user.id}"
+        _honor_refresh(cache_key)
         data = cache_service.get(cache_key)
         if data is not None:
             return jsonify({"status": "success", "data": data})

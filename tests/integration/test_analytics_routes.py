@@ -1013,3 +1013,50 @@ class TestExportRowCap:
 
         assert len(data["records"]) == 1
         assert data["truncated"] is False
+
+
+# ============================================================================
+# AN-08: Refresh really refreshes (own cache only, with a cooldown)
+# ============================================================================
+
+class TestRefreshParam:
+    def _warm_then_change(self, client, db_session, user, headers):
+        first = client.get("/student/analytics/overview", headers=headers).get_json()["data"]
+        user.total_helpful = 41  # not visible until the cached payload is dropped
+        db_session.commit()
+        return first
+
+    def test_without_refresh_the_cached_payload_is_served(self, client, db_session, make_user, auth_headers, cache_redis):
+        user = make_user(total_helpful=1)
+        db_session.commit()
+        headers = auth_headers(user)
+
+        self._warm_then_change(client, db_session, user, headers)
+        again = client.get("/student/analytics/overview", headers=headers).get_json()["data"]
+
+        assert again["hero_stats"]["helpful_count"] == 1
+
+    def test_refresh_recomputes_once_then_cooldown_applies(self, client, db_session, make_user, auth_headers, cache_redis):
+        user = make_user(total_helpful=1)
+        db_session.commit()
+        headers = auth_headers(user)
+        self._warm_then_change(client, db_session, user, headers)
+
+        refreshed = client.get("/student/analytics/overview?refresh=1", headers=headers).get_json()["data"]
+        assert refreshed["hero_stats"]["helpful_count"] == 41
+
+        user.total_helpful = 99
+        db_session.commit()
+        throttled = client.get("/student/analytics/overview?refresh=1", headers=headers).get_json()["data"]
+        assert throttled["hero_stats"]["helpful_count"] == 41  # cooldown: still the cached copy
+
+    def test_refresh_never_touches_another_users_cache(self, client, db_session, make_user, auth_headers, cache_redis):
+        alice, bob = make_user(total_helpful=1), make_user(total_helpful=2)
+        db_session.commit()
+        client.get("/student/analytics/overview", headers=auth_headers(bob))
+        bob_key = f"sh:1:an:overview:{bob.id}"
+        assert cache_redis.get(bob_key) is not None
+
+        client.get("/student/analytics/overview?refresh=1", headers=auth_headers(alice))
+
+        assert cache_redis.get(bob_key) is not None
