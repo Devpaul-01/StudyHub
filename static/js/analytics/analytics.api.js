@@ -82,18 +82,6 @@ export async function fetchComparison() {
   }
 }
 
-// ── Weekly summary ───────────────────────────────────────────────────────────
-
-export async function fetchWeeklySummary() {
-  try {
-    const res = await api.get('/analytics/weekly-summary');
-    return res?.data || null;
-  } catch (e) {
-    console.error('[analytics.api] fetchWeeklySummary:', e);
-    return null;
-  }
-}
-
 // ── Per-post analytics ───────────────────────────────────────────────────────
 
 export async function fetchPostAnalytics(postId) {
