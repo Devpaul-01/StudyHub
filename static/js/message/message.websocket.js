@@ -97,7 +97,8 @@ class MessageWebSocket {
       messageState.setWebSocketConnected(true);
 
 
-      s.emit(WS_EVENTS.AUTHENTICATE, { token: this.token });
+      // No 'authenticate' emit: the server authenticates the handshake
+      // cookie in its connect handler (and 'authenticated' arrives from there).
       this._retryFailedMessages();
 
       // Batch 2: ask the server for anything missed while disconnected

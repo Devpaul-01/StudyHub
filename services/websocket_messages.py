@@ -665,101 +665,22 @@ class MessageWebSocketManager:
             print(f'WebSocket client disconnected: {request.sid}')
       
         @self.socketio.on('authenticate')
-        def handle_authenticate(data):
-            """Authenticate WebSocket connection (secondary/legacy path — 'connect' above is primary)."""
-            try:
-                # Document 3 §1.1: same cookie-preference logic as handle_connect.
-                if current_app.config.get('ACCESS_TOKEN_HTTPONLY', False):
-                    token = request.cookies.get('access_token') or (data.get('token') if data else None)
-                else:
-                    token = data.get('token') if data else None
+        def handle_authenticate(data=None):
+            """Legacy event kept so older cached clients keep working.
 
-                if not token:
-                    emit('auth_error', {'message': 'Token required'})
-                    print("Token not found")
-                    return
-                
-                # Verify JWT token
-                payload = jwt.decode(
-                    token,
-                    current_app.config['SECRET_KEY'],
-                    algorithms=['HS256']
-                )
-                user_id = payload.get('user_id')
-                
-                if not user_id:
-                    emit('auth_error', {'message': 'Invalid token'})
-                    print("Invalid token")
-                    current_app.logger.info("Invalid token")
-                    return
-                
-                # Store mapping
-                self.socket_to_user[request.sid] = user_id
-                
-                # Add to online users
-                if user_id not in self.online_users:
-                    self.online_users[user_id] = []
-                self.online_users[user_id].append(request.sid)
+            ``connect`` is the only place a socket is authenticated: it
+            verifies the token, the account's existence and approved status,
+            and registers presence. This handler used to repeat a weaker copy
+            of that logic (no status check, no user lookup, duplicate sid
+            registration, and it could rebind a live socket to another user).
+            It now only confirms the identity ``connect`` already established.
+            """
+            user_id = self.socket_to_user.get(request.sid)
+            if user_id is None:
+                emit('auth_error', {'message': 'Not authenticated'})
+                return
+            emit('authenticated', {'user_id': user_id})
 
-                # Horizontal scaling (design doc §6.3): same distributed
-                # registration as handle_connect above — this is a
-                # secondary/legacy auth path onto the same online_users
-                # state, per this handler's own docstring, so it needs
-                # the identical Redis registration to avoid a gap where a
-                # socket authenticated via THIS path is locally tracked
-                # but invisible to is_user_online() from other instances.
-                presence_service.register_connection(user_id, request.sid, _INSTANCE_ID)
-                
-                # ISSUE-6 FIX: Join personal room
-                join_room(f"user_{user_id}")
-
-                # Notify user
-                emit('authenticated', {'user_id': user_id})
-                
-                # Notify connections
-                connections = Connection.query.filter(
-                    or_(
-                        Connection.requester_id == user_id,
-                        Connection.receiver_id == user_id
-                    ),
-                    Connection.status == 'accepted'
-                ).all()
-                
-                # ✅ FIX: Only broadcast to online connections
-                connection_ids = []
-                for conn in connections:
-                    other_id = conn.receiver_id if conn.requester_id == user_id else conn.requester_id
-                    connection_ids.append(other_id)
-
-                online_connections = presence_service.get_online_user_ids(connection_ids)
-
-                for conn in connections:
-                    other_id = conn.receiver_id if conn.requester_id == user_id else conn.requester_id
-                    if other_id in online_connections:
-                        self.emit_to_user(other_id, 'user_status_changed', {
-                            'user_id': user_id,
-                            'is_online': True
-                        })
-                
-                print(f'User {user_id} authenticated on WebSocket')
-                
-            except jwt.ExpiredSignatureError:
-                emit('auth_error', {'message': 'Token expired'})
-                print("Token  expired")
-                
-            except jwt.InvalidTokenError:
-              print("Jwt invalid token")
-              emit('auth_error', {'message': 'Invalid token'})
-            except Exception as e:
-                current_app.logger.error(f'Auth error: {e}')
-                print(e)
-                emit('auth_error', {'message': 'Authentication failed'})
-              
-        
-        # ====================================================================
-        # MESSAGING EVENTS
-        # ====================================================================
-        
         @self.socketio.on('send_message')
         @self.auth_required
         def handle_send_message(current_user_id, data):
