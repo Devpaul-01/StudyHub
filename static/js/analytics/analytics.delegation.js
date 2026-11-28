@@ -15,6 +15,7 @@
 
 import { analyticsState } from './analytics.state.js';
 import * as analyticsApi  from './analytics.api.js';
+import { escapeHTML as esc, fmt } from './analytics.utils.js';
 import {
   buildHeroStats,
   buildInsights,
@@ -35,15 +36,6 @@ function setText(id, val) {
 function setHTML(id, html) {
   const el = $id(id);
   if (el) el.innerHTML = html;
-}
-
-function fmt(n) {
-  if (n === null || n === undefined) return '—';
-  n = Number(n);
-  if (isNaN(n)) return '—';
-  if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + 'M';
-  if (n >= 1_000)     return (n / 1_000).toFixed(1) + 'k';
-  return n.toString();
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -86,12 +78,11 @@ async function renderHeatmap(force = false) {
 
   // ── Heat cells → an-heatmap-grid ─────────────────────────────────────────
   const cells = heatmap.map(day => {
-    const tooltip = [
-      new Date(day.date).toLocaleDateString('default', { weekday: 'short', month: 'short', day: 'numeric' }),
-      `Score: ${day.score}`,
-      `Posts: ${day.posts} · Comments: ${day.comments}`,
-    ].join('|');
-    return `<div class="an-heat-cell an-heat-${day.level}" data-tip="${tooltip}"></div>`;
+    const dateLabel = new Date(day.date).toLocaleDateString('default', { weekday: 'short', month: 'short', day: 'numeric' });
+    return `<div class="an-heat-cell an-heat-${esc(day.level)}"
+      data-tip-date="${esc(dateLabel)}"
+      data-tip-score="Score: ${esc(day.score)}"
+      data-tip-activity="Posts: ${esc(day.posts)} · Comments: ${esc(day.comments)}"></div>`;
   }).join('');
   setHTML('an-heatmap-grid', cells);
 
@@ -149,7 +140,7 @@ async function renderEngagement(force = false) {
     if (bestPostEl) {
       bestPostEl.innerHTML = `
         <div class="an-best-post-label">🌟 Best Post</div>
-        <div class="an-best-post-title">${p.best_post.title}</div>
+        <div class="an-best-post-title">${esc(p.best_post.title)}</div>
         <div class="an-best-post-stats">
           ${fmt(p.best_post.views)} views · ${fmt(p.best_post.likes)} likes · ${fmt(p.best_post.comments)} comments
         </div>`;
@@ -224,10 +215,16 @@ function _bindHeatmapTooltips() {
   const tip = $id('an-tooltip');
   if (!tip) return;
 
-  document.querySelectorAll('.an-heat-cell[data-tip]').forEach(cell => {
+  document.querySelectorAll('.an-heat-cell[data-tip-date]').forEach(cell => {
     cell.addEventListener('mouseenter', () => {
-      const [date, score, activity] = cell.dataset.tip.split('|');
-      tip.innerHTML = `<strong>${date}</strong><br>${score}<br>${activity}`;
+      // Built with textContent (no innerHTML) so tooltip text is never parsed as markup.
+      const date = document.createElement('strong');
+      date.textContent = cell.dataset.tipDate;
+      tip.replaceChildren(
+        date,
+        document.createElement('br'), document.createTextNode(cell.dataset.tipScore),
+        document.createElement('br'), document.createTextNode(cell.dataset.tipActivity),
+      );
       tip.style.display = 'block';
     });
     cell.addEventListener('mousemove', e => {

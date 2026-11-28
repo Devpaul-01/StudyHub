@@ -1,0 +1,20 @@
+# Dependency-free frontend unit tests (node:test) for pure JS modules such as
+# static/js/analytics/analytics.utils.js and analytics.templates.js.
+name: Frontend Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  node-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run frontend unit tests
+        run: node --test tests/js/*.test.mjs
