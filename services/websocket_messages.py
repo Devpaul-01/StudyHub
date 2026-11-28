@@ -36,6 +36,7 @@ from flask import request, current_app
 from datetime import datetime, timezone
 import jwt
 import logging
+import time
 import os
 import socket as _hostsocket
 import threading
@@ -43,9 +44,10 @@ import uuid
 from models import User, Message, Connection, MessageReaction, ThreadMember, ThreadMessage
 from extensions import db
 from sqlalchemy import or_, and_
+from sqlalchemy.exc import IntegrityError
 from services.websocket_config import ALLOWED_REACTIONS
 from services import direct_message_service as dms
-from services.message_serializer import serialize_message
+from services.message_serializer import build_reactions_map, serialize_message
 from services.message_validation import (
     MessageValidationError,
     validate_body,
@@ -134,6 +136,8 @@ class MessageWebSocketManager:
         self.socket_to_user = {}    # {socket_id: user_id}
         self.typing_manager = TypingStatusManager(timeout=3)
         self._presence_touch_timer = None
+        # {(low_id, high_id): (monotonic_ts, connected)} - see are_connected()
+        self._connection_cache = {}
     
     def init_app(self, app):
         """Initialize SocketIO with Flask app"""
@@ -383,6 +387,69 @@ class MessageWebSocketManager:
             self._presence_touch_timer.cancel()
             self._presence_touch_timer = None
     
+    # ------------------------------------------------------------------
+    # Authorisation helpers
+    # ------------------------------------------------------------------
+
+    _CONNECTION_CACHE_TTL_SECONDS = 30
+
+    def are_connected(self, user_a: int, user_b: int) -> bool:
+        """True when the two users have an accepted (not blocked) connection.
+
+        Typing indicators fire per keystroke, so a positive/negative answer
+        is cached briefly per process. A block therefore takes effect for
+        typing within ~30s; sends and reactions use ``_connected_uncached``
+        and see it immediately.
+        """
+        key = (min(user_a, user_b), max(user_a, user_b))
+        cache = self._connection_cache
+        now = time.monotonic()
+        hit = cache.get(key)
+        if hit and now - hit[0] < self._CONNECTION_CACHE_TTL_SECONDS:
+            return hit[1]
+        result = self._connected_uncached(user_a, user_b)
+        if len(cache) > 5000:
+            cache.clear()
+        cache[key] = (now, result)
+        return result
+
+    @staticmethod
+    def _connected_uncached(user_a: int, user_b: int) -> bool:
+        return db.session.query(Connection.id).filter(
+            or_(
+                and_(Connection.requester_id == user_a, Connection.receiver_id == user_b),
+                and_(Connection.requester_id == user_b, Connection.receiver_id == user_a),
+            ),
+            Connection.status == 'accepted',
+        ).first() is not None
+
+    def _reactable_message(self, current_user_id: int, message_id: int, event: str):
+        """Return the message if the caller may react to it, else emit an
+        error and return None.
+
+        The caller must be the sender or receiver, still connected to the
+        other participant, and the message must not be deleted for them.
+        """
+        message = Message.query.get(message_id)
+        if not message or message.is_deleted:
+            self.emit_error('Message not found', code='message_not_found', event=event)
+            return None
+        if current_user_id not in (message.sender_id, message.receiver_id):
+            # Same answer as "not found" so ids can't be probed.
+            self.emit_error('Message not found', code='message_not_found', event=event)
+            return None
+        mine_deleted = (message.deleted_by_sender if message.sender_id == current_user_id
+                        else message.deleted_by_receiver)
+        if mine_deleted:
+            self.emit_error('Message not found', code='message_not_found', event=event)
+            return None
+        other = message.receiver_id if message.sender_id == current_user_id else message.sender_id
+        if not self._connected_uncached(current_user_id, other):
+            self.emit_error('You can no longer interact with this conversation',
+                            code='not_connected', event=event)
+            return None
+        return message
+
     def sanitize_content(self, text: str) -> str:
         """Normalise message text: trim and drop control characters.
 
@@ -779,19 +846,24 @@ class MessageWebSocketManager:
         @self.socketio.on('typing')
         @self.auth_required
         def handle_typing(current_user_id, data):
-            """Handle typing indicator"""
+            """Handle typing indicator (only between connected users)."""
             try:
-                receiver_id = data.get('receiver_id')
-                is_typing = data.get('is_typing', True)
-                
-                if not receiver_id:
+                if not isinstance(data, dict):
                     return
-                
-                user = User.query.get(current_user_id)
-                
+                receiver_id = _as_int(data.get('receiver_id'))
+                if receiver_id is None or receiver_id == current_user_id:
+                    return
+                is_typing = bool(data.get('is_typing', True))
+
+                # A stranger must not be able to push "X is typing" (with their
+                # name) into someone's UI.
+                if not self.are_connected(current_user_id, receiver_id):
+                    return
+
                 conversation_key = self.create_conversation_key(current_user_id, receiver_id)
 
                 if is_typing:
+                    user = User.query.get(current_user_id)
                     self.typing_manager.set_typing(conversation_key, current_user_id)
                     self.emit_to_user(receiver_id, 'typing_started', {
                         'user_id': current_user_id,
@@ -802,10 +874,10 @@ class MessageWebSocketManager:
                     self.emit_to_user(receiver_id, 'typing_stopped', {
                         'user_id': current_user_id
                     })
-                
+
             except Exception as e:
-                current_app.logger.error(f'Typing indicator error: {e}')
-        
+                current_app.logger.error(f'Typing indicator error: {e}', exc_info=True)
+
         @self.socketio.on('mark_read')
         @self.auth_required
         def handle_mark_read(current_user_id, data):
@@ -908,136 +980,103 @@ class MessageWebSocketManager:
         @self.socketio.on('add_message_reaction')
         @self.auth_required
         def handle_add_reaction(current_user_id, data):
-            """Add reaction to message"""
+            """Add (or change) the caller's reaction on a message they can see."""
             try:
-                message_id = data.get('message_id')
-                # NOTE: despite the parameter name used by the frontend
-                # (messageWS.addReaction(messageId, reactionType) sends it
-                # as 'emoji'), the value here is actually the reaction TYPE
-                # key ('love', 'fire', 'thumbs_up', ...), not a literal
-                # emoji character — it matches ALLOWED_REACTIONS' keys, not
-                # its values. Keeping the incoming field name as 'emoji' to
-                # stay wire-compatible with the existing frontend payload.
+                if not isinstance(data, dict):
+                    return
+                message_id = _as_int(data.get('message_id'))
+                # The wire field is called 'emoji' for compatibility with the
+                # existing client, but carries the reaction TYPE key
+                # ('love', 'fire', ...), i.e. a key of ALLOWED_REACTIONS.
                 reaction_type = data.get('emoji', 'thumbs_up')
-
-                if not message_id:
+                if message_id is None:
+                    self.emit_error('message_id required', code='invalid_message_id',
+                                    event='add_message_reaction')
+                    return
+                if not isinstance(reaction_type, str) or reaction_type not in ALLOWED_REACTIONS:
+                    self.emit_error('Unknown reaction', code='invalid_reaction',
+                                    event='add_message_reaction')
                     return
 
-                # Batch 1 fix: reaction_type was being validated nowhere
-                # and the required `emoji` column (NOT NULL in the
-                # MessageReaction model) was never populated at all, so
-                # every reaction add raised psycopg2.errors.NotNullViolation
-                # and was silently rolled back by the except block below —
-                # reactions have never actually been saved. Falling back to
-                # 'thumbs_up' for an unrecognised type keeps this handler
-                # from failing closed on a bad/outdated client payload.
-                if reaction_type not in ALLOWED_REACTIONS:
-                    reaction_type = 'thumbs_up'
+                message = self._reactable_message(current_user_id, message_id, 'add_message_reaction')
+                if message is None:
+                    return
                 emoji_char = ALLOWED_REACTIONS[reaction_type]
 
-                # Check if reaction already exists
                 existing = MessageReaction.query.filter_by(
-                    message_id=message_id,
-                    user_id=current_user_id
-                ).first()
-                
+                    message_id=message_id, user_id=current_user_id).first()
                 if existing:
                     existing.reaction_type = reaction_type
                     existing.emoji = emoji_char
                 else:
-                    reaction = MessageReaction(
-                        message_id=message_id,
-                        user_id=current_user_id,
-                        reaction_type=reaction_type,
-                        emoji=emoji_char
-                    )
-                    db.session.add(reaction)
-                
-                db.session.commit()
-                
-                # Get all reactions for this message
-                reactions = MessageReaction.query.filter_by(message_id=message_id).all()
-                reaction_counts = {}
-                
-                for r in reactions:
-                    if r.reaction_type not in reaction_counts:
-                        reaction_counts[r.reaction_type] = {
-                            'count': 0,
-                            # Batch 1 fix: this was r.reaction_type, so the
-                            # frontend (message.templates.js, which renders
-                            # `${data.emoji}` directly) displayed the raw
-                            # type string ("love") instead of a glyph.
-                            'emoji': r.emoji,
-                            'users': []
-                        }
-                    reaction_counts[r.reaction_type]['count'] += 1
-                    reaction_counts[r.reaction_type]['users'].append(r.user_id)
-                
-                # Notify both users
-                message = Message.query.get(message_id)
+                    db.session.add(MessageReaction(
+                        message_id=message_id, user_id=current_user_id,
+                        reaction_type=reaction_type, emoji=emoji_char))
+                try:
+                    db.session.commit()
+                except IntegrityError:
+                    # Two simultaneous first reactions: the unique
+                    # (message_id, user_id) constraint kept one row; update it.
+                    db.session.rollback()
+                    row = MessageReaction.query.filter_by(
+                        message_id=message_id, user_id=current_user_id).first()
+                    if row:
+                        row.reaction_type = reaction_type
+                        row.emoji = emoji_char
+                        db.session.commit()
+
                 reaction_data = {
                     'message_id': message_id,
-                    'reactions': reaction_counts
+                    'reactions': build_reactions_map([message_id]).get(message_id, {}),
                 }
-                
-                emit('reaction_added', reaction_data)
+                # Only the two participants ever see it (user rooms cover every
+                # session of each); the caller is one of them.
                 self.emit_to_user(message.sender_id, 'reaction_added', reaction_data)
                 self.emit_to_user(message.receiver_id, 'reaction_added', reaction_data)
-                
+
             except Exception as e:
-                current_app.logger.error(f'Add reaction error: {e}')
+                current_app.logger.error(f'Add reaction error: {e}', exc_info=True)
                 db.session.rollback()
-        
+                self.emit_error('Failed to add reaction', code='reaction_failed',
+                                event='add_message_reaction')
+
         @self.socketio.on('remove_message_reaction')
         @self.auth_required
         def handle_remove_reaction(current_user_id, data):
-            """Remove reaction from message"""
+            """Remove the caller's reaction from a message they can see."""
             try:
-                message_id = data.get('message_id')
-                
-                if not message_id:
+                if not isinstance(data, dict):
                     return
-                
+                message_id = _as_int(data.get('message_id'))
+                if message_id is None:
+                    self.emit_error('message_id required', code='invalid_message_id',
+                                    event='remove_message_reaction')
+                    return
+
+                message = self._reactable_message(current_user_id, message_id, 'remove_message_reaction')
+                if message is None:
+                    return
+
                 reaction = MessageReaction.query.filter_by(
-                    message_id=message_id,
-                    user_id=current_user_id
-                ).first()
-                
-                if reaction:
-                    db.session.delete(reaction)
-                    db.session.commit()
-                    
-                    # Get remaining reactions
-                    reactions = MessageReaction.query.filter_by(message_id=message_id).all()
-                    reaction_counts = {}
-                    
-                    for r in reactions:
-                        if r.reaction_type not in reaction_counts:
-                            reaction_counts[r.reaction_type] = {
-                                'count': 0,
-                                # Batch 1 fix: see handle_add_reaction above —
-                                # this was r.reaction_type (the raw type
-                                # string), not the actual emoji glyph.
-                                'emoji': r.emoji,
-                                'users': []
-                            }
-                        reaction_counts[r.reaction_type]['count'] += 1
-                        reaction_counts[r.reaction_type]['users'].append(r.user_id)
-                    
-                    message = Message.query.get(message_id)
-                    reaction_data = {
-                        'message_id': message_id,
-                        'reactions': reaction_counts
-                    }
-                    
-                    emit('reaction_removed', reaction_data)
-                    self.emit_to_user(message.sender_id, 'reaction_removed', reaction_data)
-                    self.emit_to_user(message.receiver_id, 'reaction_removed', reaction_data)
-                
+                    message_id=message_id, user_id=current_user_id).first()
+                if not reaction:
+                    return
+                db.session.delete(reaction)
+                db.session.commit()
+
+                reaction_data = {
+                    'message_id': message_id,
+                    'reactions': build_reactions_map([message_id]).get(message_id, {}),
+                }
+                self.emit_to_user(message.sender_id, 'reaction_removed', reaction_data)
+                self.emit_to_user(message.receiver_id, 'reaction_removed', reaction_data)
+
             except Exception as e:
-                current_app.logger.error(f'Remove reaction error: {e}')
+                current_app.logger.error(f'Remove reaction error: {e}', exc_info=True)
                 db.session.rollback()
-        
+                self.emit_error('Failed to remove reaction', code='reaction_failed',
+                                event='remove_message_reaction')
+
         # ====================================================================
         # ONLINE STATUS
         # ====================================================================
