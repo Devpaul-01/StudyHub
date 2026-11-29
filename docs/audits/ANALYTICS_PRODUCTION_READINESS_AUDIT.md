@@ -506,3 +506,50 @@ Dead frontend code (`buildEngagement`, `buildImpact`, `buildComparison`, analyti
 **Not verified:** production database contents/schema and server timezone; real-browser rendering (frontend findings are from code reading plus the Node CSV run); Redis outage/hang behaviour; query counts and latency under load; git history beyond HEAD `d41565a`. An earlier attempt to run the suite "on PostgreSQL" silently used SQLite because the engine binds in `init_app`; results above are from the corrected run (engine confirmed by the psycopg2 error text).
 
 *Note on this file:* the repository root already contains `FEATURE_PRODUCTION_READINESS_AUDIT.md` for a different feature (Auth & Onboarding). To avoid overwriting it, this report lives at `docs/audits/ANALYTICS_PRODUCTION_READINESS_AUDIT.md`.
+
+---
+
+## Implementation status
+
+All 22 findings were implemented on branch `fix/analytics-production-readiness`, one small commit per finding (or tightly related pair). Each backend commit was verified on SQLite **and** a real PostgreSQL 16; frontend changes are covered by dependency-free `node --test` tests.
+
+| Finding | Status | Commit subject |
+|---|---|---|
+| AN-01 | Fixed | make insights SQL work on PostgreSQL |
+| AN-02 | Fixed | make daily activity writes atomic and non-fatal (`services/daily_activity_service.py`, both writers consolidated) |
+| AN-03 | Fixed | return 500 and log tracebacks for server failures |
+| AN-04 | Fixed | cast PostgreSQL Decimal aggregates to float/int |
+| AN-05 | Fixed | count each post viewer once, atomically (migration `d5e2b8a1c9f3`; `monthly_views` → `weekly_views`) |
+| AN-06 | Fixed | platform averages over approved users |
+| AN-07 | Fixed | removed placeholder metrics / the "faster than 75%" claim; helpful card uses `total_helpful` |
+| AN-08 | Fixed | per-section errors + Retry, `?refresh=1` honoured server-side (30 s cooldown), "Updated HH:MM", dead code removed |
+| AN-09 | Fixed | per-post analytics modal (`analytics.post.js`) |
+| AN-10 | Fixed | streak computed from `user_activity` on read |
+| AN-11 | Fixed | `postgres-tests.yml` CI job with a `postgres:16` service container |
+| AN-12 | Fixed | `cache_service.invalidate_after_commit()` used by `award_reputation` |
+| AN-13 | Fixed | heatmap `days` clamped to 1..365, exactly `days` cells |
+| AN-14 | Fixed | server row cap + `truncated` flag; client CSV quoting and formula-injection protection |
+| AN-15 | Fixed | per-user rate-limit key; also fixed `user_or_ip_key()` itself, which could never see the user because limits are evaluated before `token_required` |
+| AN-16 | Fixed | soft-deleted comments excluded |
+| AN-17 | Fixed | all dynamic strings escaped; tooltip built with `textContent` |
+| AN-18 | Fixed | single `utc_today()` helper |
+| AN-19 | Fixed | one department population (approved only), NULL-safe best post; per-badge progress cost bounded by a query-budget test |
+| AN-20 | Fixed | daily prune of `user_activity` older than 400 days |
+| AN-21 | Fixed | redundant indexes dropped, `post_views(post_id, viewed_at)` added (migration `e8c4f1a6b3d7`) |
+| AN-22 | Fixed | identical 404 for missing and not-yours posts |
+
+### Decisions taken (open questions answered by the implementer)
+- **View semantics:** one view per user per post, ever (`UNIQUE(user_id, post_id)`); duplicates are removed by the migration and `views_count` recomputed for affected posts.
+- **Retention:** only `user_activity` is pruned. `post_views` is not (it prevents re-counting and feeds reconciliation) and `reputation_history` is a user-visible ledger.
+- **Refresh:** implemented as a real cache bypass of the caller's own keys with a cooldown rather than a cosmetic toast.
+- **Unused columns** (`user_activity.messages_sent`, `helpful_count`, `threads_joined`) were stopped being exposed but **not dropped**; dropping columns is a separate, riskier migration.
+- Migrations are written to be idempotent (they inspect before changing) because the analytics tables were originally created by `db.create_all()` rather than by a migration.
+
+### Verification (final run)
+| Suite | SQLite | PostgreSQL 16 |
+|---|---|---|
+| `tests/unit` + `tests/integration` | 1655 passed, 5 skipped, 1 failed | 1658 passed, 2 skipped, 1 failed |
+| `node --test tests/js/*.test.mjs` | 18 passed | – |
+| `scripts/check_layering.py` | passed | – |
+
+The single failure, `tests/integration/test_request_logging.py::test_post_log_uses_route_template_not_the_concrete_path`, is unrelated and fails identically with all of these changes stashed.
