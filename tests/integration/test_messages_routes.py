@@ -51,7 +51,7 @@ class TestDeleteForEveryone:
 
         resp = client.delete(f"/student/messages/{msg.id}/delete-for-everyone", headers=headers)
 
-        assert resp.status_code == 400
+        assert resp.status_code == 403
 
     def test_delete_window_expired_returns_403(
         self, client, make_user, make_message, auth_headers, csrf_headers
@@ -66,13 +66,13 @@ class TestDeleteForEveryone:
 
         assert resp.status_code == 403
 
-    def test_nonexistent_message_returns_400(self, client, make_user, auth_headers, csrf_headers):
+    def test_nonexistent_message_returns_404(self, client, make_user, auth_headers, csrf_headers):
         user = make_user()
         headers = {**auth_headers(user), **csrf_headers(client)}
 
         resp = client.delete("/student/messages/999999/delete-for-everyone", headers=headers)
 
-        assert resp.status_code == 400
+        assert resp.status_code == 404
 
 
 # ============================================================================
@@ -123,7 +123,7 @@ class TestDeleteForMe:
 
         resp = client.delete(f"/student/messages/{msg.id}/delete-for-me", headers=headers)
 
-        assert resp.status_code == 400
+        assert resp.status_code == 403
 
 
 # ============================================================================
@@ -377,3 +377,18 @@ class TestReportMessage:
         )
 
         assert resp.status_code == 404
+
+
+class TestUnexpectedFailuresAreServerErrors:
+    """MSG-16: an internal failure must not be reported as a client error (400)."""
+
+    def test_conversation_load_failure_is_500(self, client, make_user, auth_headers, monkeypatch):
+        me = make_user()
+
+        def boom(*a, **k):
+            raise RuntimeError("db exploded")
+
+        monkeypatch.setattr("routes.student.messages.dms.unread_messages_query", boom)
+        resp = client.get("/student/messages/conversations", headers=auth_headers(me))
+        assert resp.status_code == 500
+        assert resp.get_json()["status"] == "error"

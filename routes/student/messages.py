@@ -198,7 +198,7 @@ def upload_message_resource(current_user):
         ), 201
         
     except Exception as e:
-        current_app.logger.error(f"Resource upload error: {str(e)}")
+        current_app.logger.exception("Resource upload error")
         return error_response("Failed to upload resource", 500)
 
 
@@ -378,8 +378,8 @@ def get_shared_media(current_user, partner_id):
         })
         
     except Exception as e:
-        current_app.logger.error(f"Get shared media error: {str(e)}")
-        return error_response("Failed to load shared media")
+        current_app.logger.exception("Get shared media error")
+        return error_response("Failed to load shared media", 500)
 
 
 def detect_media_type(url):
@@ -485,8 +485,8 @@ def get_shared_media_count(current_user, partner_id):
         })
         
     except Exception as e:
-        current_app.logger.error(f"Get media count error: {str(e)}")
-        return error_response("Failed to get media count")
+        current_app.logger.exception("Get media count error")
+        return error_response("Failed to get media count", 500)
     
 @messages_bp.route("/messages/<int:message_id>/delete-for-everyone", methods=["DELETE"])
 @limiter.limit(RateLimitTier.WRITE_HEAVY, key_func=user_or_ip_key)
@@ -511,9 +511,9 @@ def delete_message_for_everyone(current_user, message_id):
         try:
             result = dms.delete_message_for_everyone(user_id=current_user.id, message_id=message_id)
         except dms.MessageNotFoundError as e:
-            return error_response(str(e))
+            return error_response(str(e), 404)
         except dms.PermissionDeniedError as e:
-            return error_response(str(e))
+            return error_response(str(e), 403)
         except dms.DeleteWindowExpiredError as e:
             return error_response(str(e), 403)
 
@@ -530,8 +530,8 @@ def delete_message_for_everyone(current_user, message_id):
         return success_response("Message deleted succesfully")
     except Exception as e:
         db.session.rollback()
-        current_app.logger.error(f"Delete message error: {str(e)}")
-        return error_response("Failed to delete message")
+        current_app.logger.exception("Delete message error")
+        return error_response("Failed to delete message", 500)
     
 @messages_bp.route("/messages/<int:message_id>/delete-for-me", methods=["DELETE"])
 @limiter.limit(RateLimitTier.WRITE_HEAVY, key_func=user_or_ip_key)
@@ -550,9 +550,9 @@ def delete_message(current_user, message_id):
         try:
             result = dms.delete_message_for_me(user_id=current_user.id, message_id=message_id)
         except dms.MessageNotFoundError as e:
-            return error_response(str(e))
+            return error_response(str(e), 404)
         except dms.PermissionDeniedError as e:
-            return error_response(str(e))
+            return error_response(str(e), 403)
 
         try:
             from services.websocket_messages import message_ws_manager
@@ -567,8 +567,8 @@ def delete_message(current_user, message_id):
         return success_response("Message deleted succesfully")
     except Exception as e:
         db.session.rollback()
-        current_app.logger.error(f"Delete message error: {str(e)}")
-        return error_response("Failed to delete message")
+        current_app.logger.exception("Delete message error")
+        return error_response("Failed to delete message", 500)
         
         
         
@@ -594,8 +594,8 @@ def clear_conversation(current_user, partner_id):
 
     except Exception as e:
         db.session.rollback()
-        current_app.logger.error(f"Clear chat error: {str(e)}")
-        return error_response("Failed to clear chat")
+        current_app.logger.exception("Clear chat error")
+        return error_response("Failed to clear chat", 500)
 @messages_bp.route("/messages/conversations", methods=["GET"])
 @limiter.limit(RateLimitTier.BURST_OK, key_func=user_or_ip_key)
 @token_required
@@ -886,8 +886,8 @@ def get_conversations(current_user):
         })
 
     except Exception as e:
-        current_app.logger.error(f"Get conversations error: {str(e)}")
-        return error_response("Failed to load conversations")
+        current_app.logger.exception("Get conversations error")
+        return error_response("Failed to load conversations", 500)
 
 
 
@@ -995,8 +995,8 @@ def get_conversation_messages(current_user, partner_id):
         })
         
     except Exception as e:
-        current_app.logger.error(f"Get conversation error: {str(e)}")
-        return error_response("Failed to load messages")
+        current_app.logger.exception("Get conversation error")
+        return error_response("Failed to load messages", 500)
 
 
 
@@ -1053,8 +1053,8 @@ def mark_message_read(current_user, message_id):
 
     except Exception as e:
         db.session.rollback()
-        current_app.logger.error(f"Mark read error: {str(e)}")
-        return error_response("Failed to mark as read")
+        current_app.logger.exception("Mark read error")
+        return error_response("Failed to mark as read", 500)
 
 
 @messages_bp.route("/messages/mark-all-read/<int:partner_id>", methods=["POST"])
@@ -1111,8 +1111,8 @@ def mark_all_read(current_user, partner_id):
 
     except Exception as e:
         db.session.rollback()
-        current_app.logger.error(f"Mark all read error: {str(e)}")
-        return error_response("Failed to mark messages as read")
+        current_app.logger.exception("Mark all read error")
+        return error_response("Failed to mark messages as read", 500)
 
 @messages_bp.route("/messages/unread-count", methods=["GET"])
 @limiter.limit(RateLimitTier.BURST_OK, key_func=user_or_ip_key)
@@ -1132,8 +1132,8 @@ def get_unread_count(current_user):
         })
         
     except Exception as e:
-        current_app.logger.error(f"Unread count error: {str(e)}")
-        return error_response("Failed to get unread count")
+        current_app.logger.exception("Unread count error")
+        return error_response("Failed to get unread count", 500)
 
 
 
@@ -1220,8 +1220,8 @@ def search_messages(current_user):
         })
         
     except Exception as e:
-        current_app.logger.error(f"Search messages error: {str(e)}")
-        return error_response("Failed to search messages")
+        current_app.logger.exception("Search messages error")
+        return error_response("Failed to search messages", 500)
 
 
 @messages_bp.route("/messages/can-message/<int:user_id>", methods=["GET"])
@@ -1307,8 +1307,8 @@ def check_can_message(current_user, user_id):
         })
         
     except Exception as e:
-        current_app.logger.error(f"Check can message error: {str(e)}")
-        return error_response("Failed to check messaging permission")
+        current_app.logger.exception("Check can message error")
+        return error_response("Failed to check messaging permission", 500)
 
 
 @messages_bp.route("/messages/block/<int:user_id>", methods=["POST"])
@@ -1327,7 +1327,7 @@ def block_user_messaging(current_user, user_id):
 
         target_user = User.query.get(user_id)
         if not target_user:
-            return error_response("User not found")
+            return error_response("User not found", 404)
 
         block_connection(current_user.id, user_id)
         db.session.commit()
@@ -1335,8 +1335,8 @@ def block_user_messaging(current_user, user_id):
 
     except Exception as e:
         db.session.rollback()
-        current_app.logger.error(f"Block user error: {str(e)}")
-        return error_response("Failed to block user")
+        current_app.logger.exception("Block user error")
+        return error_response("Failed to block user", 500)
 
 
 @messages_bp.route("/messages/unblock/<int:user_id>", methods=["POST"])
@@ -1364,8 +1364,8 @@ def unblock_user_messaging(current_user, user_id):
 
     except Exception as e:
         db.session.rollback()
-        current_app.logger.error(f"Unblock user error: {str(e)}")
-        return error_response("Failed to unblock user")
+        current_app.logger.exception("Unblock user error")
+        return error_response("Failed to unblock user", 500)
 
 
 @messages_bp.route("/messages/report/<int:message_id>", methods=["POST"])
@@ -1432,5 +1432,5 @@ def report_message(current_user, message_id):
 
     except Exception as e:
         db.session.rollback()
-        current_app.logger.error(f"Report message error: {str(e)}")
-        return error_response("Failed to report message")
+        current_app.logger.exception("Report message error")
+        return error_response("Failed to report message", 500)
