@@ -1336,6 +1336,18 @@ class Message(db.Model):
     thread_reply_count  = db.Column(db.Integer, default=0)
     related_post_id     = db.Column(db.Integer, db.ForeignKey("posts.id"), nullable=True)
 
+    __table_args__ = (
+        # Idempotent sends: a client retry (lost ack, reconnect, restart)
+        # carries the same client_temp_id and must not create a second row.
+        db.Index(
+            "uq_messages_sender_client_temp",
+            "sender_id", "client_temp_id",
+            unique=True,
+            postgresql_where=db.text("client_temp_id IS NOT NULL"),
+            sqlite_where=db.text("client_temp_id IS NOT NULL"),
+        ),
+    )
+
     def __repr__(self):
         return f"<Message {self.id}: {self.sender_id} -> {self.receiver_id}>"
 

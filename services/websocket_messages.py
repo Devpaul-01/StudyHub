@@ -775,6 +775,15 @@ class MessageWebSocketManager:
                                            client_temp_id, 'not_connected')
                     return
 
+                # Idempotent send: a retry of a message that was already stored
+                # (ack lost, reconnect, instance restart) gets the original back.
+                if client_temp_id:
+                    existing = Message.query.filter_by(
+                        sender_id=current_user_id, client_temp_id=client_temp_id).first()
+                    if existing:
+                        emit('message_sent', serialize_message(existing, current_user_id))
+                        return
+
                 # Save message to database. sent_at is naive UTC like every
                 # other timestamp in this table.
                 new_message = Message(
@@ -788,7 +797,18 @@ class MessageWebSocketManager:
                     client_temp_id=client_temp_id
                 )
                 db.session.add(new_message)
-                db.session.commit()
+                try:
+                    db.session.commit()
+                except IntegrityError:
+                    # Two copies of the same send raced; the unique index kept
+                    # one. Acknowledge that one instead of failing the sender.
+                    db.session.rollback()
+                    winner = Message.query.filter_by(
+                        sender_id=current_user_id, client_temp_id=client_temp_id).first()
+                    if winner is None:
+                        raise
+                    emit('message_sent', serialize_message(winner, current_user_id))
+                    return
 
                 # Plan §5.4/§17.6: increment the receiver's unread-message
                 # counter at this exact funnel point.

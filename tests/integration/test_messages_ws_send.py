@@ -88,3 +88,34 @@ def test_send_without_payload_does_not_crash(ws_client, pair):
     ca = ws_client(a)
     ca.emit("send_message")
     assert _events(ca, "message_error")
+
+
+def test_retry_with_same_client_temp_id_is_idempotent(ws_client, pair):
+    """MSG-07: a retried send must not create a duplicate message."""
+    a, b = pair
+    ca, cb = ws_client(a), ws_client(b)
+    for _ in range(3):
+        ca.emit("send_message", {"receiver_id": b.id, "body": "once", "client_temp_id": "temp_dup"})
+    acks = _events(ca, "message_sent")
+    assert len(acks) == 3 and len({a["id"] for a in acks}) == 1
+    assert Message.query.filter_by(sender_id=a.id, client_temp_id="temp_dup").count() == 1
+    assert len(_events(cb, "new_message")) == 1      # receiver is not spammed by retries
+
+
+def test_same_temp_id_from_different_senders_is_allowed(ws_client, pair):
+    a, b = pair
+    ca, cb = ws_client(a), ws_client(b)
+    ca.emit("send_message", {"receiver_id": b.id, "body": "x", "client_temp_id": "shared"})
+    cb.emit("send_message", {"receiver_id": a.id, "body": "y", "client_temp_id": "shared"})
+    assert Message.query.filter_by(client_temp_id="shared").count() == 2
+
+
+def test_unique_index_blocks_a_raced_duplicate_insert(pair, db_session):
+    from sqlalchemy.exc import IntegrityError
+    a, b = pair
+    db_session.add(Message(sender_id=a.id, receiver_id=b.id, body="1", client_temp_id="r"))
+    db_session.commit()
+    db_session.add(Message(sender_id=a.id, receiver_id=b.id, body="2", client_temp_id="r"))
+    with pytest.raises(IntegrityError):
+        db_session.commit()
+    db_session.rollback()
