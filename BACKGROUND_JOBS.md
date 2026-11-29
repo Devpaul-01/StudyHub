@@ -74,6 +74,10 @@ Every job wraps its body in `DistributedLock.acquire()` before doing anything. T
 
 Every process that loses the lock race logs the skip. For the weekly/monthly snapshot jobs the winner records a last-success timestamp, and a later skip checks it: if the job has not succeeded for more than two cadences an `[SCHED_JOB_OVERDUE]` error (plus Sentry event) fires, once per cadence, independent of how many instances exist. (A consecutive-skip counter cannot work for a job that ticks once a week: it reset after 24h and could never reach its threshold.) If a tick cannot reach Redis at all, `[SCHED_JOB_BLOCKED_REDIS]` is raised immediately and up to three retries are scheduled ten minutes apart, so a Redis blip at the moment of the tick no longer costs a whole week or month of snapshots. Jobs without a cadence keep the original consecutive-skip counter (five skips raises `logger.error` + Sentry).
 
+**Manual runs take the same lock.** The admin panel's reconciliation button calls `scheduler.job_lock(job_id)` — the single definition of a job's lock key and TTL — and the snapshot button goes through `take_snapshot_exclusive()` (same key), so a manual run can never overlap a scheduled run or another admin's run, on any instance. If the lock is held, or Redis is unreachable, the endpoint answers (`409`, or `503` for the snapshot's unreachable case) and runs nothing.
+
+**Last-run records.** When a locked job finishes, `_run_locked` writes its outcome (`ok`/`error`, finish time, duration, instance) to `sh:1:sched:lastresult:{job_id}` (30-day TTL, fail-open). This is separate from `sh:1:sched:lastrun:{job_id}`, the plain last-success timestamp the overdue check reads. `GET /admin/scheduler` lists every job in `scheduler.SCHEDULED_JOBS` with that record, so the card is the same on every instance and shows when a job last ran and whether it failed; a skipped tick does not overwrite it. Only `running`/`next_run_time` describe the answering instance's own APScheduler.
+
 ### 2.2 The six jobs
 
 #### `weekly_leaderboard_snapshot`

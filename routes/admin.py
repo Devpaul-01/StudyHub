@@ -1,18 +1,27 @@
 """
 routes/admin.py
 
-Operational/admin endpoints. Four routes: health, scheduler status,
-AI provider status, and a manual reconciliation trigger. Each is a thin
-wrapper over an already-built subsystem — see
-ADMIN_ENDPOINTS_IMPLEMENTATION_PLAN.md for why these four and not more.
+Operational/admin endpoints and the moderation queue.
+
+  ops (thin wrappers over already-built subsystems):
+    GET  /admin/health               database / Redis / config summary
+    GET  /admin/scheduler            scheduled jobs and their last runs
+    GET  /admin/ai-providers         AI gateway status
+    POST /admin/reconciliation/run   manual counter reconciliation (takes the scheduler's lock)
+  moderation:
+    GET  /admin/moderation/reports                              the queue
+    POST /admin/moderation/reports/<type>/<id>/resolve          resolve + carry out the action
+    POST /admin/moderation/warnings                             issue a warning
+    GET  /admin/moderation/warnings/<user_id>                   a user's warning history
+  page:
+    GET  /admin                      the panel (static/js/admin/admin.init.js)
 
 Registered as a sibling top-level blueprint (same pattern as
-routes/student/auth.py's google_bp in app.py), not nested inside
-student_bp — see the implementation plan's "Blueprint placement and
-CSRF" section for why: student_bp's CSRF double-submit enforcement is
-scoped to that blueprint and is designed around browser-session,
-cookie-based end-user flows, which isn't the right model for
-operator-driven admin/ops endpoints.
+routes/student/auth.py's google_bp in app.py), not nested inside student_bp.
+It therefore has its own CSRF before_request (enforce_admin_csrf) applying
+the same double-submit check student_bp uses; every POST needs it.
+
+Full request/response documentation: API_REFERENCE.md (Admin) and openapi.yml.
 
 Auth (routes/student/helpers.py):
   - ops routes (health, scheduler, ai-providers, reconciliation)  -> admin_required     (admin, system)

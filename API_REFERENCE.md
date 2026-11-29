@@ -94,25 +94,15 @@ Landing page. Renders HTML, not JSON — listed here only because it's the root 
 **Auth:** none.
 
 ### `GET /health`
-Uptime-monitoring endpoint. Checks DB connectivity and reports scheduler job status. Not
-rate-limited.
+Uptime-monitoring endpoint. Checks DB connectivity and reports whether this instance runs the
+scheduler. Configuration and the scheduled-job list are deliberately not exposed here (they are
+behind a login at `/admin/health` and `/admin/scheduler`). Not rate-limited.
 
 **Auth:** none.
 
 **200 response:**
 ```json
-{
-  "status": "healthy",
-  "database": "connected",
-  "email_configured": true,
-  "mail_server": "smtp.example.com",
-  "scheduler": {
-    "running": true,
-    "jobs": [
-      { "id": "daily_reputation_decay", "name": "Daily Reputation Decay", "next_run_time": "2026-09-21T03:00:00Z" }
-    ]
-  }
-}
+{ "status": "healthy", "database": "connected", "scheduler": { "running": true } }
 ```
 Returns `500` with `"status": "unhealthy", "database": "disconnected"` if the DB check fails.
 
@@ -1339,11 +1329,16 @@ Your rank/score over time, max 90 days. **Auth:** required.
 
 ### `POST /student/leaderboard/snapshot`
 Take a leaderboard snapshot on demand — the same `take_snapshot()` the weekly (Sunday 00:05 UTC) and
-monthly (1st, 00:10 UTC) scheduled jobs run (see `BACKGROUND_JOBS.md`). **Auth:** required, and the
-caller must be an `admin` or `moderator` (**403** otherwise).
+monthly (1st, 00:10 UTC) scheduled jobs run (see `BACKGROUND_JOBS.md`), under the same distributed
+lock. **Auth:** required, and the caller must be an `admin` or `system` account (**403** otherwise —
+the same gate as the other ops cards on the admin page). Needs the CSRF header like every
+`/student` mutation.
 
 **Request:** `{ "type": "weekly" | "monthly" }` (defaults to `weekly`). **400** on any other value.
-Returns **201** with `{ "created": 120, "skipped": 0, "total_ranked": 120 }`.
+
+- **201** `{ "created": 120, "skipped": 0, "total_ranked": 120, "snapshot_created": true }` when rows were created.
+- **200** with `"snapshot_created": false` when nothing was created: today's snapshot already exists, or there is nobody to rank.
+- **409** when a snapshot (scheduled or manual) is already running; **503** when the lock service (Redis) is unreachable.
 
 ---
 
@@ -1553,28 +1548,80 @@ Your usage totals — conversations, messages, tokens. **Auth:** required.
 
 ## Admin
 
-Requires role `admin` or `system`. **Rate limit:** `ADMIN` tier on all four.
+Served by the top-level `/admin` blueprint, not under `/student`. Every mutating request (`POST`)
+needs the same CSRF double-submit as the student routes: an `X-CSRF-Token` header equal to the
+`csrf_token` cookie (the admin page's client sends it automatically); **403** otherwise.
+**Rate limit:** `ADMIN` tier (20/min per user) on every route.
+
+| Gate | Roles | Routes |
+|---|---|---|
+| ops | `admin`, `system` | `/admin/health`, `/admin/scheduler`, `/admin/ai-providers`, `/admin/reconciliation/run`, `POST /student/leaderboard/snapshot` |
+| moderation | `admin`, `moderator` | `/admin/moderation/*` |
+| page | `admin`, `system`, `moderator` | `GET /admin` (renders only the cards the role can use) |
+
+### `GET /admin`
+The admin panel page. A signed-out browser is redirected to the login page; API-style requests get
+the JSON `401`. `/admin/` works too.
 
 ### `GET /admin/health`
-DB connectivity, Redis latency, email config, which rate-limiter backend is active
-(`redis`/`memory`), and current environment.
+DB connectivity, Redis connectivity/latency, email config, which rate-limiter backend is active
+(`redis`/`memory`), and current environment. Failure details are logged, not returned: an
+unreachable dependency shows `"error": "unreachable"`, and a missing Redis `"configured": false`.
 
 ### `GET /admin/scheduler`
-Background scheduler status and its registered jobs (see `BACKGROUND_JOBS.md` for what each job
-does).
+Every registered job with its last run (`status` ok/error, `finished_at`, `duration_seconds`,
+`instance`). The job list and last-run records are shared state written to Redis by whichever
+instance ran the job, so they are the same on every instance (see `BACKGROUND_JOBS.md`).
+`running`, `instance_runs_scheduler`, `next_run_time` and `trigger` describe only the instance that
+answered (an instance started with `SCHEDULER_ENABLED=false` reports `running: false`).
 
 ### `GET /admin/ai-providers`
-Gateway client health from `MultiProviderManager.get_stats()` — whether `LLM_GATEWAY_BASE_URL` /
-`LLM_GATEWAY_API_KEY` are configured, the resolved primary text/vision models and fallback-chain
-length, whether this process is currently in a cooldown after a failed gateway call, and whether
-that cooldown state is backed by Redis or held in-memory only. Per-provider/per-key detail (which
-of the gateway's registered providers is healthy, blacklisted, etc.) now lives in llm-gateway's own
-admin surface, not here — see [github.com/Devpaul-01/llm-gateway](https://github.com/Devpaul-01/llm-gateway).
+Gateway client health from `provider_manager.get_stats()` — whether `LLM_GATEWAY_BASE_URL` /
+`LLM_GATEWAY_API_KEY` are configured (`configured`), `base_url`, `project_id`, the resolved
+`text_model`/`vision_model`, `supports_vision`, the fallback-chain lengths, `cooling_down` after a
+failed gateway call, `cooldown_period_seconds`, and `state_source` (`redis`, shared across
+instances, or `in-memory`, per instance). Unconfigured, only `configured` and `state_source` are
+returned. Per-provider/per-key detail lives in llm-gateway's own admin surface — see
+[github.com/Devpaul-01/llm-gateway](https://github.com/Devpaul-01/llm-gateway).
 
 ### `POST /admin/reconciliation/run`
-Manually triggers the denormalized-counter reconciliation job on demand — the same logic the
-weekly scheduled job runs, for when you don't want to wait. Returns how many counters were
-checked, how many drifts were found, and how many were auto-corrected vs. just flagged.
+Manually triggers the denormalized-counter reconciliation on demand — the same logic the weekly
+job runs, under the same distributed lock as the scheduled job. Returns how many counters were
+checked, how many drifts were found, and how many were auto-corrected vs. just flagged. **409** if
+a reconciliation is already running or Redis is unreachable. Written to the audit log.
+
+### `GET /admin/moderation/reports`
+The moderation queue: post and message reports merged. Query: `status` (`pending` default |
+`reviewed` | `all`), `type` (`post` | `message` | `all`), `page`, `per_page` (max 100); an unknown
+`status`/`type` is **400**. The pending queue is oldest-first, `reviewed`/`all` newest-first.
+Filtering, ordering and paging are done in SQL. Timestamps are UTC with a `Z` suffix. A report
+outlives its content: if the post/message was deleted, `content_id` is `null` and
+`content_preview` comes from the snapshot taken when it was reported, with `"removed": true`.
+
+### `POST /admin/moderation/reports/{post|message}/{id}/resolve`
+Resolves a pending report and carries out the action in the same transaction.
+**Body:** `{ "action_taken": "no_action" | "warning_issued" | "content_removed", "review_notes"?: string (≤2000), "severity"?: "low" | "medium" | "high" }`.
+
+- `content_removed` — a post is deleted (its reports are kept, with their snapshot) and a message is hidden for everyone; the other pending reports about the same content are closed with the same decision.
+- `warning_issued` — a warning is created for the content's author/sender and they are notified. **409** if that account no longer exists; **400** if it is not a student (nothing is committed).
+- `no_action` — just closes the report.
+
+A report can be resolved once: of two concurrent resolvers one gets **200** and the other **409**
+naming the winner. **404** for an unknown report, **400** for a bad `report_type`/`action_taken`.
+
+### `POST /admin/moderation/warnings`
+Issue a warning outside a report. **Body:** `{ "user_id": int, "reason": string (≤200), "severity"?: "low"|"medium"|"high", "description"?: string (≤2000), "related_type"?: "post"|"message", "related_id"?: int, "expires_in_days"?: 1..365 }`.
+Only student accounts can be warned. `related_type`/`related_id` go together and must exist and
+belong to that user. The user is notified (`moderation_warning`). The same warning repeated within a
+minute returns the existing one with **200** and `"created": false` (a new one is **201**).
+
+### `GET /admin/moderation/warnings/{user_id}`
+A user's warning history, newest first (max 200). `?active=true` limits it to active, unexpired
+warnings; each warning reports `is_active` and `expired`.
+
+### Audit log
+Every resolution, warning, reconciliation run and snapshot writes one line to the application log:
+`admin_audit event=<event> actor_id=<id> actor_role=<role> …`.
 
 ---
 

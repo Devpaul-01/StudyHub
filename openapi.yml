@@ -336,6 +336,45 @@ components:
         last_message_at: { type: string, format: date-time, nullable: true }
         created_at: { type: string, format: date-time }
 
+    SnapshotResponse:
+      type: object
+      properties:
+        status: { type: string, enum: [success] }
+        message: { type: string }
+        data:
+          type: object
+          properties:
+            created: { type: integer }
+            skipped: { type: integer }
+            total_ranked: { type: integer }
+            snapshot_created: { type: boolean }
+
+    ModerationReport:
+      type: object
+      properties:
+        id: { type: integer }
+        type: { type: string, enum: [post, message] }
+        content_id: { type: integer, nullable: true, description: Null once the content has been deleted. }
+        reason: { type: string }
+        description: { type: string, nullable: true }
+        status: { type: string, enum: [pending, reviewed] }
+        action_taken: { type: string, nullable: true }
+        review_notes: { type: string, nullable: true }
+        reported_at: { type: string, format: date-time, description: UTC, with a Z suffix. }
+        reviewed_at: { type: string, format: date-time, nullable: true }
+        reporter: { type: object, nullable: true, properties: { id: { type: integer }, username: { type: string }, name: { type: string } } }
+        reviewer: { type: object, nullable: true, properties: { id: { type: integer }, username: { type: string }, name: { type: string } } }
+        content_preview:
+          type: object
+          nullable: true
+          properties:
+            title: { type: string, nullable: true }
+            excerpt: { type: string }
+            body: { type: string }
+            author_id: { type: integer, nullable: true }
+            sender_id: { type: integer, nullable: true }
+            removed: { type: boolean }
+
   responses:
     ErrorGeneric:
       description: Request failed validation or a business rule.
@@ -388,7 +427,11 @@ paths:
     get:
       tags: [System]
       summary: Health check
-      description: Checks DB connectivity and reports scheduler status. Used for uptime monitoring. Not rate-limited.
+      description: >-
+        Unauthenticated liveness/readiness check for load balancers and uptime monitors. Checks DB
+        connectivity and reports whether this instance runs the scheduler. Configuration and the
+        scheduled-job list are not exposed here; see `/admin/health` and `/admin/scheduler`.
+        Not rate-limited.
       security: []
       responses:
         '200':
@@ -400,20 +443,10 @@ paths:
                 properties:
                   status: { type: string, enum: [healthy] }
                   database: { type: string, enum: [connected] }
-                  email_configured: { type: boolean }
-                  mail_server: { type: string, nullable: true }
                   scheduler:
                     type: object
                     properties:
                       running: { type: boolean }
-                      jobs:
-                        type: array
-                        items:
-                          type: object
-                          properties:
-                            id: { type: string }
-                            name: { type: string }
-                            next_run_time: { type: string, format: date-time, nullable: true }
         '500':
           description: Unhealthy — DB check failed.
           content:
@@ -1124,11 +1157,29 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/SuccessEnvelope' }
 
+  /admin:
+    get:
+      tags: [Admin]
+      summary: Admin panel page (HTML)
+      description: >-
+        Requires role admin, system or moderator. The page renders only the cards the caller's role
+        can use (ops cards for admin/system, the moderation queue for admin/moderator). A signed-out
+        browser is redirected to the login page; API-style requests get the JSON 401. `/admin/` is
+        accepted too.
+      responses:
+        '200': { description: HTML page., content: { text/html: {} } }
+        '302': { description: Signed-out browser navigation, redirected to login. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
   /admin/health:
     get:
       tags: [Admin]
       summary: Admin health/diagnostics
-      description: Requires role admin or system. ADMIN rate tier.
+      description: >-
+        Requires role admin or system. ADMIN rate tier. Failure details are logged server-side, not
+        returned: an unreachable dependency is reported as `error: unreachable`, and a missing Redis
+        as `configured: false`.
       responses:
         '200':
           description: OK.
@@ -1141,8 +1192,16 @@ paths:
                   data:
                     type: object
                     properties:
-                      database: { type: object, properties: { connected: { type: boolean }, error: { type: string } } }
-                      redis: { type: object, properties: { connected: { type: boolean }, latency_ms: { type: number }, error: { type: string } } }
+                      database:
+                        type: object
+                        properties: { connected: { type: boolean }, error: { type: string, enum: [unreachable] } }
+                      redis:
+                        type: object
+                        properties:
+                          connected: { type: boolean }
+                          configured: { type: boolean }
+                          latency_ms: { type: number }
+                          error: { type: string, enum: [unreachable, not configured] }
                       email_configured: { type: boolean }
                       rate_limiter_storage: { type: string, enum: [redis, memory] }
                       environment: { type: string }
@@ -1152,8 +1211,13 @@ paths:
   /admin/scheduler:
     get:
       tags: [Admin]
-      summary: Scheduler status
-      description: Requires role admin or system. ADMIN rate tier.
+      summary: Scheduler jobs and their last runs
+      description: >-
+        Requires role admin or system. ADMIN rate tier. The job list and `last_run` come from shared
+        state (every job's outcome is written to Redis by the instance that ran it), so they are the
+        same whichever instance answers. `running`, `instance_runs_scheduler`, `next_run_time` and
+        `trigger` describe only the answering instance's own APScheduler, which is off on an instance
+        started with `SCHEDULER_ENABLED=false`.
       responses:
         '200':
           description: OK.
@@ -1167,6 +1231,7 @@ paths:
                     type: object
                     properties:
                       running: { type: boolean }
+                      instance_runs_scheduler: { type: boolean }
                       jobs:
                         type: array
                         items:
@@ -1175,15 +1240,28 @@ paths:
                             id: { type: string }
                             name: { type: string }
                             next_run_time: { type: string, format: date-time, nullable: true }
-                            trigger: { type: string }
+                            trigger: { type: string, nullable: true }
+                            last_run:
+                              type: object
+                              nullable: true
+                              properties:
+                                status: { type: string, enum: [ok, error] }
+                                finished_at: { type: string, format: date-time }
+                                duration_seconds: { type: number }
+                                instance: { type: string }
+                                error: { type: string, nullable: true }
         '403':
           $ref: '#/components/responses/Forbidden'
 
   /admin/ai-providers:
     get:
       tags: [Admin]
-      summary: AI provider health/stats
-      description: Requires role admin or system. ADMIN rate tier. Returns per-provider cooldown/blacklist state from `MultiProviderManager.get_stats()`.
+      summary: AI gateway status
+      description: >-
+        Requires role admin or system. ADMIN rate tier. Returns `provider_manager.get_stats()`:
+        gateway configuration, resolved models, fallback counts, cooldown state and whether that
+        state is held in Redis (shared across instances) or in memory (per instance). When the
+        gateway is not configured only `configured` and `state_source` are present.
       responses:
         '200':
           description: OK.
@@ -1196,12 +1274,16 @@ paths:
                   data:
                     type: object
                     properties:
-                      total_providers: { type: integer }
-                      active_providers: { type: integer }
-                      failed_keys: { type: array, items: { type: string } }
-                      blacklisted_provider_types: { type: object }
-                      current_provider: { type: string, nullable: true }
-                      providers: { type: array, items: { type: object } }
+                      configured: { type: boolean }
+                      base_url: { type: string }
+                      project_id: { type: string }
+                      text_model: { type: string }
+                      vision_model: { type: string }
+                      supports_vision: { type: boolean }
+                      text_model_fallback_count: { type: integer }
+                      vision_model_fallback_count: { type: integer }
+                      cooling_down: { type: boolean }
+                      cooldown_period_seconds: { type: integer }
                       state_source: { type: string, enum: [redis, in-memory] }
         '403':
           $ref: '#/components/responses/Forbidden'
@@ -1210,7 +1292,11 @@ paths:
     post:
       tags: [Admin]
       summary: Manually trigger denormalized-counter reconciliation
-      description: Requires role admin or system. ADMIN rate tier. Runs the same job the weekly scheduler runs, on demand.
+      description: >-
+        Requires role admin or system, and a CSRF token (`X-CSRF-Token` matching the `csrf_token`
+        cookie). ADMIN rate tier. Runs the same job the weekly scheduler runs, under the same
+        distributed lock, so it cannot overlap a scheduled run or another admin's run. Returns 409
+        if the lock is held or Redis is unreachable. The run is recorded in the audit log.
       responses:
         '200':
           description: OK.
@@ -1231,6 +1317,172 @@ paths:
                       checked_at: { type: string, format: date-time }
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          description: Already running, or the lock service is unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /admin/moderation/reports:
+    get:
+      tags: [Admin]
+      summary: List content reports (posts and messages)
+      description: >-
+        Requires role admin or moderator. ADMIN rate tier. Filtering, ordering and paging happen in
+        SQL. The pending queue is oldest-first; `reviewed` and `all` are newest-first. A report
+        outlives its content: when the post or message is gone, `content_preview` comes from the
+        snapshot taken when it was reported and carries `removed: true`.
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [pending, reviewed, all], default: pending } }
+        - { name: type, in: query, schema: { type: string, enum: [post, message, all], default: all } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: per_page, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, enum: [success] }
+                  data:
+                    type: object
+                    properties:
+                      reports:
+                        type: array
+                        items: { $ref: '#/components/schemas/ModerationReport' }
+                      pagination:
+                        type: object
+                        properties:
+                          page: { type: integer }
+                          per_page: { type: integer }
+                          total: { type: integer }
+                          pages: { type: integer }
+        '400': { $ref: '#/components/responses/ErrorGeneric' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /admin/moderation/reports/{report_type}/{report_id}/resolve:
+    post:
+      tags: [Admin]
+      summary: Resolve a pending report and carry out the chosen action
+      description: >-
+        Requires role admin or moderator and a CSRF token. A report can be resolved once: the
+        pending to reviewed transition is atomic, so of two concurrent resolvers one gets 200 and the
+        other 409 naming the winner. The action is carried out in the same transaction.
+        `content_removed` deletes the post (the report is kept, detached, with its snapshot) or hides
+        the message for everyone, and closes the other pending reports about the same content.
+        `warning_issued` creates a warning for the content's author or sender and notifies them; it
+        is rejected (and nothing is committed) if that account no longer exists or is not a student.
+      parameters:
+        - { name: report_type, in: path, required: true, schema: { type: string, enum: [post, message] } }
+        - { name: report_id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action_taken]
+              properties:
+                action_taken: { type: string, enum: [no_action, warning_issued, content_removed] }
+                review_notes: { type: string, maxLength: 2000 }
+                severity: { type: string, enum: [low, medium, high], default: low, description: Used by warning_issued. }
+      responses:
+        '200':
+          description: Resolved.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, enum: [success] }
+                  data:
+                    allOf:
+                      - { $ref: '#/components/schemas/ModerationReport' }
+                      - type: object
+                        properties:
+                          warning_id: { type: integer, description: Present when a warning was issued. }
+        '400': { $ref: '#/components/responses/ErrorGeneric' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Already resolved by someone else, or the content's author no longer exists.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /admin/moderation/warnings:
+    post:
+      tags: [Admin]
+      summary: Issue a warning to a student
+      description: >-
+        Requires role admin or moderator and a CSRF token. Only student accounts can be warned.
+        `related_type`/`related_id` are optional but must be given together, must exist and must
+        belong to the warned user. The warned user is notified. Repeating the same warning within a
+        minute returns the existing one (200, `created: false`) instead of warning twice.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user_id, reason]
+              properties:
+                user_id: { type: integer, minimum: 1 }
+                reason: { type: string, maxLength: 200 }
+                severity: { type: string, enum: [low, medium, high], default: low }
+                description: { type: string, maxLength: 2000 }
+                related_type: { type: string, enum: [post, message] }
+                related_id: { type: integer, minimum: 1 }
+                expires_in_days: { type: integer, minimum: 1, maximum: 365 }
+      responses:
+        '201': { description: Warning issued. }
+        '200': { description: The same warning was already issued in the last minute. }
+        '400': { $ref: '#/components/responses/ErrorGeneric' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /admin/moderation/warnings/{user_id}:
+    get:
+      tags: [Admin]
+      summary: A user's warning history
+      description: Requires role admin or moderator. `active=true` limits it to active, unexpired warnings.
+      parameters:
+        - { name: user_id, in: path, required: true, schema: { type: integer } }
+        - { name: active, in: query, schema: { type: boolean } }
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, enum: [success] }
+                  data:
+                    type: object
+                    properties:
+                      user: { type: object, properties: { id: { type: integer }, username: { type: string }, name: { type: string } } }
+                      total: { type: integer }
+                      warnings:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            id: { type: integer }
+                            reason: { type: string }
+                            description: { type: string, nullable: true }
+                            severity: { type: string }
+                            issued_by: { type: integer, nullable: true }
+                            related_type: { type: string, nullable: true }
+                            related_id: { type: integer, nullable: true }
+                            is_active: { type: boolean }
+                            expired: { type: boolean }
+                            expires_at: { type: string, format: date-time, nullable: true }
+                            issued_at: { type: string, format: date-time }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
 
   /student/profile/me/data:
     get:
@@ -6327,19 +6579,42 @@ paths:
   /student/leaderboard/snapshot:
     post:
       tags: [Leaderboard]
-      summary: Manually trigger a rank snapshot for yourself
-      description: Normally taken automatically by the daily scheduled job; this lets the client force one on demand.
+      summary: Take a leaderboard snapshot on demand
+      description: >-
+        Requires role admin or system, and a CSRF token. Runs the same `take_snapshot()` as the
+        weekly/monthly scheduled jobs, under the same distributed lock (409 if it is held, 503 if Redis is
+        unreachable). Returns 201 when rows were created and 200 when nothing was (a snapshot was
+        already taken today, or there is nobody to rank).
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                type: { type: string, enum: [weekly, monthly], default: weekly }
       responses:
-        '200':
-          description: OK.
+        '201':
+          description: Snapshot created.
           content:
             application/json:
-              schema:
-                type: object
-                properties:
-                  status: { type: string, enum: [success] }
-                  message: { type: string }
-                  data: { type: object, properties: { rank: { type: integer }, score: { type: integer } } }
+              schema: { $ref: '#/components/schemas/SnapshotResponse' }
+        '200':
+          description: Nothing was created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SnapshotResponse' }
+        '400': { $ref: '#/components/responses/ErrorGeneric' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: A snapshot is already being taken.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '503':
+          description: The lock service (Redis) is unreachable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
 
   /student/badges/available:
     get:
