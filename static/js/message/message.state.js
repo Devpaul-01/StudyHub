@@ -266,6 +266,17 @@ export function updateMessageStatus(clientTempId, serverMessage) {
   messageState.pendingMessages.delete(clientTempId);
 }
 
+/** The partner read these messages (read receipt). */
+export function markMessagesRead(messageIds) {
+  const ids = new Set(messageIds);
+  messageState.messages.forEach(m => {
+    if (ids.has(m.id)) {
+      m.is_read = true;
+      m.read_at = m.read_at || new Date().toISOString();
+    }
+  });
+}
+
 export function markMessageAsFailed(clientTempId) {
   const index = messageState.messages.findIndex(m => m.client_temp_id === clientTempId);
   if (index !== -1) {

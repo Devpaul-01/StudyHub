@@ -601,3 +601,21 @@ export async function handleLoadOlderMessages() {
     _loadingOlder = false;
   }
 }
+
+
+// ============================================================================
+// RESYNC (undo optimistic UI the server refused)
+// ============================================================================
+
+export async function handleResyncConversation() {
+  const partnerId = messageState.getCurrentPartnerId();
+  if (!partnerId) return;
+  try {
+    const result = await messageApi.fetchMessageHistory(partnerId);
+    if (messageState.getCurrentPartnerId() !== partnerId) return;
+    messageState.setMessages(result.messages ?? [], false, result.has_more ?? false);
+    render.renderMessageList();
+  } catch (error) {
+    console.error('Failed to resync conversation:', error);
+  }
+}

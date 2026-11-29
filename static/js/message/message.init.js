@@ -13,7 +13,7 @@ import * as messageApi   from './message.api.js';
 import * as messageState from './message.state.js';
 import { messageWS }     from './message.websocket.js';
 import * as render       from './message.render.js';
-import { handleLoadOlderMessages } from './message.events.js';
+import { handleLoadOlderMessages, handleResyncConversation } from './message.events.js';
 import { watchNetworkStatus, isOnline, watchVisibility } from './message.utils.js';
 
 const _toast = (msg, type) => { const fn = window.showToast || globalThis.showToast; fn?.(msg, type); };
@@ -23,6 +23,8 @@ const _toast = (msg, type) => { const fn = window.showToast || globalThis.showTo
 // ============================================================================
 
 let isInitialized = false;
+
+document.addEventListener('messages:resync', () => handleResyncConversation());
 
 // Messages that arrived while the tab was hidden are marked read when the
 // user returns to it.

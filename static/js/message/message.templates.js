@@ -20,7 +20,7 @@ export function conversationItemTemplate(conversation) {
   const isOnline = conversation.partner_online || false;
 
   const lastMessagePreview = lastMessage
-    ? `${lastMessage.is_own ? 'You: ' : ''}${lastMessage.body ? lastMessage.body.substring(0, 50) + (lastMessage.body.length > 50 ? '...' : '') : '📎 Attachment'}`
+    ? `${(lastMessage.from_me ?? lastMessage.is_own) ? 'You: ' : ''}${lastMessage.body ? lastMessage.body.substring(0, 50) + (lastMessage.body.length > 50 ? '...' : '') : '📎 Attachment'}`
     : 'No messages yet';
 
   const timeAgo = lastMessage ? formatConversationTime(lastMessage.sent_at) : '';

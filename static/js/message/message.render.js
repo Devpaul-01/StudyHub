@@ -123,6 +123,20 @@ export function updateMessageInUI(clientTempId, serverMessage) {
   messageEl.replaceWith(newEl);
 }
 
+/** Re-render the bubbles whose read state changed (read receipts). */
+export function updateMessageReadState(messageIds) {
+  const currentUserId = messageState.getCurrentUserId();
+  const all = messageState.getMessages();
+  messageIds.forEach(id => {
+    const el  = document.querySelector(`[data-message-id="${id}"]`);
+    const msg = all.find(m => m.id === id);
+    if (!el || !msg) return;
+    const tmp = document.createElement('div');
+    tmp.innerHTML = templates.messageTemplate(msg, currentUserId);
+    el.replaceWith(tmp.firstElementChild);
+  });
+}
+
 /**
  * Soft-delete: keep element in DOM but replace content with "This message was deleted".
  * Called for both DELETE_FOR_ME and DELETE_FOR_EVERYONE.

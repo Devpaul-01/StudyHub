@@ -15,6 +15,7 @@ import {
   showTypingIndicator,
   hideTypingIndicator,
   updatePartnerStatus,
+  updateMessageReadState,
 } from './message.render.js';
 
 const _toast = (msg, type) => { const fn = window.showToast || globalThis.showToast; fn?.(msg, type); };
@@ -122,7 +123,7 @@ class MessageWebSocket {
       const touchedPartners = new Set();
 
       for (const msg of missed) {
-        if (msg.type !== 'direct') {
+        if (msg.type && msg.type !== 'direct') {
           // Thread messages aren't part of this module's state (threads
           // have their own module) — only direct messages are merged here.
           continue;
@@ -222,13 +223,26 @@ class MessageWebSocket {
     });
 
     s.on(WS_EVENTS.MESSAGE_SENT, (data) => {
-      if (data.client_temp_id) {
+      // The ack goes to every session of the sender. This tab only has an
+      // optimistic bubble for sends it started itself; for one sent from
+      // another tab/device the message is new here.
+      const startedHere = data.client_temp_id &&
+        messageState.messageState.messages.some(m => m.client_temp_id === data.client_temp_id && m.id !== data.id);
+
+      if (startedHere) {
         messageState.updateMessageStatus(data.client_temp_id, data);
         updateMessageInUI(data.client_temp_id, data);
+        messageState.setSendingMessage(false);
+      } else if (!messageState.getMessages().some(m => m.id === data.id)) {
+        if (messageState.getCurrentPartnerId() === data.receiver_id) {
+          messageState.addMessage(data);
+          renderNewMessage(data);
+        }
       }
-      messageState.setSendingMessage(false);
 
-      const pid = messageState.getCurrentPartnerId();
+      // Update the preview of the conversation the message was sent TO,
+      // not whichever one is open when the ack arrives.
+      const pid = data.receiver_id;
       if (pid) {
         messageState.updateConversation(pid, {
           last_message:    data,
@@ -239,16 +253,38 @@ class MessageWebSocket {
     });
 
     s.on(WS_EVENTS.MESSAGE_ERROR, (data) => {
-      if (data.client_temp_id) {
-        messageState.markMessageAsFailed(data.client_temp_id);
-        const el = document.querySelector(`[data-temp-id="${data.client_temp_id}"]`);
-        if (el) {
-          el.classList.add('message-failed');
-          // Retry button already in template — just ensure the failed class is set
-        }
-      }
+      this._markSendFailed(data);
       messageState.setSendingMessage(false);
       _toast(data.message || 'Failed to send message', 'error');
+    });
+
+    // Structured errors for every other event: { message, code, event,
+    // client_temp_id? }. Previously these were dropped silently.
+    const DM_ERROR_EVENTS = new Set([
+      'send_message', 'typing', 'mark_read', 'add_message_reaction',
+      'remove_message_reaction', 'delete_message_for_me',
+      'delete_message_for_everyone', 'sync_state', 'get_online_status',
+    ]);
+    s.on(WS_EVENTS.ERROR, (data) => {
+      // The socket is shared with other modules (threads); only handle
+      // errors raised by direct-message events.
+      if (!data || !DM_ERROR_EVENTS.has(data.event)) return;
+      if (data.client_temp_id) this._markSendFailed(data);
+
+      // Undo optimistic UI for actions the server refused.
+      if (data.event === 'add_message_reaction') {
+        document.dispatchEvent(new CustomEvent('messages:resync'));
+      } else if (data.event === 'delete_message_for_me' || data.event === 'delete_message_for_everyone') {
+        document.dispatchEvent(new CustomEvent('messages:resync'));
+      }
+      _toast(data.message || 'Something went wrong', 'error');
+    });
+
+    // Read receipts: the partner read our messages.
+    s.on(WS_EVENTS.MESSAGES_READ, (data) => {
+      const ids = data?.message_ids || [];
+      messageState.markMessagesRead(ids);
+      updateMessageReadState(ids);
     });
 
     /**
@@ -303,9 +339,14 @@ class MessageWebSocket {
     });
 
     s.on(WS_EVENTS.ONLINE_STATUSES, (data) => {
-      // data: { user_id: boolean, … }
-      Object.entries(data).forEach(([uid, online]) => {
-        messageState.setUserOnline(parseInt(uid, 10), online);
+      // Server payload: { statuses: { "<user_id>": boolean, … } }
+      const statuses = data?.statuses ?? {};
+      Object.entries(statuses).forEach(([uid, online]) => {
+        const id = parseInt(uid, 10);
+        if (Number.isNaN(id)) return;
+        messageState.setUserOnline(id, online);
+        updatePartnerStatus(id, online);
+        this._updateConvListStatus(id, online);
       });
     });
 
@@ -348,6 +389,13 @@ class MessageWebSocket {
   markMessagesRead(messageIds) {
     if (!this.isConnected || !messageIds?.length) return;
     this.socket.emit(WS_EVENTS.MARK_READ, { message_ids: messageIds });
+  }
+
+  _markSendFailed(data) {
+    if (!data?.client_temp_id) return;
+    messageState.markMessageAsFailed(data.client_temp_id);
+    const safeId = (window.CSS && CSS.escape) ? CSS.escape(data.client_temp_id) : data.client_temp_id;
+    document.querySelector(`[data-temp-id="${safeId}"]`)?.classList.add('message-failed');
   }
 
   /**
