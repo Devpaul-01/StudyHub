@@ -119,3 +119,13 @@ def test_unique_index_blocks_a_raced_duplicate_insert(pair, db_session):
     with pytest.raises(IntegrityError):
         db_session.commit()
     db_session.rollback()
+
+
+def test_ack_reaches_every_session_of_the_sender(ws_client, pair):
+    """MSG-20: a second tab/device must learn about the message too."""
+    a, b = pair
+    tab1, tab2 = ws_client(a), ws_client(a)
+    tab1.emit("send_message", {"receiver_id": b.id, "body": "hello", "client_temp_id": "tmp_tabs"})
+    assert _events(tab1, "message_sent")[0]["client_temp_id"] == "tmp_tabs"
+    other = _events(tab2, "message_sent")
+    assert other and other[0]["body"] == "hello" and other[0]["from_me"] is True

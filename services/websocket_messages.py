@@ -781,7 +781,7 @@ class MessageWebSocketManager:
                     existing = Message.query.filter_by(
                         sender_id=current_user_id, client_temp_id=client_temp_id).first()
                     if existing:
-                        emit('message_sent', serialize_message(existing, current_user_id))
+                        self.emit_to_user(current_user_id, 'message_sent', serialize_message(existing, current_user_id))
                         return
 
                 # Save message to database. sent_at is naive UTC like every
@@ -807,7 +807,7 @@ class MessageWebSocketManager:
                         sender_id=current_user_id, client_temp_id=client_temp_id).first()
                     if winner is None:
                         raise
-                    emit('message_sent', serialize_message(winner, current_user_id))
+                    self.emit_to_user(current_user_id, 'message_sent', serialize_message(winner, current_user_id))
                     return
 
                 # Plan §5.4/§17.6: increment the receiver's unread-message
@@ -818,8 +818,10 @@ class MessageWebSocketManager:
                 self.emit_to_user(receiver_id, 'new_message',
                                   serialize_message(new_message, receiver_id))
 
-                # Confirm to sender
-                emit('message_sent', serialize_message(new_message, current_user_id))
+                # Confirm to every session of the sender (other tabs/devices
+                # render the message too), correlated by client_temp_id.
+                self.emit_to_user(current_user_id, 'message_sent',
+                                  serialize_message(new_message, current_user_id))
 
             except Exception as e:
                 current_app.logger.error(f'Send message error: {e}', exc_info=True)
