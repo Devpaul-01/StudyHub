@@ -216,170 +216,169 @@ def upload_message_resource(current_user):
 # HOMEWORK QUEUE
 # ============================================================================
 
+_MEDIA_CATEGORIES = ("images", "videos", "documents", "links")
+
+
+def _classify_resource(resource):
+    """Return ``(url, category, name, size)`` for a stored attachment, or None.
+
+    One classifier for the list and the count endpoint (they used to
+    classify differently, so the badge and the list disagreed). ``category``
+    is one of images / videos / documents / links. Generic files and audio
+    are filed under documents.
+    """
+    if isinstance(resource, str):
+        url, declared, name, size = resource, None, resource.split("/")[-1], None
+    elif isinstance(resource, dict):
+        url = resource.get("url")
+        declared = resource.get("type")
+        name = resource.get("filename") or resource.get("name") or (url.split("/")[-1] if url else "Unknown")
+        size = resource.get("size")
+    else:
+        return None
+    if not url:
+        return None
+
+    kind = declared if isinstance(declared, str) and declared else detect_media_type(url)
+    kind = kind.lower()
+    if kind.startswith("image"):
+        category = "images"
+    elif kind.startswith("video"):
+        category = "videos"
+    elif kind == "link":
+        category = "links"
+    else:  # document, file, audio, application/*, unknown
+        category = "documents"
+    return url, category, name, size
+
+
+def _shared_media_messages_query(current_user_id, partner_id):
+    """Messages with attachments between the two users, as the VIEWER sees them.
+
+    Visibility is per viewer: a message the *partner* deleted for themselves
+    (or a chat the partner cleared) must stay in this user's shared media -
+    the previous query required both deleted_by_* flags to be false, so
+    one person clearing their chat emptied the other's gallery.
+    """
+    return Message.query.filter(
+        or_(
+            and_(Message.sender_id == current_user_id, Message.receiver_id == partner_id,
+                 Message.deleted_by_sender.is_(False)),
+            and_(Message.sender_id == partner_id, Message.receiver_id == current_user_id,
+                 Message.deleted_by_receiver.is_(False)),
+        ),
+        Message.is_deleted.is_(False),
+        Message.resources.isnot(None),
+        # JSON null vs empty list: text-only messages store [] on older rows.
+        func.json_array_length(Message.resources) > 0,
+    )
+
+
 @messages_bp.route("/messages/shared-media/<int:partner_id>", methods=["GET"])
-@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=ip_key)
+@limiter.limit(RateLimitTier.BURST_OK, key_func=user_or_ip_key)
 @token_required
 def get_shared_media(current_user, partner_id):
     """
-    Get all shared media (images, videos, files, links) between current user and partner
-    
-    Returns media organized by type:
-    - images: All image files
-    - videos: All video files
-    - documents: PDFs, docs, etc.
-    - links: External links shared
-    - all: Everything chronologically
-    
+    Shared media (images, videos, documents, links) with a partner.
+
     Query params:
-    - type: Filter by media type (images|videos|documents|links|all) - default: all
-    - limit: Max items to return (default: 50, max: 200)
-    - page: Page number for pagination
+    - type: images|videos|documents|links|all (default all)
+    - limit: messages per page (default 50, 1..200)
+    - page: page number (default 1)
+
+    ``counts`` are totals across the whole conversation (not just this page).
     """
     try:
-        # Verify users are connected
         if not can_message(current_user.id, partner_id):
             return error_response("You must be connected to view shared media", 403)
-        
-        # Get filter parameters
-        media_type = request.args.get("type", "all").lower()
-        limit = min(int(request.args.get("limit", 50)), 200)
-        page = int(request.args.get("page", 1))
-        
-        # Get all messages with media between these users
-        messages_query = Message.query.filter(
-            or_(
-                and_(Message.sender_id == current_user.id, Message.receiver_id == partner_id),
-                and_(Message.sender_id == partner_id, Message.receiver_id == current_user.id)
-            ),
-            Message.deleted_by_sender == False,
-            Message.deleted_by_receiver == False,
-            Message.is_deleted==False,
-            Message.resources.isnot(None)
-        ).order_by(Message.sent_at.desc())
-        
-        # Paginate
-        paginated = messages_query.paginate(page=page, per_page=limit, error_out=False)
 
-        # N+1 fix (Document 4 §4): a DM thread only ever has two possible
-        # senders (current_user or partner) — pre-load both once instead of
-        # calling User.query.get(message.sender_id) inside the loop below.
+        media_type = request.args.get("type", "all").lower()
+        if media_type != "all" and media_type not in _MEDIA_CATEGORIES:
+            return error_response("type must be one of: all, " + ", ".join(_MEDIA_CATEGORIES), 422)
+        try:
+            limit = int(request.args.get("limit", 50))
+            page = int(request.args.get("page", 1))
+        except ValueError:
+            return error_response("limit and page must be positive integers", 422)
+        if limit < 1 or page < 1:
+            return error_response("limit and page must be positive integers", 422)
+        limit = min(limit, 200)
+
+        query = _shared_media_messages_query(current_user.id, partner_id)
+        paginated = query.order_by(Message.sent_at.desc(), Message.id.desc()).paginate(
+            page=page, per_page=limit, error_out=False)
+
         partner_user = User.query.get(partner_id)
         sender_map = {current_user.id: current_user, partner_id: partner_user}
 
-        # Process media by type
-        images = []
-        videos = []
-        documents = []
-        links = []
+        buckets = {name: [] for name in _MEDIA_CATEGORIES}
         all_media = []
-        
         for message in paginated.items:
-            if not message.resources:
-                continue
-            
             sender = sender_map.get(message.sender_id)
-            
-            message_meta = {
+            meta = {
                 "message_id": message.id,
-                "sent_at": message.sent_at.isoformat(),
+                "sent_at": _utc_iso(message.sent_at),
                 "from_me": message.sender_id == current_user.id,
                 "sender": {
-                    "id": sender.id,
-                    "name": sender.name,
-                    "username": sender.username,
-                    "avatar": sender.avatar
-                } if sender else None
+                    "id": sender.id, "name": sender.name,
+                    "username": sender.username, "avatar": sender.avatar,
+                } if sender else None,
             }
-            
-            # Process each resource in the message
-            for resource in message.resources:
-                # Resource can be a string (URL) or dict with metadata
-                if isinstance(resource, str):
-                    resource_url = resource
-                    resource_type = detect_media_type(resource_url)
-                    resource_name = resource_url.split('/')[-1]
-                    resource_size = None
-                elif isinstance(resource, dict):
-                    resource_url = resource.get("url")
-                    resource_type = resource.get("type", detect_media_type(resource_url))
-                    resource_name = resource.get("name", resource_url.split('/')[-1] if resource_url else "Unknown")
-                    resource_size = resource.get("size")
-                else:
+            for resource in message.resources or []:
+                classified = _classify_resource(resource)
+                if classified is None:
                     continue
-                
-                if not resource_url:
-                    continue
-                
-                media_item = {
-                    "url": resource_url,
-                    "type": resource_type,
-                    "name": resource_name,
-                    "size": resource_size,
-                    **message_meta
-                }
-                
-                # Categorize
-                if resource_type in ["image/jpeg", "image/png", "image/gif", "image/webp", "image"]:
-                    images.append(media_item)
-                elif resource_type in ["video/mp4", "video/webm", "video/quicktime", "video"]:
-                    videos.append(media_item)
-                elif resource_type in ["application/pdf", "application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "document"]:
-                    documents.append(media_item)
-                elif resource_type == "link":
-                    links.append(media_item)
-                
-                all_media.append(media_item)
-        
-        # Filter by requested type
-        if media_type == "images":
-            filtered_media = images
-        elif media_type == "videos":
-            filtered_media = videos
-        elif media_type == "documents":
-            filtered_media = documents
-        elif media_type == "links":
-            filtered_media = links
-        else:  # all
-            filtered_media = all_media
-        
-        # Get partner info
-        partner = User.query.get(partner_id)
-        
+                url, category, name, size = classified
+                item = {"url": url, "type": category, "name": name, "size": size, **meta}
+                buckets[category].append(item)
+                all_media.append(item)
+
+        filtered = all_media if media_type == "all" else buckets[media_type]
+
         return jsonify({
             "status": "success",
             "data": {
                 "partner": {
-                    "id": partner.id,
-                    "username": partner.username,
-                    "name": partner.name,
-                    "avatar": partner.avatar
-                } if partner else None,
-                "media": filtered_media,
-                "counts": {
-                    "total": len(all_media),
-                    "images": len(images),
-                    "videos": len(videos),
-                    "documents": len(documents),
-                    "links": len(links)
-                },
+                    "id": partner_user.id, "username": partner_user.username,
+                    "name": partner_user.name, "avatar": partner_user.avatar,
+                } if partner_user else None,
+                "media": filtered,
+                "counts": _shared_media_counts(current_user.id, partner_id),
                 "pagination": {
                     "page": page,
                     "per_page": limit,
-                    "total": paginated.total,
+                    "total": paginated.total,   # messages with attachments
                     "pages": paginated.pages,
                     "has_next": paginated.has_next,
-                    "has_prev": paginated.has_prev
+                    "has_prev": paginated.has_prev,
                 },
-                "filter": {
-                    "type": media_type,
-                    "showing": len(filtered_media)
-                }
-            }
+                "filter": {"type": media_type, "showing": len(filtered)},
+            },
         })
-        
-    except Exception as e:
+
+    except Exception:
         current_app.logger.exception("Get shared media error")
         return error_response("Failed to load shared media", 500)
+
+
+def _shared_media_counts(current_user_id, partner_id):
+    """Attachment counts by category across the whole conversation.
+
+    Only the JSON column is loaded (not whole message rows).
+    """
+    counts = {name: 0 for name in _MEDIA_CATEGORIES}
+    rows = (
+        _shared_media_messages_query(current_user_id, partner_id)
+        .with_entities(Message.resources)
+        .all()
+    )
+    for (resources,) in rows:
+        for resource in resources or []:
+            classified = _classify_resource(resource)
+            if classified is not None:
+                counts[classified[1]] += 1
+    counts["total"] = sum(counts[name] for name in _MEDIA_CATEGORIES)
+    return counts
 
 
 def detect_media_type(url):
@@ -424,70 +423,19 @@ def detect_media_type(url):
 @limiter.limit(RateLimitTier.BURST_OK, key_func=user_or_ip_key)
 @token_required
 def get_shared_media_count(current_user, partner_id):
-    """
-    Get count of shared media items by type
-    Lightweight endpoint for displaying badges/counts
-    """
+    """Counts of shared media by type (lightweight, for badges)."""
     try:
         if not can_message(current_user.id, partner_id):
             return error_response("Not authorized", 403)
-        
-        # Get all messages with media
-        messages_with_media = Message.query.filter(
-            or_(
-                and_(Message.sender_id == current_user.id, Message.receiver_id == partner_id),
-                and_(Message.sender_id == partner_id, Message.receiver_id == current_user.id)
-            ),
-            Message.deleted_by_sender == False,
-            Message.deleted_by_receiver == False,
-            Message.resources.isnot(None)
-        ).all()
-        
-        # Count by type
-        images = 0
-        videos = 0
-        documents = 0
-        links = 0
-        total = 0
-        
-        for message in messages_with_media:
-            if not message.resources:
-                continue
-            
-            for resource in message.resources:
-                resource_url = resource if isinstance(resource, str) else resource.get("url")
-                if not resource_url:
-                    continue
-                
-                media_type = detect_media_type(resource_url)
-                total += 1
-                
-                if "image" in media_type:
-                    images += 1
-                elif "video" in media_type:
-                    videos += 1
-                elif "document" in media_type:
-                    documents += 1
-                else:
-                    links += 1
-        
         return jsonify({
             "status": "success",
-            "data": {
-                "counts": {
-                    "total": total,
-                    "images": images,
-                    "videos": videos,
-                    "documents": documents,
-                    "links": links
-                }
-            }
+            "data": {"counts": _shared_media_counts(current_user.id, partner_id)},
         })
-        
-    except Exception as e:
+    except Exception:
         current_app.logger.exception("Get media count error")
         return error_response("Failed to get media count", 500)
-    
+
+
 @messages_bp.route("/messages/<int:message_id>/delete-for-everyone", methods=["DELETE"])
 @limiter.limit(RateLimitTier.WRITE_HEAVY, key_func=user_or_ip_key)
 @token_required
