@@ -202,10 +202,11 @@ class TestMarkRead:
         assert Message.query.get(m2.id).is_read is True
 
     def test_unread_count_reflects_unread_messages(
-        self, client, make_user, make_message, auth_headers
+        self, client, make_user, make_message, make_connection, auth_headers
     ):
         me = make_user()
         partner = make_user()
+        make_connection(me, partner, status="accepted")  # unread only counts connected partners
         make_message(partner, me, is_read=False)
         make_message(partner, me, is_read=True)
 
@@ -215,10 +216,11 @@ class TestMarkRead:
         assert resp.get_json()["data"]["unread_count"] == 1
 
     def test_unread_count_excludes_deleted_by_receiver(
-        self, client, make_user, make_message, auth_headers
+        self, client, make_user, make_message, make_connection, auth_headers
     ):
         me = make_user()
         partner = make_user()
+        make_connection(me, partner, status="accepted")  # unread only counts connected partners
         make_message(partner, me, is_read=False, deleted_by_receiver=True)
 
         resp = client.get("/student/messages/unread-count", headers=auth_headers(me))

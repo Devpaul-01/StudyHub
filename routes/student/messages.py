@@ -59,6 +59,8 @@ from services.connection_service import can_message
 # every mark-read site below using the exact row count each route's own
 # bulk update already returns (or a flat -1 for the single-message route).
 from services import counter_cache_service
+from services import direct_message_service as dms
+from services import presence_service
 # Phase 5b (Document 4 §1): WRITE_HEAVY-tier limiting on message send/delete/
 # block actions, BURST_OK for lightweight read-receipt-style actions.
 from services.rate_limit_service import limiter, RateLimitTier, user_or_ip_key, ip_key
@@ -606,13 +608,17 @@ def get_conversations(current_user):
     deleted for me never shows as the preview on my end.
     """
     try:
-        # Get all accepted connections for current user
+        # Accepted connections, plus ones the user (or the partner) blocked:
+        # a blocked partner must stay in the list so the history remains
+        # reachable and the UI can offer "unblock". Before this the blocked
+        # status was filtered out here, which made is_blocked_by_me below
+        # unreachable.
         connections = Connection.query.filter(
             or_(
                 Connection.requester_id == current_user.id,
                 Connection.receiver_id == current_user.id
             ),
-            Connection.status == "accepted"
+            Connection.status.in_(("accepted", "blocked"))
         ).all()
 
         # Extract all connected user IDs
@@ -628,14 +634,11 @@ def get_conversations(current_user):
         # visible message. Neither needs the full history in memory.
         #
         # (a) Unread counts — a GROUP BY aggregate, never hydrates full rows.
+        # Same definition as the badge / socket count (blocked or removed
+        # partners contribute nothing).
         unread_rows = (
-            db.session.query(Message.sender_id, func.count(Message.id))
-            .filter(
-                Message.receiver_id == current_user.id,
-                Message.is_read == False,
-                Message.is_deleted == False,
-                Message.deleted_by_receiver == False,
-            )
+            dms.unread_messages_query(current_user.id)
+            .with_entities(Message.sender_id, func.count(Message.id))
             .group_by(Message.sender_id)
             .all()
         )
@@ -769,6 +772,11 @@ def get_conversations(current_user):
                 elif bc.blocked_by_id == other_id:
                     blocked_by_partner_set.add(other_id)
 
+        # Presence for the whole list in one Redis round trip.
+        online_partner_ids = (
+            presence_service.get_online_user_ids(all_partner_ids) if all_partner_ids else set()
+        )
+
         # 3. last_msg_by_partner was already computed above via the windowed
         # SQL query — no Python re-scan of full message history needed here.
 
@@ -801,6 +809,7 @@ def get_conversations(current_user):
                     "avatar": partner.avatar,
                     "last_active": partner.last_active.isoformat() if partner.last_active else None
                 },
+                "partner_online": partner_id in online_partner_ids,
                 "unread_count": conv_data["unread_count"],
             }
 
@@ -833,7 +842,7 @@ def get_conversations(current_user):
                 elif last_message.resources:
                     first_resource = last_message.resources[0]
                     if isinstance(first_resource, dict):
-                        last_message_text = first_resource.get('resource_type', 'Media')
+                        last_message_text = first_resource.get('type') or first_resource.get('resource_type') or 'Media'
                     else:
                         last_message_text = detect_media_type(first_resource)
 
@@ -1113,13 +1122,8 @@ def get_unread_count(current_user):
     Get total unread message count (for badge)
     """
     try:
-        unread_count = Message.query.filter(
-            Message.receiver_id == current_user.id,
-            Message.is_read == False,
-            Message.is_deleted == False,
-            Message.deleted_by_receiver == False
-        ).count()
-        
+        unread_count = dms.count_unread(current_user.id)
+
         return jsonify({
             "status": "success",
             "data": {
