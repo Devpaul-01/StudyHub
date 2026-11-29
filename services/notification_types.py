@@ -19,6 +19,7 @@ GROUPS = (
     ("", "All", None),
     ("engagements", "Engagement", (
         "comment", "like", "solution_accepted",
+        "post_follow_comment", "post_follow_solution",
     )),
     ("mentions", "Mentions", (
         "mention", "thread_mention",

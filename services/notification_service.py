@@ -51,7 +51,7 @@ from sqlalchemy import and_, event, or_
 from sqlalchemy.orm import Session
 
 from extensions import db
-from models import Notification, Badge, User, Connection, ConnectionStatus, Comment
+from models import Notification, Badge, User, Connection, ConnectionStatus, Comment, PostFollow
 from services import notification_types
 
 logger = logging.getLogger(__name__)
@@ -506,3 +506,59 @@ def notify_welcome(user_id: int, name: str, *, features_link: str, rich: bool = 
     )
 
 
+# Upper bound per event so one popular post cannot turn a single comment into an
+# unbounded burst of inserts inside the request.
+POST_FOLLOWER_NOTIFY_LIMIT = 100
+
+
+def notify_post_followers(
+    post_id: int,
+    post_title: str,
+    actor_id: int,
+    actor_name: str,
+    *,
+    kind: str,
+    exclude_user_ids=(),
+) -> int:
+    """
+    Notify the people who follow a post (PostFollow) about new activity on it.
+
+    Following a post promised notifications - PostFollow.notify_on_comment and
+    notify_on_solution existed and were never read, so nothing was ever sent
+    (audit NOTIF-24). kind is "comment" or "solution". The actor and anyone in
+    exclude_user_ids (people already notified about the same event another way,
+    e.g. the post's author) are skipped. Returns how many were notified.
+    """
+    if kind not in ("comment", "solution"):
+        raise ValueError(f"unknown follow event: {kind!r}")
+    flag = PostFollow.notify_on_comment if kind == "comment" else PostFollow.notify_on_solution
+    skip = {actor_id, *exclude_user_ids}
+
+    follower_ids = [
+        row.student_id
+        for row in PostFollow.query.filter(
+            PostFollow.post_id == post_id,
+            flag.is_(True),
+            PostFollow.student_id.notin_(skip),
+        ).order_by(PostFollow.id).limit(POST_FOLLOWER_NOTIFY_LIMIT)
+    ]
+
+    if kind == "comment":
+        title = f"{actor_name} commented on a post you follow"
+        notification_type = "post_follow_comment"
+    else:
+        title = "A solution was accepted on a post you follow"
+        notification_type = "post_follow_solution"
+    notified = 0
+    for follower_id in follower_ids:
+        created = notify(
+            user_id=follower_id,
+            title=title,
+            body=f'"{post_title}"',
+            notification_type=notification_type,
+            related_type="post",
+            related_id=post_id,
+            actor_id=actor_id,
+        )
+        notified += 1 if created is not None else 0
+    return notified

@@ -208,6 +208,12 @@ def mark_solution(current_user, post_id):
                 related_id=post_id,
                 actor_id=current_user.id,
             )
+
+            # Followers of the post (the solver was notified above, so is skipped)
+            notification_service.notify_post_followers(
+                post_id, post.title, current_user.id, current_user.name,
+                kind="solution", exclude_user_ids={commenter.id},
+            )
         
         db.session.commit()
 
@@ -644,6 +650,12 @@ def create_comment(current_user):
                 related_id=post_id,
                 actor_id=current_user.id,
             )
+
+        # Followers of the post (the author was notified above, so is skipped)
+        notification_service.notify_post_followers(
+            post_id, post.title, current_user.id, current_user.name,
+            kind="comment", exclude_user_ids={post.student_id},
+        )
         
         # Update activity
         update_user_activity(current_user.id, "comment")
