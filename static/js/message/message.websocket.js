@@ -107,7 +107,10 @@ class MessageWebSocket {
       // connect (lastSync is null) the server just replies with an empty
       // sync_complete — see handle_sync_state() in
       // services/websocket_messages.py.
-      s.emit(WS_EVENTS.SYNC_STATE, { last_sync: lastSync });
+      s.emit(WS_EVENTS.SYNC_STATE, {
+        last_sync: lastSync,
+        after_id:  messageState.messageState.lastMessageReceivedId,
+      });
 
       // Hide reconnecting banner
       import('./message.render.js').then(r => r.hideReconnectingBanner());
@@ -115,6 +118,11 @@ class MessageWebSocket {
 
     s.on(WS_EVENTS.SYNC_COMPLETE, (data) => {
       const missed = data?.messages || [];
+
+      // More than one page was missed: keep pulling from where this page ended.
+      if (data?.has_more && data.next_cursor) {
+        s.emit(WS_EVENTS.SYNC_STATE, data.next_cursor);
+      }
       if (missed.length === 0) return;
 
       console.log(`🔄 Sync: ${missed.length} message(s) missed while disconnected`);

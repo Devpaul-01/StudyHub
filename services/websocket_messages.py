@@ -41,7 +41,7 @@ import os
 import socket as _hostsocket
 import threading
 import uuid
-from models import User, Message, Connection, MessageReaction, ThreadMember, ThreadMessage
+from models import User, Message, Connection, MessageReaction
 from extensions import db
 from sqlalchemy import or_, and_
 from sqlalchemy.exc import IntegrityError
@@ -103,6 +103,7 @@ def _utcnow() -> datetime:
 
 
 MAX_MARK_READ_IDS = 200
+SYNC_PAGE_SIZE = 100
 
 # Per-user fixed-window limits for direct-message socket events:
 # {action: (max events, window seconds)}. Backed by Redis so the budget is
@@ -1110,142 +1111,85 @@ class MessageWebSocketManager:
         @self.socketio.on('request_unread_count')
         @self.auth_required
         def handle_request_unread_count(current_user_id, data):
-            """Get unread message count"""
+            """Get unread message count (same definition as REST)."""
             try:
-                unread_count = Message.query.filter(
-                    Message.receiver_id == current_user_id,
-                    Message.is_read == False,
-                    Message.deleted_by_receiver == False
-                ).count()
-                
-                emit('unread_count', {'count': unread_count})
-                
+                emit('unread_count', {'count': dms.count_unread(current_user_id)})
             except Exception as e:
-                current_app.logger.error(f'Unread count error: {e}')
+                current_app.logger.error(f'Unread count error: {e}', exc_info=True)
 
         # ====================================================================
-        # SYNC STATE (Batch 2)
+        # SYNC STATE
         # ====================================================================
         #
-        # This existed, fully written, in services/websocket_events.py —
-        # but that whole module is dead code: app.py only wires up
-        # services/websocket_messages.py's init_message_websocket (see the
-        # note at app.py's import of it), so 'sync_state' was never an
-        # event the live server actually listened for, and the frontend
-        # never emitted it either. Ported here (into the module that's
-        # actually registered) rather than just registering the old file,
-        # since nothing else in that file has been verified against the
-        # current schema the way this handler's field references were
-        # checked here (User/Message/ThreadMember/ThreadMessage field
-        # names all confirmed against models.py before porting).
+        # After a reconnect (phone sleep, network blip, deploy) the client
+        # sends the newest message it saw and gets what it missed. Direct
+        # messages only: thread messages have their own module, and this
+        # handler used to compute them (one User query per row) just for the
+        # client to skip them.
         #
-        # static/js/message/message.websocket.js emits this after a
-        # reconnect, with the timestamp of the last message it saw, so a
-        # client that was briefly disconnected (phone sleep, network
-        # blip) can catch up on anything it missed instead of silently
-        # having a gap in its message history.
+        # Payload: {'last_sync': ISO timestamp|None, 'after_id': int|None}
+        # Reply:   sync_complete {messages, has_more, next_cursor, count}
+        # Messages are fetched oldest-first in pages of SYNC_PAGE_SIZE; while
+        # has_more is true the client asks again with next_cursor.
 
         @self.socketio.on('sync_state')
         @self.auth_required
         def handle_sync_state(current_user_id, data):
-            """
-            Sync state after reconnection.
-            Client sends the last timestamp it saw; server sends everything
-            since then.
-
-            Expected payload: {'last_sync': '2025-01-15T10:30:00Z'}
-            """
             try:
-                last_sync_str = (data or {}).get('last_sync')
+                if self._rate_limited(current_user_id, 'sync_state', event='sync_state'):
+                    return
+                data = data if isinstance(data, dict) else {}
+                last_sync_str = data.get('last_sync')
+                after_id = _as_int(data.get('after_id')) or 0
 
                 if not last_sync_str:
-                    # No previous sync point to work from (e.g. first-ever
-                    # connect this session) — nothing to catch up on.
-                    emit('sync_complete', {
-                        'messages': [],
-                        'current_timestamp': datetime.now(timezone.utc).isoformat()
-                    })
+                    # No previous sync point (first connect this session).
+                    emit('sync_complete', {'messages': [], 'count': 0, 'has_more': False,
+                                           'next_cursor': None})
                     return
 
-                last_sync = datetime.fromisoformat(last_sync_str.replace('Z', '+00:00'))
+                try:
+                    last_sync = datetime.fromisoformat(str(last_sync_str).replace('Z', '+00:00'))
+                except ValueError:
+                    self.emit_error('Invalid last_sync', code='invalid_last_sync', event='sync_state')
+                    return
+                if last_sync.tzinfo is not None:
+                    last_sync = last_sync.astimezone(timezone.utc).replace(tzinfo=None)
 
-                missed_messages = Message.query.filter(
+                # (sent_at, id) keyset: strictly after the cursor, so messages
+                # sharing a timestamp across a page boundary are not skipped.
+                query = Message.query.filter(
                     Message.receiver_id == current_user_id,
-                    Message.sent_at > last_sync,
-                    Message.deleted_by_receiver == False
-                ).order_by(Message.sent_at.asc()).limit(100).all()
+                    Message.is_deleted.is_(False),
+                    Message.deleted_by_receiver.is_(False),
+                    or_(
+                        Message.sent_at > last_sync,
+                        and_(Message.sent_at == last_sync, Message.id > after_id),
+                    ),
+                ).order_by(Message.sent_at.asc(), Message.id.asc())
 
-                thread_ids = [
-                    m.thread_id for m in
-                    ThreadMember.query.filter_by(student_id=current_user_id).all()
-                ]
+                page = query.limit(SYNC_PAGE_SIZE + 1).all()
+                has_more = len(page) > SYNC_PAGE_SIZE
+                page = page[:SYNC_PAGE_SIZE]
 
-                missed_thread_messages = []
-                if thread_ids:
-                    missed_thread_messages = ThreadMessage.query.filter(
-                        ThreadMessage.thread_id.in_(thread_ids),
-                        ThreadMessage.sent_at > last_sync
-                    ).order_by(ThreadMessage.sent_at.asc()).limit(100).all()
-
-                messages_data = []
-                for msg in missed_messages:
-                    sender = User.query.get(msg.sender_id)
-                    messages_data.append({
-                        'type': 'direct',
-                        'id': msg.id,
-                        'sender_id': msg.sender_id,
-                        'sender': {
-                            'id': sender.id,
-                            'username': sender.username,
-                            'name': sender.name,
-                            'avatar': sender.avatar
-                        } if sender else None,
-                        'text_content': msg.body,
-                        'resources': msg.resources,
-                        'sent_at': msg.sent_at.isoformat(),
-                        'status': msg.status
-                    })
-
-                for msg in missed_thread_messages:
-                    sender = User.query.get(msg.sender_id)
-                    messages_data.append({
-                        'type': 'thread',
-                        'id': msg.id,
-                        'thread_id': msg.thread_id,
-                        'sender_id': msg.sender_id,
-                        'sender': {
-                            'id': sender.id,
-                            'username': sender.username,
-                            'name': sender.name,
-                            'avatar': sender.avatar
-                        } if sender else None,
-                        'text_content': msg.text_content,
-                        # The ported-from-dead-code version of this
-                        # referenced msg.resources, which does not exist
-                        # on ThreadMessage (only Message has that field) —
-                        # it would have raised an AttributeError the
-                        # moment this ever actually ran. ThreadMessage's
-                        # real attachment fields are surfaced instead.
-                        'attachment': {
-                            'url': msg.attachment_url,
-                            'name': msg.attachment_name,
-                            'type': msg.attachment_type,
-                        } if msg.attachment_url else None,
-                        'sent_at': msg.sent_at.isoformat()
-                    })
+                sender_ids = {m.sender_id for m in page}
+                users = {u.id: u for u in User.query.filter(User.id.in_(sender_ids)).all()} if sender_ids else {}
+                reactions = build_reactions_map(m.id for m in page)
+                messages = [serialize_message(m, current_user_id, users, reactions) for m in page]
 
                 emit('sync_complete', {
-                    'messages': messages_data,
-                    'count': len(messages_data),
-                    'current_timestamp': datetime.now(timezone.utc).isoformat()
+                    'messages': messages,
+                    'count': len(messages),
+                    'has_more': has_more,
+                    'next_cursor': (
+                        {'last_sync': messages[-1]['sent_at'], 'after_id': messages[-1]['id']}
+                        if messages else None
+                    ),
                 })
 
             except Exception as e:
-                current_app.logger.error(f'Sync state error: {e}')
-                emit('sync_complete', {
-                    'messages': [],
-                    'current_timestamp': datetime.now(timezone.utc).isoformat()
-                })
+                current_app.logger.error(f'Sync state error: {e}', exc_info=True)
+                self.emit_error('Failed to sync messages', code='sync_failed', event='sync_state')
 
         # ====================================================================
         # PING/PONG

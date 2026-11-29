@@ -37,7 +37,9 @@ import datetime
 from dataclasses import dataclass, field
 
 from extensions import db
-from models import Message
+from sqlalchemy import select, union
+
+from models import Connection, Message
 
 DELETE_FOR_EVERYONE_WINDOW_SECONDS = 300  # 5 minutes, matching the WS handler
 
@@ -202,3 +204,38 @@ def mark_messages_read(*, user_id: int, message_ids: list[int]) -> MarkReadResul
         sender_ids_to_notify=sender_map,
         marked_count=len(marked_ids),
     )
+
+
+# ---------------------------------------------------------------------------
+# Unread counting (single definition used by REST and WebSocket)
+# ---------------------------------------------------------------------------
+
+def _accepted_partner_ids(user_id: int):
+    """Subquery of user ids that have an accepted connection with ``user_id``."""
+    as_requester = select(Connection.receiver_id).where(
+        Connection.requester_id == user_id, Connection.status == "accepted")
+    as_receiver = select(Connection.requester_id).where(
+        Connection.receiver_id == user_id, Connection.status == "accepted")
+    return union(as_requester, as_receiver).subquery()
+
+
+def unread_messages_query(user_id: int):
+    """Messages ``user_id`` still has to read.
+
+    One definition for the badge, ``/unread-count``, ``unread_count`` socket
+    events and the conversation list (they used to disagree): unread,
+    addressed to the user, not deleted by either route, and sent by someone
+    the user is still connected to (blocked/removed partners don't count).
+    """
+    partners = _accepted_partner_ids(user_id)
+    return Message.query.filter(
+        Message.receiver_id == user_id,
+        Message.is_read.is_(False),
+        Message.is_deleted.is_(False),
+        Message.deleted_by_receiver.is_(False),
+        Message.sender_id.in_(select(partners.c[0])),
+    )
+
+
+def count_unread(user_id: int) -> int:
+    return unread_messages_query(user_id).count()

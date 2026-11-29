@@ -54,6 +54,7 @@ export const messageState = {
   // sync_state needs the *previous* known-good timestamp to ask "what did
   // I miss since then?" — reading lastSyncTime at that moment would
   // always yield a ~0-second gap and defeat the point of syncing.
+  lastMessageReceivedId: null,
   lastMessageReceivedAt: null,
 
   // ── Failed / retry ───────────────────────────────────────────────────────
@@ -241,10 +242,15 @@ export function addMessage(message) {
   // Batch 2: track the newest message timestamp seen from the server, for
   // sync_state on reconnect — see the field's own comment above for why
   // this is kept separate from lastSyncTime.
-  if (message.sent_at) {
+  // Only INCOMING messages move the cursor: sync_state returns incoming
+  // messages, and an outgoing message sent from another tab must not push
+  // the cursor past an incoming one that was missed.
+  if (message.sent_at && message.from_me === false) {
     const ts = new Date(message.sent_at);
-    if (!messageState.lastMessageReceivedAt || ts > new Date(messageState.lastMessageReceivedAt)) {
+    const current = messageState.lastMessageReceivedAt ? new Date(messageState.lastMessageReceivedAt) : null;
+    if (!current || ts > current || (ts.getTime() === current.getTime() && message.id > (messageState.lastMessageReceivedId || 0))) {
       messageState.lastMessageReceivedAt = message.sent_at;
+      messageState.lastMessageReceivedId = message.id;
     }
   }
 }
