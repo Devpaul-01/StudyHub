@@ -181,9 +181,9 @@ export async function canMessage(userId) {
 
 export async function blockUser(userId) {
   try {
-    await api.post(API_ENDPOINTS.BLOCK_USER(userId));
+    return await api.post(API_ENDPOINTS.BLOCK_USER(userId));
   } catch (error) {
-    _toast(error.message, 'error');
+    // (the error path used to call an undefined _toast and mask the real error)
     console.error('Failed to block user:', error);
     throw error;
   }
@@ -200,7 +200,7 @@ export async function unblockUser(userId) {
 
 export async function reportMessage(messageId, reason, description = '') {
   try {
-    await api.post(API_ENDPOINTS.REPORT_MESSAGE(messageId), { reason, description });
+    return await api.post(API_ENDPOINTS.REPORT_MESSAGE(messageId), { reason, description });
   } catch (error) {
     console.error('Failed to report message:', error);
     throw error;

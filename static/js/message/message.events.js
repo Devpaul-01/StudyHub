@@ -378,15 +378,17 @@ export async function handleSubmitReport(target) {
   }
 
   try {
-    const response = await messageApi.reportMessage(messageId, reason, desc);
-    if(!response.status === 'success'){
-      toast(response.message, 'error');
-      return;
-    }
+    await messageApi.reportMessage(messageId, reason, desc);
     toast('Report submitted — thank you', 'success');
     modals.closeReportMessageModal();
-  } catch {
-  
+  } catch (error) {
+    // 409 = this user already reported the message.
+    if (error?.status === 409) {
+      toast('You have already reported this message', 'info');
+      modals.closeReportMessageModal();
+    } else {
+      toast(error?.message || 'Failed to submit report', 'error');
+    }
   }
 }
 
@@ -465,10 +467,11 @@ export async function handleBlockUser() {
     onConfirm: async () => {
       try {
         await messageApi.blockUser(partnerId);
-      } catch {
-        // Block may still have succeeded — continue with UI update
+      } catch (error) {
+        // Only reflect a block that actually happened.
+        toast(error?.message || `Failed to block ${partner.name}`, 'error');
+        return;
       }
-      // Always update UI regardless — backend block is optimistic
       messageState.updateConversation(partnerId, { is_blocked_by_me: true });
       render.updateConversationItem(partnerId);
       toast(`${partner.name} blocked`, 'success');
