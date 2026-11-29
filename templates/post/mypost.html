@@ -460,6 +460,7 @@
 
     <script src="/static/js/core/api.js"></script>
     <script src="/static/js/core/utils.js"></script>
+    <script type="module" src="/static/js/analytics/analytics.post.js"></script>
     <script>
         let allPosts = [];
         let currentFilter = 'all';
@@ -605,9 +606,7 @@
             window.location.href = `/student/posts/${id}/edit`;
         }
 
-        function viewAnalytics(id) {
-            window.location.href = `/student/analytics/post/${id}`;
-        }
+        // viewAnalytics(id) is defined by analytics.post.js (modal; AN-09).
 
         async function deletePost(id) {
             if (!confirm('Are you sure you want to delete this post?')) return;
