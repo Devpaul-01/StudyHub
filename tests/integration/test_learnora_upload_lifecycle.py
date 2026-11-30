@@ -191,3 +191,41 @@ class TestOrphanCleanup:
         assert resp.status_code == 200  # the stream itself opened fine
         assert len(_load_conversation_raw(conv_id)["messages"]) == 2  # user turn undone
         assert len(storage.deleted) == 1 and storage.deleted[0].startswith("pid-")
+
+
+class TestAttachmentContextIsStored:
+    """LRN-12: the extracted text is kept with the turn, bounded, and never exposed by the API."""
+
+    def test_text_of_an_attached_file_is_stored_bounded_and_hidden_from_the_api(
+        self, client, db_session, make_user, auth_headers, csrf_headers,
+        fake_provider_and_assistant, storage,
+    ):
+        user = make_user()
+        conv = _conversation(db_session, user, messages=list(_PRIOR_EXCHANGE), total_messages=2)
+        conv_id = conv.id
+        big = ("PAGE-ONE " * 1000).encode()
+
+        _post(client, user, conv, [("notes.txt", big)], auth_headers, csrf_headers)
+
+        stored_user = _load_conversation_raw(conv_id)["messages"][2]
+        (entry,) = stored_user["context_files"]
+        assert entry["filename"] == "notes.txt"
+        assert entry["text"].startswith("PAGE-ONE")
+        assert len(entry["text"]) <= 3000
+
+        listed = client.get(
+            f"/student/learnora/api/conversations/{conv_id}", headers=auth_headers(user)
+        ).get_json()["data"]["messages"]
+        assert all("context_files" not in m for m in listed)
+
+    def test_a_message_without_files_stores_no_context_files(
+        self, client, db_session, make_user, auth_headers, csrf_headers,
+        fake_provider_and_assistant, storage,
+    ):
+        user = make_user()
+        conv = _conversation(db_session, user, messages=list(_PRIOR_EXCHANGE), total_messages=2)
+        conv_id = conv.id
+
+        _post(client, user, conv, [], auth_headers, csrf_headers)
+
+        assert "context_files" not in _load_conversation_raw(conv_id)["messages"][2]

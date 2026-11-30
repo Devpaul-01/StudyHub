@@ -896,11 +896,52 @@ class StudyAssistant:
         history to replay, those extra keys go along for the ride.
         """
         raw = self.summarize_conversation() if self.should_summarize() else self.conversation_history[-10:]
+        replay = self._file_replay(raw)
         return [
-            {"role": m.get("role", "user"), "content": m.get("content", "")}
+            {"role": m.get("role", "user"), "content": replay.get(id(m), m.get("content", ""))}
             for m in raw
             if m.get("role") and m.get("content") is not None
         ]
+
+    # Replaying attachments (LRN-12). Without this a follow-up such as "what
+    # was on page 2?" reaches the model with neither the file nor its name.
+    FILE_REPLAY_MAX_TURNS = 2      # newest attachment-bearing turns that get text back
+    FILE_REPLAY_TOTAL_CHARS = 6000  # across all replayed files
+
+    def _file_replay(self, raw):
+        """
+        Map id(message) -> content with the turn's attachments added back.
+
+        The newest ``FILE_REPLAY_MAX_TURNS`` attachment turns get their stored
+        text (within ``FILE_REPLAY_TOTAL_CHARS``); older ones get a one-line
+        note naming the files, so the model at least knows they existed and
+        can say the content is no longer available instead of guessing.
+        """
+        out = {}
+        replayed_turns = 0
+        budget = self.FILE_REPLAY_TOTAL_CHARS
+        for msg in reversed(raw):
+            files = msg.get("context_files")
+            content = msg.get("content")
+            if msg.get("role") != "user" or not files or not isinstance(content, str):
+                continue
+            names = ", ".join(f.get("filename", "file") for f in files)
+            if replayed_turns < self.FILE_REPLAY_MAX_TURNS:
+                replayed_turns += 1
+                parts = []
+                for f in files:
+                    text = f.get("text")
+                    if text is None:
+                        parts.append(f"[Attached image earlier: {f.get('filename', 'file')} (image not shown again)]")
+                        continue
+                    chunk = text[:max(budget, 0)]
+                    budget -= len(chunk)
+                    suffix = "" if len(chunk) == len(text) else "\n[…file text shortened…]"
+                    parts.append(f"[Attached file: {f.get('filename', 'file')}]\n{chunk}{suffix}")
+                out[id(msg)] = content + "\n\n" + "\n\n".join(parts)
+            else:
+                out[id(msg)] = content + f"\n\n[Earlier attachments, content no longer available: {names}]"
+        return out
 
     def select_model(self, has_images: bool):
         """

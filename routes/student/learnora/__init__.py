@@ -123,6 +123,11 @@ DEFAULT_DAILY_MESSAGE_LIMIT = 50
 # unbounded number of files.
 MAX_CHAT_ATTACHMENTS = 5
 
+# Extracted file text kept with the user turn so later questions can still be
+# answered from the file (LRN-12). Bounded: the JSON column grows with it.
+CONTEXT_FILE_CHARS = 3000
+CONTEXT_FILES_PER_TURN = 3
+
 # "Continue in chat" seeds carry a post question + answer and routinely exceed
 # the 2,000-char limit for typed messages (LRN-15).
 MAX_SEED_CHARS = 8000
@@ -1071,6 +1076,9 @@ def _chat(current_user, lock):
                 "attachments": uploaded_file_metadata,
                 "is_continue": is_continue
             }
+            context_files = _context_files(file_result["texts"])
+            if context_files:
+                user_msg["context_files"] = context_files
             conversation.messages.append(user_msg)
             conversation.total_messages += 1
             conversation.last_message_at = datetime.datetime.utcnow()
@@ -1286,6 +1294,25 @@ def _chat(current_user, lock):
 # -----------------------------------------------------------
 # CONVERSATION MANAGEMENT
 # -----------------------------------------------------------
+
+def _context_files(extracted):
+    """
+    Compact record of what the model saw in a turn's attachments (LRN-12).
+
+    Text of documents/code is kept (bounded); images are recorded by name
+    only, since pixels are not replayed. Never returned by the API (see
+    ``_PUBLIC_MESSAGE_KEYS``).
+    """
+    kept = []
+    for item in extracted or []:
+        if len(kept) >= CONTEXT_FILES_PER_TURN and item.get("type") != "image":
+            continue
+        entry = {"filename": item.get("filename") or "file"}
+        if item.get("type") != "image":
+            entry["text"] = (item.get("content") or "")[:CONTEXT_FILE_CHARS]
+        kept.append(entry)
+    return kept
+
 
 def _prepare_seed(text):
     """
