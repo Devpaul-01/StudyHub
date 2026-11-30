@@ -725,6 +725,26 @@ def view_thread_page(current_user, thread_id):
     return render_template("thread-view.html")
 
 
+def _join_blocked(thread_id: int, user_id: int) -> bool:
+    """
+    True when the join endpoint would refuse this user because of their
+    request history (pending request, pending invite, 24h rejection cooldown).
+    Keeps `can_join` in step with request_join_thread (TH-04 / TH-26) so the
+    UI never offers a Join button the server is going to reject.
+    """
+    req = ThreadJoinRequest.query.filter_by(
+        thread_id=thread_id, requester_id=user_id
+    ).first()
+    if not req:
+        return False
+    status = getattr(req.status, "value", req.status)
+    if status in ("pending", "invited"):
+        return True
+    if status == "rejected" and req.reviewed_at:
+        return (datetime.datetime.utcnow() - req.reviewed_at) < datetime.timedelta(hours=24)
+    return False
+
+
 @threads_discovery_bp.route("/threads/<int:thread_id>", methods=["GET"])
 @limiter.limit(RateLimitTier.PUBLIC_READ, key_func=ip_key)
 @token_required
@@ -794,8 +814,10 @@ def get_thread(current_user, thread_id):
             "can_join": (
                 not is_member and
                 thread.is_open and
-                thread.member_count < thread.max_members
-            )
+                thread.member_count < thread.max_members and
+                not _join_blocked(thread_id, current_user.id)
+            ),
+            "requires_approval": bool(thread.requires_approval),
         }
 
         if is_member:

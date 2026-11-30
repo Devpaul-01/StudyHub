@@ -1074,14 +1074,16 @@ export async function handleJoinThread(threadId) {
 
     openJoinRequestModal(thread, async (message) => {
       try {
-        await requestJoinThread(threadId, message ? { message } : {});
+        const res = await requestJoinThread(threadId, message ? { message } : {});
+        // The server decides (open thread / removed member / approval needed).
+        const joined = res?.data?.joined ?? !thread.requires_approval;
         showToast(
-          thread.requires_approval
-            ? 'Join request sent! Waiting for approval.'
-            : 'You joined the thread!',
+          joined
+            ? 'You joined the thread!'
+            : 'Join request sent! Waiting for approval.',
           'success'
         );
-        if (!thread.requires_approval) {
+        if (joined) {
           await handleLoadThreadList();
           await handleOpenThread(threadId);
         }

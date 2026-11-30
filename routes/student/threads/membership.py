@@ -97,6 +97,11 @@ def leave_thread(current_user, thread_id):
             return error_response("You are not a member of this thread", 404)
 
         db.session.delete(membership)
+        # TH-04: drop the user's join-request history so they can rejoin later
+        # (a stale 'approved' row used to lock them out with a permanent 409).
+        ThreadJoinRequest.query.filter_by(
+            thread_id=thread_id, requester_id=current_user.id
+        ).delete(synchronize_session=False)
         Thread.query.filter_by(id=thread_id).update(
             {Thread.member_count: case(
                 (Thread.member_count > 1, Thread.member_count - 1),
@@ -164,6 +169,20 @@ def remove_member(current_user, thread_id, user_id):
             return error_response("User is not a member", 404)
 
         db.session.delete(member)
+        # TH-04: remember the removal. A removed user can ask to rejoin, but
+        # always needs a moderator's approval (even if the thread is open).
+        history = ThreadJoinRequest.query.filter_by(
+            thread_id=thread_id, requester_id=user_id
+        ).first()
+        if history:
+            history.status      = "removed"
+            history.reviewed_at = datetime.datetime.utcnow()
+            history.reviewed_by = current_user.id
+        else:
+            db.session.add(ThreadJoinRequest(
+                thread_id=thread_id, requester_id=user_id, status="removed",
+                reviewed_at=datetime.datetime.utcnow(), reviewed_by=current_user.id,
+            ))
         Thread.query.filter_by(id=thread_id).update(
             {Thread.member_count: case(
                 (Thread.member_count > 1, Thread.member_count - 1),
@@ -436,19 +455,90 @@ def cancel_join_request(current_user, request_id):
         return error_response("Failed to cancel request")
 
 
+def _reserve_slots(thread_id: int, n: int = 1) -> bool:
+    """
+    Atomically claim `n` member slots (TH-14). The capacity check and the
+    increment are a single conditional UPDATE, so two concurrent joins can
+    never both pass a stale `member_count < max_members` check. Returns False
+    when the thread does not have room. The caller inserts the ThreadMember
+    rows in the same transaction and rolls back if anything fails.
+    """
+    updated = Thread.query.filter(
+        Thread.id == thread_id,
+        Thread.member_count + n <= Thread.max_members,
+    ).update(
+        {
+            Thread.member_count:  Thread.member_count + n,
+            Thread.last_activity: datetime.datetime.utcnow(),
+        },
+        synchronize_session=False,
+    )
+    return updated == 1
+
+
+def _announce_new_member(thread: "Thread", user_id: int) -> None:
+    """Realtime fan-out after a member was added (best effort, after commit)."""
+    try:
+        from services.websocket_threads import thread_ws_manager
+        requester = User.query.get(user_id)
+        thread_ws_manager.broadcast_to_thread(thread.id, "thread_member_joined", {
+            "thread_id": thread.id,
+            "user": {
+                "id":       requester.id,
+                "name":     requester.name,
+                "username": requester.username,
+                "avatar":   requester.avatar,
+            } if requester else None,
+        })
+        # The new member is not in the thread room yet: use the personal room.
+        thread_ws_manager.notify_user(user_id, "thread_joined", {
+            "thread_id": thread.id,
+            "thread": {
+                "id":            thread.id,
+                "title":         thread.title,
+                "avatar":        thread.avatar,
+                "description":   thread.description,
+                "department":    thread.department,
+                "tags":          thread.tags or [],
+                "member_count":  thread.member_count,
+                "max_members":   thread.max_members,
+                "is_open":       thread.is_open,
+                "last_activity": thread.last_activity.isoformat(),
+                "your_role":     "member",
+                "unread_count":  0,
+            },
+        })
+    except Exception as ws_err:  # noqa: BLE001
+        current_app.logger.warning(
+            f"[THREAD_MEMBER_ANNOUNCE_FAILED] thread_id={thread.id} error={ws_err!r}"
+        )
+
+
+_MAX_JOIN_MESSAGE_LEN = 500
+
+
 @threads_membership_bp.route("/threads/<int:resource_id>/join", methods=["POST"])
 @limiter.limit(RateLimitTier.WRITE_HEAVY, key_func=user_or_ip_key)
 @token_required
 def request_join_thread(current_user, resource_id):
     """
-    Request to join a thread.
-    FIX: request body parsed only once at the top (previously re-read stream).
+    Join a thread.
+
+    - requires_approval = True (or the user was removed earlier): creates a
+      pending request for a moderator (TH-05).
+    - requires_approval = False: the user joins immediately, atomically
+      respecting max_members (TH-05, TH-14).
+    - Stale membership history is handled explicitly (TH-04): an approved
+      request of someone who left is reusable, a pending invite is reported
+      instead of crashing on the unique constraint.
     """
+    from sqlalchemy.exc import IntegrityError
+
     try:
-        # Parse body exactly once
-        data      = request.get_json(silent=True) or {}
-        type_     = data.get("type")
-        message   = data.get("message", "").strip()
+        data    = request.get_json(silent=True)
+        data    = data if isinstance(data, dict) else {}
+        type_   = data.get("type")
+        message = str(data.get("message") or "").strip()[:_MAX_JOIN_MESSAGE_LEN]
 
         thread_id = resource_id
         if type_ == "post":
@@ -476,65 +566,104 @@ def request_join_thread(current_user, resource_id):
             thread_id=thread_id, requester_id=current_user.id
         ).first()
 
+        force_approval = False
         if existing_request:
-            if existing_request.status == "pending":
+            status = getattr(existing_request.status, "value", existing_request.status)
+
+            if status == "pending":
                 return error_response("You already have a pending request", 409)
 
-            elif existing_request.status == "rejected":
-                # FIX: reviewed_at may be NULL (migration, direct DB edit, or old data)
-                if existing_request.reviewed_at:
-                    cooldown_period      = datetime.timedelta(hours=24)
-                    time_since_rejection = datetime.datetime.utcnow() - existing_request.reviewed_at
-                    if time_since_rejection < cooldown_period:
-                        remaining = int((cooldown_period - time_since_rejection).total_seconds() / 3600)
-                        return error_response(
-                            f"Please wait {remaining} more hour{'s' if remaining != 1 else ''} before requesting again",
-                            429
-                        )
-                # If reviewed_at is None, allow re-request without enforcing cooldown
+            if status == "invited":
+                return error_response(
+                    "You have a pending invite to this thread - accept it from your invites",
+                    409,
+                )
 
+            if status == "rejected" and existing_request.reviewed_at:
+                cooldown_period      = datetime.timedelta(hours=24)
+                time_since_rejection = datetime.datetime.utcnow() - existing_request.reviewed_at
+                if time_since_rejection < cooldown_period:
+                    remaining = int((cooldown_period - time_since_rejection).total_seconds() / 3600)
+                    return error_response(
+                        f"Please wait {remaining} more hour{'s' if remaining != 1 else ''} before requesting again",
+                        429
+                    )
+
+            # TH-04: 'approved' here means the user left (the membership row
+            # check above passed), so the old row is just history - reuse it.
+            # A moderator-removed user must always be re-approved.
+            force_approval = (status == "removed")
+
+        if thread.requires_approval or force_approval:
+            if existing_request:
                 existing_request.status       = "pending"
                 existing_request.requested_at = datetime.datetime.utcnow()
                 existing_request.reviewed_at  = None
                 existing_request.reviewed_by  = None
-                existing_request.message      = message or existing_request.message
-
-                # AUDIT ENG-3 FIX: see leave_thread above for full reasoning.
-                notification_service.notify(
-                    user_id=thread.creator_id,
-                    title=f"{current_user.name} wants to join your thread again",
-                    body=f'Thread: "{thread.title}"',
-                    notification_type="thread_join_request",
-                    related_type="thread",
-                    related_id=thread_id,
-                    actor_id=current_user.id,
+                existing_request.message      = message or None
+                join_request = existing_request
+            else:
+                join_request = ThreadJoinRequest(
+                    thread_id=thread_id,
+                    requester_id=current_user.id,
+                    message=message or None,
+                    status="pending",
                 )
-                db.session.commit()
-                return success_response("Re-request submitted", data={"request_id": existing_request.id}), 201
+                db.session.add(join_request)
 
-            elif existing_request.status == "approved":
-                return error_response("Your request was already approved", 409)
+            db.session.commit()
+            # Notify after the commit so a failed commit never produces a
+            # notification for a request that does not exist (TH-20).
+            notification_service.notify(
+                user_id=thread.creator_id,
+                title=f"{current_user.name} wants to join your thread",
+                body=f'Thread: "{thread.title}"',
+                notification_type="thread_join_request",
+                related_type="thread",
+                related_id=thread_id,
+            )
+            db.session.commit()
+            return success_response(
+                "Join request sent",
+                data={"request_id": join_request.id, "joined": False},
+            ), 201
 
-        join_request = ThreadJoinRequest(
-            thread_id=thread_id,
-            requester_id=current_user.id,
-            message=message if message else None,
-            status="pending"
-        )
-        db.session.add(join_request)
-        # AUDIT ENG-3 FIX: see leave_thread above for full reasoning.
+        # Open thread: join immediately, capacity claimed atomically.
+        if not _reserve_slots(thread_id):
+            db.session.rollback()
+            return error_response("This thread is full", 403)
+
+        db.session.add(ThreadMember(
+            thread_id=thread_id, student_id=current_user.id, role="member"
+        ))
+        if existing_request:
+            existing_request.status      = "approved"
+            existing_request.reviewed_at = datetime.datetime.utcnow()
+        db.session.commit()
+
         notification_service.notify(
             user_id=thread.creator_id,
-            title=f"{current_user.name} wants to join your thread",
+            title=f"{current_user.name} joined your thread",
             body=f'Thread: "{thread.title}"',
-            notification_type="thread_join_request",
+            notification_type="thread_member_joined",
             related_type="thread",
             related_id=thread_id,
             actor_id=current_user.id,
         )
         db.session.commit()
-        return success_response("Join request sent", data={"request_id": join_request.id}), 201
 
+        db.session.refresh(thread)
+        _announce_new_member(thread, current_user.id)
+        return success_response(
+            "You joined the thread",
+            data={"joined": True, "thread_id": thread_id},
+        ), 201
+
+    except IntegrityError:
+        # A concurrent request created the row first: report it as a conflict
+        # instead of an opaque failure (TH-04).
+        db.session.rollback()
+        return error_response("You already have a request or membership for this thread", 409)
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Join thread error: {str(e)}")
@@ -703,6 +832,18 @@ def reject_join_request(current_user, thread_id, request_id):
         join_request.status      = "rejected"
         join_request.reviewed_at = datetime.datetime.utcnow()
         join_request.reviewed_by = current_user.id
+        db.session.commit()
+
+        # TH-28: tell the requester (neutral wording) instead of letting the
+        # request silently disappear.
+        notification_service.notify(
+            user_id=join_request.requester_id,
+            title="Your join request was not accepted",
+            body=f'Thread: "{thread.title}"',
+            notification_type="thread_join_rejected",
+            related_type="thread",
+            related_id=thread_id,
+        )
         db.session.commit()
         return success_response("Join request rejected")
 
@@ -1007,9 +1148,24 @@ def decline_thread_invite(current_user, invite_id):
         if invite.status != "invited":
             return error_response("Invite is no longer valid", 400)
 
-        invite.status      = "rejected"
-        invite.reviewed_at = datetime.datetime.utcnow()
+        inviter_id = invite.reviewed_by
+        thread     = Thread.query.get(invite.thread_id)
+
+        # TH-28: declining an invite must not start the 24h join cooldown that
+        # a rejected request gets, so the invite row is simply removed.
+        db.session.delete(invite)
         db.session.commit()
+
+        if inviter_id and thread:
+            notification_service.notify(
+                user_id=inviter_id,
+                title=f"{current_user.name} declined your invitation",
+                body=f'Thread: "{thread.title}"',
+                notification_type="thread_invite_declined",
+                related_type="thread",
+                related_id=thread.id,
+            )
+            db.session.commit()
         return success_response("Invitation declined")
 
     except Exception as e:

@@ -85,6 +85,7 @@ class ThreadJoinRequestStatus(str, Enum):
     APPROVED = "approved"
     REJECTED = "rejected"
     INVITED  = "invited"
+    REMOVED  = "removed"   # removed by a moderator: must be re-approved to rejoin
 
 
 class HomeworkSubmissionStatus(str, Enum):
