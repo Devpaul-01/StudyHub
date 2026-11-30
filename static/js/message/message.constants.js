@@ -18,9 +18,6 @@ export const API_ENDPOINTS = {
   // SEND and MARK_READ were removed here (Batch 1, item 1): neither route
   // exists on the backend (sending/marking-read is WebSocket-only — see
   // message.websocket.js), so these were unused, 404-only constants.
-  MARK_ALL_READ:         (partnerId) => `/messages/mark-all-read/${partnerId}`,
-  DELETE_FOR_ME:         (messageId) => `/messages/${messageId}/delete-for-me`,
-  DELETE_FOR_EVERYONE:   (messageId) => `/messages/${messageId}/delete-for-everyone`,
   CLEAR_CHAT:            (partnerId) => `/messages/clear/${partnerId}`,
 
   // Reactions
@@ -30,20 +27,14 @@ export const API_ENDPOINTS = {
 
   // Resources (file / voice note upload)
   UPLOAD_RESOURCE: '/messages/resources/upload',
-  SHARED_MEDIA:    (partnerId) => `/messages/shared-media/${partnerId}`,
 
   // Permissions / blocking
-  CAN_MESSAGE:  (userId) => `/messages/can-message/${userId}`,
   BLOCK_USER:   (userId) => `/messages/block/${userId}`,
   UNBLOCK_USER: (userId) => `/messages/unblock/${userId}`,
 
   // Reporting
   REPORT_MESSAGE: (messageId) => `/messages/report/${messageId}`,
 
-  // Utility
-  UNREAD_COUNT:       '/messages/unread-count',
-  CONNECTIONS_STATUS: '/connections/active-status',
-  BATCH_STATUS:       '/connections/active-status/batch',
 };
 
 // ============================================================================
@@ -54,7 +45,6 @@ export const WS_EVENTS = {
   // Connection lifecycle
   CONNECT:       'connect',
   DISCONNECT:    'disconnect',
-  AUTHENTICATE:  'authenticate',
   AUTHENTICATED: 'authenticated',
   AUTH_ERROR:    'auth_error',
   ERROR:         'error',
@@ -84,7 +74,6 @@ export const WS_EVENTS = {
 
   // Online status
   USER_STATUS_CHANGED:  'user_status_changed',
-  ONLINE_CONNECTIONS:   'online_connections',
   GET_ONLINE_STATUS:    'get_online_status',
   ONLINE_STATUSES:      'online_statuses',
   REQUEST_UNREAD_COUNT: 'request_unread_count',

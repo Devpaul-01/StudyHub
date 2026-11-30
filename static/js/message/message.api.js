@@ -76,32 +76,6 @@ export async function fetchMessageHistory(partnerId, params = {}) {
 // the WebSocket versions in message.websocket.js instead, so these were
 // unused dead code rather than a working fallback.
 
-export async function markAllRead(partnerId) {
-  try {
-    await api.post(API_ENDPOINTS.MARK_ALL_READ(partnerId));
-  } catch (error) {
-    console.error('Failed to mark all read:', error);
-  }
-}
-
-export async function deleteMessageForMe(messageId) {
-  try {
-    await api.delete(API_ENDPOINTS.DELETE_FOR_ME(messageId));
-  } catch (error) {
-    console.error('Failed to delete message for me:', error);
-    throw error;
-  }
-}
-
-export async function deleteMessageForEveryone(messageId) {
-  try {
-    await api.delete(API_ENDPOINTS.DELETE_FOR_EVERYONE(messageId));
-  } catch (error) {
-    console.error('Failed to delete message for everyone:', error);
-    throw error;
-  }
-}
-
 export async function clearChat(partnerId) {
   try {
     await api.delete(API_ENDPOINTS.CLEAR_CHAT(partnerId));
@@ -155,29 +129,9 @@ export async function uploadResource(file, onProgress = null) {
   }
 }
 
-export async function getSharedMedia(partnerId, params = {}) {
-  try {
-    const response = await api.get(API_ENDPOINTS.SHARED_MEDIA(partnerId), params);
-    return response.data;
-  } catch (error) {
-    console.error('Failed to fetch shared media:', error);
-    throw error;
-  }
-}
-
 // ============================================================================
 // PERMISSIONS / BLOCKING
 // ============================================================================
-
-export async function canMessage(userId) {
-  try {
-    const response = await api.get(API_ENDPOINTS.CAN_MESSAGE(userId));
-    return response.data;
-  } catch (error) {
-    console.error('Failed to check messaging permission:', error);
-    throw error;
-  }
-}
 
 export async function blockUser(userId) {
   try {
@@ -211,29 +165,3 @@ export async function reportMessage(messageId, reason, description = '') {
 // UTILITY
 // ============================================================================
 
-export async function getUnreadCount() {
-  try {
-    const response = await api.get(API_ENDPOINTS.UNREAD_COUNT);
-    return response.data.unread_count ?? 0;
-  } catch {
-    return 0;
-  }
-}
-
-export async function getConnectionsActiveStatus() {
-  try {
-    const response = await api.get(API_ENDPOINTS.CONNECTIONS_STATUS);
-    return response.data;
-  } catch {
-    return {};
-  }
-}
-
-export async function getBatchActiveStatus(userIds) {
-  try {
-    const response = await api.post(API_ENDPOINTS.BATCH_STATUS, { user_ids: userIds });
-    return response.data;
-  } catch {
-    return {};
-  }
-}
