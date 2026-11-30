@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from extensions import db
 from sqlalchemy import select, union
 
-from models import Connection, Message
+from models import Connection, Message, MessageReport
 
 DELETE_FOR_EVERYONE_WINDOW_SECONDS = 300  # 5 minutes, matching the WS handler
 
@@ -109,10 +109,23 @@ def delete_message_for_everyone(*, user_id: int, message_id: int) -> DeleteForEv
             f"Can only delete messages within {DELETE_FOR_EVERYONE_WINDOW_SECONDS // 60} minutes"
         )
 
+    # Reported messages keep their evidence in the report's snapshot (see
+    # routes.student.messages.report_message); their uploaded files are kept
+    # too, so moderators can still open them. Unreported attachments are
+    # removed from storage once the delete is committed.
+    has_reports = db.session.query(MessageReport.id).filter(
+        MessageReport.message_id == message.id).first() is not None
+    attachments = list(message.resources or [])
+
     message.deleted_by_sender = True
     message.deleted_by_receiver = True
+    message.is_deleted = True          # "deleted for everyone" marker (reports/search honour it)
     message.body = "[Message deleted]"
+    message.resources = None
     db.session.commit()
+
+    if attachments and not has_reports:
+        purge_attachments(attachments)
 
     return DeleteForEveryoneResult(
         message_id=message_id,
@@ -239,3 +252,42 @@ def unread_messages_query(user_id: int):
 
 def count_unread(user_id: int) -> int:
     return unread_messages_query(user_id).count()
+
+
+# ---------------------------------------------------------------------------
+# Attachment cleanup
+# ---------------------------------------------------------------------------
+
+_CLOUDINARY_RESOURCE_TYPE = {"image": "image", "video": "video", "audio": "video"}
+
+
+def purge_attachments(resources) -> int:
+    """Best-effort removal of uploaded files from Cloudinary.
+
+    Never raises: the message is already deleted for the users, and an
+    orphaned file is better than failing the delete. Returns how many files
+    were removed. Only resources that carry a ``cloudinary_public_id`` (all
+    files uploaded through /messages/upload) are touched.
+    """
+    import logging
+
+    removed = 0
+    try:
+        import cloudinary.uploader as uploader
+    except Exception:  # pragma: no cover - cloudinary not installed
+        return 0
+
+    for resource in resources or []:
+        if not isinstance(resource, dict):
+            continue
+        public_id = resource.get("cloudinary_public_id")
+        if not public_id:
+            continue
+        kind = _CLOUDINARY_RESOURCE_TYPE.get(resource.get("type"), "raw")
+        try:
+            uploader.destroy(public_id, resource_type=kind, invalidate=True)
+            removed += 1
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "Could not delete Cloudinary asset %s", public_id, exc_info=True)
+    return removed

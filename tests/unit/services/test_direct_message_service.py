@@ -158,3 +158,55 @@ def test_mark_messages_read_groups_by_sender(db_session, make_user, make_message
     assert set(result.sender_ids_to_notify[sender_a.id]) == {msg_a1.id, msg_a2.id}
     assert result.sender_ids_to_notify[sender_b.id] == [msg_b1.id]
     assert result.marked_count == 3
+
+
+# --- MSG-17: delete-for-everyone, attachments and evidence ------------------
+
+def _attachment(public_id="folder/a", kind="image"):
+    return {"type": kind, "url": "https://res.cloudinary.com/demo/image/upload/a.png",
+            "cloudinary_public_id": public_id}
+
+
+def test_delete_for_everyone_marks_deleted_clears_attachments_and_purges_storage(
+        db_session, make_user, make_message, monkeypatch):
+    from services import direct_message_service as dms
+    sender, receiver = make_user(), make_user()
+    msg = make_message(sender, receiver, body="oops", resources=[_attachment("p1"), _attachment("v1", "video")])
+    db_session.commit()
+    destroyed = []
+    monkeypatch.setattr("cloudinary.uploader.destroy",
+                        lambda pid, **kw: destroyed.append((pid, kw["resource_type"])))
+
+    dms.delete_message_for_everyone(user_id=sender.id, message_id=msg.id)
+
+    row = type(msg).query.get(msg.id)
+    assert row.is_deleted is True and row.body == "[Message deleted]" and row.resources is None
+    assert destroyed == [("p1", "image"), ("v1", "video")]
+
+
+def test_reported_attachments_are_kept_for_moderators(db_session, make_user, make_message, monkeypatch):
+    from models import MessageReport
+    from services import direct_message_service as dms
+    sender, receiver = make_user(), make_user()
+    msg = make_message(sender, receiver, body="bad", resources=[_attachment("p1")])
+    db_session.add(MessageReport(message_id=msg.id, reported_by=receiver.id, reason="spam",
+                                 content_snapshot={"body": "bad", "sender_id": sender.id,
+                                                   "resources": [_attachment("p1")]}))
+    db_session.commit()
+    destroyed = []
+    monkeypatch.setattr("cloudinary.uploader.destroy", lambda pid, **kw: destroyed.append(pid))
+
+    dms.delete_message_for_everyone(user_id=sender.id, message_id=msg.id)
+
+    assert destroyed == []
+    assert MessageReport.query.one().content_snapshot["body"] == "bad"
+
+
+def test_purge_never_raises_when_storage_fails(monkeypatch):
+    from services import direct_message_service as dms
+
+    def boom(*a, **k):
+        raise RuntimeError("cloudinary down")
+
+    monkeypatch.setattr("cloudinary.uploader.destroy", boom)
+    assert dms.purge_attachments([_attachment("p1"), "not-a-dict", {"url": "x"}]) == 0
