@@ -178,3 +178,65 @@ class TestSuggestions:
             make_user(email=f"bulk{i}@example.com")
         data = client.get(SUGGEST, headers=hdr(me)).get_json()["data"]["matches"]
         assert len(data) <= 3
+
+
+class TestAuditedConnectionModel:
+    """Onboarding requests follow the same rules as the regular request flow (connections audit)."""
+
+    def test_label_is_the_request_message_not_a_private_note(self, client, db_session, make_user, hdr):
+        me, other = _registering(make_user), make_user(email="t@example.com")
+        assert client.post(CONNECT.format(other.id), headers=hdr(me)).status_code == 201
+        row = _row(me, other)
+        assert row.request_message == "Requested during onboarding"
+        assert row.requester_notes is None          # CON-19: private notes stay private
+        assert row.responded_at is not None
+
+    def test_seen_flags_are_per_party(self, client, make_user, hdr, auth_headers):
+        me, other = _registering(make_user), make_user(email="s@example.com")
+        client.post(CONNECT.format(other.id), headers=hdr(me))
+        row = _row(me, other)
+        assert (row.requester_seen, row.receiver_seen) == (True, False)
+        unseen = client.get("/student/connections/unseen/received", headers=auth_headers(other))
+        assert unseen.get_json()["data"]["count"] == 1          # receiver's badge is lit
+
+    def test_reciprocal_accept_lights_the_requesters_badge(self, client, db_session, make_user, make_connection, hdr, auth_headers):
+        me, other = _registering(make_user), make_user(email="r@example.com")
+        make_connection(other, me, status="pending", receiver_seen=True, requester_seen=True)
+        db_session.commit()
+        assert client.post(CONNECT.format(other.id), headers=hdr(me)).status_code == 201
+        unseen = client.get("/student/connections/unseen/sent", headers=auth_headers(other))
+        assert unseen.get_json()["data"]["count"] == 1          # CON-07
+
+    def test_lost_race_on_accept_is_skipped_not_overwritten(self, client, db_session, make_user, make_connection, hdr, monkeypatch):
+        me, other = _registering(make_user), make_user(email="l@example.com")
+        row = make_connection(other, me, status="pending")
+        db_session.commit()
+        import services.onboarding_service as svc
+        monkeypatch.setattr(svc, "accept_pending_connection", lambda *a, **k: 0)   # someone else won
+        resp = client.post(CONNECT_ALL, json={"ids": [other.id]}, headers=hdr(me))
+        assert resp.status_code == 200
+        db_session.refresh(row)
+        assert row.status == "pending"
+        assert resp.get_json()["data"]["skipped"] == [{"id": other.id, "reason": "already_requested"}]
+
+    def test_notifications_are_sent_only_after_the_commit(self, client, make_user, hdr, monkeypatch):
+        me, other = _registering(make_user), make_user(email="n@example.com")
+        from extensions import db
+        sent_at_commit = []
+        real_commit = db.session.commit
+        calls = {"commits": 0}
+
+        def commit_spy():
+            calls["commits"] += 1
+            return real_commit()
+        monkeypatch.setattr(db.session, "commit", commit_spy)
+        import services.notification_service as ns
+        real_notify = ns.notify_connection_request
+
+        def notify_spy(*a, **k):
+            sent_at_commit.append(calls["commits"])
+            return real_notify(*a, **k)
+        monkeypatch.setattr(ns, "notify_connection_request", notify_spy)
+
+        assert client.post(CONNECT.format(other.id), headers=hdr(me)).status_code == 201
+        assert sent_at_commit and sent_at_commit[0] >= 1       # the row was already committed

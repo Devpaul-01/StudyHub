@@ -26,6 +26,11 @@ from sqlalchemy.exc import IntegrityError
 from extensions import db
 from models import Connection, OnboardingDetails, StudentProfile, User
 from services import notification_service
+from services.connection_service import (
+    accept_pending_connection,
+    invalidate_pair_caches,
+    notify_after_commit,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -180,6 +185,9 @@ def normalize_target_ids(raw_ids, requester_id):
     return ids, None
 
 
+ONBOARDING_REQUEST_MESSAGE = "Requested during onboarding"
+
+
 def connect_users(user, target_ids):
     """
     Send connection requests from ``user`` to every id in ``target_ids``.
@@ -187,6 +195,13 @@ def connect_users(user, target_ids):
     Returns a dict with ``sent`` (new pending requests), ``accepted``
     (reciprocal requests that were completed) and ``skipped`` (list of
     ``{"id", "reason"}``). Never raises for per-target problems.
+
+    Follows the same rules as the regular request flow (connections audit):
+    a reciprocal request is accepted with a compare-and-set (CON-08), the
+    label shown to the receiver is stored as the immutable request_message
+    rather than in the sender's private notes (CON-19), each party gets its
+    own "seen" flag (CON-07) and notifications are sent only AFTER the commit
+    so a rolled-back insert leaves no phantom notification (CON-09).
     """
     result = {"sent": [], "accepted": [], "skipped": []}
     if not target_ids:
@@ -216,10 +231,7 @@ def connect_users(user, target_ids):
         conn = existing.get(target_id)
         if conn is not None:
             incoming_pending = conn.status == "pending" and conn.receiver_id == user.id
-            if incoming_pending:
-                conn.status = "accepted"
-                conn.responded_at = now
-                notification_service.notify_connection_accepted(target_id, user.name, user.id)
+            if incoming_pending and accept_pending_connection(conn.id, user.id):
                 result["accepted"].append(target_id)
             else:
                 reason = "already_connected" if conn.status == "accepted" else (
@@ -236,7 +248,10 @@ def connect_users(user, target_ids):
                         receiver_id=target_id,
                         status="pending",
                         requested_at=now,
-                        requester_notes="Requested during onboarding",
+                        responded_at=now,
+                        request_message=ONBOARDING_REQUEST_MESSAGE,
+                        requester_seen=True,
+                        receiver_seen=False,
                     )
                 )
         except IntegrityError:
@@ -244,10 +259,21 @@ def connect_users(user, target_ids):
             result["skipped"].append({"id": target_id, "reason": "already_requested"})
             continue
 
-        notification_service.notify_connection_request(target_id, user.name, user.id)
         result["sent"].append(target_id)
 
     db.session.commit()
+
+    for target_id in result["accepted"]:
+        invalidate_pair_caches(user.id, target_id)
+
+    def _notify_all():
+        for target_id in result["accepted"]:
+            notification_service.notify_connection_accepted(target_id, user.name, user.id)
+        for target_id in result["sent"]:
+            notification_service.notify_connection_request(target_id, user.name, user.id)
+
+    if result["accepted"] or result["sent"]:
+        notify_after_commit(_notify_all)
     return result
 
 
