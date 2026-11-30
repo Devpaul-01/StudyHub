@@ -688,10 +688,6 @@ def approve_join_request(current_user, thread_id, request_id):
 
         require_moderator_or_creator(thread_id, current_user.id)
 
-        thread = Thread.query.with_for_update().get(thread_id)
-        if thread.member_count >= thread.max_members:
-            return error_response("Thread is full", 403)
-
         join_request = ThreadJoinRequest.query.filter_by(
             id=request_id, thread_id=thread_id, status="pending"
         ).first()
@@ -703,17 +699,24 @@ def approve_join_request(current_user, thread_id, request_id):
         join_request.reviewed_at = datetime.datetime.utcnow()
         join_request.reviewed_by = current_user.id
 
+        already_member = ThreadMember.query.filter_by(
+            thread_id=thread_id, student_id=user_id
+        ).first()
+        if already_member:
+            # The user got in another way (invite / direct add) while the
+            # request was pending: close the request, do not add twice.
+            db.session.commit()
+            return success_response("User is already a member")
+
+        # TH-14: capacity is claimed with one conditional UPDATE instead of a
+        # read-then-write on a possibly stale ORM object.
+        if not _reserve_slots(thread_id):
+            db.session.rollback()
+            return error_response("Thread is full", 403)
+
         db.session.add(ThreadMember(
             thread_id=thread_id, student_id=user_id, role="member"
         ))
-
-        Thread.query.filter_by(id=thread_id).update(
-            {
-                Thread.member_count: Thread.member_count + 1,
-                Thread.last_activity: datetime.datetime.utcnow()
-            },
-            synchronize_session=False
-        )
 
         # AUDIT ENG-3 FIX: see leave_thread above for full reasoning.
         notification_service.notify(
@@ -726,44 +729,8 @@ def approve_join_request(current_user, thread_id, request_id):
         )
         db.session.commit()
 
-        try:
-            from services.websocket_threads import thread_ws_manager
-            requester = User.query.get(user_id)
-
-            # Notify existing thread room members (those who have the thread open)
-            thread_ws_manager.broadcast_to_thread(thread_id, "thread_member_joined", {
-                "thread_id": thread_id,
-                "user": {
-                    "id":       requester.id,
-                    "name":     requester.name,
-                    "username": requester.username,
-                    "avatar":   requester.avatar,
-                } if requester else None
-            })
-
-            # Issue 6: Notify the NEW member via personal room.
-            # They are not in the thread room yet (haven't called join_thread_room).
-            thread_ws_manager.notify_user(user_id, "thread_joined", {
-                "thread_id": thread_id,
-                "thread": {
-                    "id":           thread.id,
-                    "title":        thread.title,
-                    "avatar":       thread.avatar,
-                    "description":  thread.description,
-                    "department":   thread.department,
-                    "tags":         thread.tags or [],
-                    "member_count": thread.member_count,
-                    "max_members":  thread.max_members,
-                    "is_open":      thread.is_open,
-                    "last_activity": thread.last_activity.isoformat(),
-                    "your_role":    "member",
-                    "unread_count": 0,
-                }
-            })
-        except Exception as ws_err:
-            current_app.logger.warning(
-                f"[APPROVE_JOIN_WS_FAILED] thread_id={thread_id} error={ws_err!r}"
-            )
+        db.session.refresh(thread)
+        _announce_new_member(thread, user_id)
 
         requester = User.query.get(user_id)
 
@@ -1012,27 +979,31 @@ def accept_thread_invite(current_user, invite_id):
         # accept_thread_invite calls — or one racing an approve_join_request
         # / add_members_to_thread — could both read member_count < max_members,
         # both pass, and together push the thread over capacity.
-        thread = Thread.query.with_for_update().get(invite.thread_id)
+        thread = Thread.query.get(invite.thread_id)
         if not thread:
             return error_response("Thread not found", 404)
-        if thread.member_count >= thread.max_members:
+        if not thread.is_open:
+            return error_response("This thread is closed", 403)
+
+        already_member = ThreadMember.query.filter_by(
+            thread_id=thread.id, student_id=current_user.id
+        ).first()
+        if already_member:
+            db.session.delete(invite)
+            db.session.commit()
+            return error_response("You are already a member of this thread", 409)
+
+        # TH-14: atomic capacity claim (see _reserve_slots).
+        if not _reserve_slots(thread.id):
+            db.session.rollback()
             return error_response("Thread is now full", 403)
 
-        invite.status     = "approved"
+        invite.status      = "approved"
         invite.reviewed_at = datetime.datetime.utcnow()
 
         db.session.add(ThreadMember(
             thread_id=thread.id, student_id=current_user.id, role="member"
         ))
-
-        # Atomic SQL increment
-        Thread.query.filter_by(id=thread.id).update(
-            {
-                Thread.member_count: Thread.member_count + 1,
-                Thread.last_activity: datetime.datetime.utcnow()
-            },
-            synchronize_session=False
-        )
 
         # AUDIT ENG-3 FIX: see leave_thread above for full reasoning.
         notification_service.notify(
@@ -1235,7 +1206,11 @@ def add_members_to_thread(current_user, thread_id):
 
         to_add  = []
         skipped = []
+        seen    = set()
         for uid in user_ids:
+            if uid in seen:        # duplicate ids in the request body
+                continue
+            seen.add(uid)
             if uid == current_user.id:
                 skipped.append(uid)
                 continue
@@ -1268,13 +1243,17 @@ def add_members_to_thread(current_user, thread_id):
         # thread over max_members — the exact TOCTOU race
         # approve_join_request was already fixed for, just not carried to
         # this structurally-identical path.
-        thread = Thread.query.with_for_update().get(thread_id)
-        slots_available = thread.max_members - thread.member_count
-        if len(to_add) > slots_available:
+        # TH-14: claim every slot atomically; nothing is inserted if the
+        # batch does not fit.
+        if not _reserve_slots(thread_id, len(to_add)):
+            db.session.rollback()
+            thread = Thread.query.get(thread_id)
+            slots_available = max(thread.max_members - thread.member_count, 0)
             return error_response(
                 f"Not enough space — {slots_available} slot(s) available, "
                 f"but you are trying to add {len(to_add)}"
             )
+        thread = Thread.query.get(thread_id)
 
         # ── Add members ──────────────────────────────────────────────────
         added = []
@@ -1298,14 +1277,6 @@ def add_members_to_thread(current_user, thread_id):
                 related_id=thread_id,
             )
             added.append({"id": user.id, "username": user.username, "name": user.name, "avatar": user.avatar})
-
-        Thread.query.filter_by(id=thread_id).update(
-            {
-                Thread.member_count:  Thread.member_count + len(to_add),
-                Thread.last_activity: datetime.datetime.utcnow()
-            },
-            synchronize_session=False
-        )
 
         db.session.commit()
 
