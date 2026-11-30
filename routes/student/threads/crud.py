@@ -315,6 +315,19 @@ def reopen_thread(current_user, thread_id):
         return error_response("Failed to reopen thread")
 
 
+def _set_max_members(thread_id: int, new_max: int) -> bool:
+    """
+    Lower/raise capacity atomically (TH-14): the new limit is only applied if
+    it is still >= the live member_count, so a join that lands between our
+    read and write can never leave member_count > max_members.
+    """
+    updated = Thread.query.filter(
+        Thread.id == thread_id,
+        Thread.member_count <= new_max,
+    ).update({Thread.max_members: new_max}, synchronize_session=False)
+    return updated == 1
+
+
 @threads_crud_bp.route("/threads/<int:thread_id>", methods=["PATCH"])
 @limiter.limit(RateLimitTier.WRITE_HEAVY, key_func=user_or_ip_key)
 @token_required
@@ -327,28 +340,40 @@ def update_thread(current_user, thread_id):
         if thread.creator_id != current_user.id:
             return error_response("Only creator can update thread", 403)
 
-        data    = request.get_json()
+        from services.thread_service import (
+            ThreadValidationError, clean_description, clean_tags, clean_title,
+            coerce_max_members,
+        )
+
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return error_response("Request body must be a JSON object")
         changes = []
 
-        if "title" in data:
-            new_title = data["title"].strip()
-            if len(new_title) >= 5:
-                thread.title = new_title
+        try:
+            if "title" in data:
+                thread.title = clean_title(data["title"])
                 changes.append("title")
 
-        if "description" in data:
-            thread.description = data["description"].strip()
-            changes.append("description")
+            if "description" in data:
+                thread.description = clean_description(data["description"])
+                changes.append("description")
 
-        if "max_members" in data:
-            new_max = data["max_members"]
-            if new_max >= thread.member_count and new_max <= 50:
-                thread.max_members = new_max
+            if "tags" in data:
+                thread.tags = clean_tags(data["tags"])
+                changes.append("tags")
+
+            if "max_members" in data:
+                new_max = coerce_max_members(data["max_members"])
+                if not _set_max_members(thread_id, new_max):
+                    db.session.rollback()
+                    return error_response(
+                        "Max members cannot be lower than the current member count"
+                    )
                 changes.append("max_members")
-
-        if "tags" in data:
-            thread.tags = data["tags"][:5]
-            changes.append("tags")
+        except ThreadValidationError as e:
+            db.session.rollback()
+            return error_response(str(e), e.status)
 
         if changes:
             db.session.commit()
@@ -648,20 +673,29 @@ def update_thread_settings(current_user, thread_id):
         if thread.creator_id != current_user.id:
             return error_response("Only creator can update settings", 403)
 
-        data    = request.get_json()
+        from services.thread_service import ThreadValidationError, coerce_max_members
+
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return error_response("Request body must be a JSON object")
         changes = []
 
         if "requires_approval" in data:
-            thread.requires_approval = bool(data["requires_approval"])
+            if not isinstance(data["requires_approval"], bool):
+                return error_response("requires_approval must be true or false")
+            thread.requires_approval = data["requires_approval"]
             changes.append("requires_approval")
 
         if "max_members" in data:
-            new_max = data["max_members"]
-            if new_max >= thread.member_count and new_max <= 50:
-                thread.max_members = new_max
-                changes.append("max_members")
-            else:
+            try:
+                new_max = coerce_max_members(data["max_members"])
+            except ThreadValidationError as e:
+                db.session.rollback()
+                return error_response(str(e), e.status)
+            if not _set_max_members(thread_id, new_max):
+                db.session.rollback()
                 return error_response("Invalid max_members value")
+            changes.append("max_members")
 
         if changes:
             db.session.commit()

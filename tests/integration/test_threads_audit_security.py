@@ -563,3 +563,37 @@ class TestPostThreadCreation:
         resp = self._create_post(client, u, auth_headers, csrf_headers, max_members="abc")
         assert resp.status_code == 400
         assert Post.query.filter_by(student_id=u.id).count() == 0
+
+
+class TestCapacityEdits:
+    """TH-14: max_members edits are validated and applied atomically."""
+
+    def test_cannot_lower_max_below_current_members(
+        self, client, db_session, make_user, make_thread, make_thread_member,
+        auth_headers, csrf_headers,
+    ):
+        creator, a, b = make_user(), make_user(), make_user()
+        t = _thread(make_thread, make_thread_member, creator, member_count=3, max_members=10)
+        make_thread_member(t, a)
+        make_thread_member(t, b)
+        db_session.commit()   # fixtures only flush; the route rolls back on 400
+        resp = client.patch(f"{B}/{t.id}/settings", json={"max_members": 2},
+                            headers=_hdr(client, auth_headers, csrf_headers, creator))
+        assert resp.status_code == 400
+        ok = client.patch(f"{B}/{t.id}/settings", json={"max_members": "3"},
+                          headers=_hdr(client, auth_headers, csrf_headers, creator))
+        assert ok.status_code == 200
+        from models import Thread
+        assert Thread.query.get(t.id).max_members == 3
+
+    def test_max_members_of_one_is_rejected(
+        self, client, db_session, make_user, make_thread, make_thread_member,
+        auth_headers, csrf_headers,
+    ):
+        creator = make_user()
+        t = _thread(make_thread, make_thread_member, creator)
+        db_session.commit()
+        for path, method in ((f"{B}/{t.id}", "patch"), (f"{B}/{t.id}/settings", "patch")):
+            resp = getattr(client, method)(path, json={"max_members": 1},
+                                           headers=_hdr(client, auth_headers, csrf_headers, creator))
+            assert resp.status_code == 400
