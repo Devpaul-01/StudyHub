@@ -123,6 +123,12 @@ DEFAULT_DAILY_MESSAGE_LIMIT = 50
 # unbounded number of files.
 MAX_CHAT_ATTACHMENTS = 5
 
+# "Continue in chat" seeds carry a post question + answer and routinely exceed
+# the 2,000-char limit for typed messages (LRN-15).
+MAX_SEED_CHARS = 8000
+_SEED_HEAD_CHARS = 5500
+_SEED_MARKER = "\n\n[… part of the earlier answer was shortened …]\n\n"
+
 # Sent to the model (never stored) when the student resumes a truncated reply.
 _CONTINUE_INSTRUCTION = (
     "Continue your previous reply exactly where it stopped. Do not repeat, restate or "
@@ -1281,6 +1287,21 @@ def _chat(current_user, lock):
 # CONVERSATION MANAGEMENT
 # -----------------------------------------------------------
 
+def _prepare_seed(text):
+    """
+    Bound a "continue in chat" seed explicitly instead of cutting it at an
+    arbitrary character (LRN-15). Over the limit, keep the beginning and the
+    END (where the student's own closing instruction lives) and mark the gap.
+
+    Returns ``(seed, was_shortened)``.
+    """
+    text = (text or "").strip()
+    if len(text) <= MAX_SEED_CHARS:
+        return text, False
+    tail = MAX_SEED_CHARS - _SEED_HEAD_CHARS - len(_SEED_MARKER)
+    return text[:_SEED_HEAD_CHARS].rstrip() + _SEED_MARKER + text[-tail:].lstrip(), True
+
+
 def _is_bare_new_chat():
     """True for "New chat" without a seed: it makes no AI call (LRN-21)."""
     data = request.get_json(silent=True)
@@ -1316,7 +1337,7 @@ def create_conversation(current_user):
     """
     try:
         data = request.get_json(silent=True) or {}
-        initial_message = (data.get("initial_message") or "").strip()[:2000]
+        initial_message, seed_shortened = _prepare_seed(data.get("initial_message"))
 
         if not initial_message:
             # LRN-21: one empty conversation is enough. Clicking "New chat"
@@ -1335,6 +1356,7 @@ def create_conversation(current_user):
                         "conversation_id": existing.id,
                         "title": existing.title,
                         "initial_message": None,
+                        "seed_shortened": False,
                         "created_at": _iso_utc(existing.created_at),
                         "reused": True,
                     }
@@ -1396,6 +1418,7 @@ def create_conversation(current_user):
                 "conversation_id": conversation.id,
                 "title": conversation.title,
                 "initial_message": initial_message or None,
+                "seed_shortened": seed_shortened,
                 "created_at": _iso_utc(conversation.created_at)
             }
         }), 201

@@ -113,6 +113,15 @@ export async function initLearnora() {
     window.history.replaceState(null, '', cleanUrl.toString());
 
     await switchConversation(Number(urlConvId));
+
+    // Arriving from "Continue in chat": the seed is the last message and has
+    // no reply yet, so answer it rather than leaving the student on their own
+    // unanswered bubble (LRN-15). The param was removed above, so a refresh
+    // does not ask again.
+    const loaded = learnoraState.get('messages');
+    if (loaded.length > 0 && loaded[loaded.length - 1].role === 'user') {
+      await sendMessage({ replyToSeed: true });
+    }
   } else if (convs.length > 0) {
     await switchConversation(convs[0].conversation_id);
   } else {
@@ -358,7 +367,7 @@ export async function deleteConversation(id) {
 // Send message + streaming
 // ---------------------------------------------------------------------------
 
-export async function sendMessage({ isContinue = false } = {}) {
+export async function sendMessage({ isContinue = false, replyToSeed = false } = {}) {
   const conversationId = learnoraState.get('activeConversationId');
 
   if (!conversationId) return;
@@ -377,7 +386,9 @@ export async function sendMessage({ isContinue = false } = {}) {
   }
 
   const text = $inputText?.value.trim() ?? '';
-  if (!text && !isContinue) return;
+  // replyToSeed: an empty message asks the server to answer the last stored
+  // user turn (a "continue in chat" seed) instead of requiring a typed one.
+  if (!text && !isContinue && !replyToSeed) return;
 
   // Remove continue banner if visible
   document.getElementById('lr-continue-banner')?.remove();
@@ -401,7 +412,7 @@ export async function sendMessage({ isContinue = false } = {}) {
   // Keep the draft and the bubble so a failed send can undo both (LRN-08).
   const draft = { text, files: pendingFiles.map(f => f.file) };
   let $userBubble = null;
-  if (!isContinue) {
+  if (!isContinue && !replyToSeed) {
     const userMsgHtml = renderUserMessage(text, pendingFiles.map(f => ({ filename: f.name })));
     $messages.insertAdjacentHTML('beforeend', userMsgHtml);
     $userBubble = $messages.lastElementChild;
@@ -449,7 +460,7 @@ export async function sendMessage({ isContinue = false } = {}) {
       // bubble back out and give the student their message and files again.
       // Queued follow-ups go back into the box too instead of being fired
       // into the same failure one after another.
-      const restore = shouldRestoreDraft({ isContinue, receivedText });
+      const restore = shouldRestoreDraft({ isContinue: isContinue || replyToSeed, receivedText });
       if (restore) $userBubble?.remove();
       restoreDraft(restore ? draft : { text: '', files: [] }, learnoraState.get('pendingQueue'));
       learnoraState.set({ pendingQueue: [] });
