@@ -558,10 +558,12 @@ class MessageWebSocketManager:
             # cookie automatically. Confirmed (per your infrastructure) that
             # cookies reach this handshake, so no ws-token fallback is needed.
             #
-            # While ACCESS_TOKEN_HTTPONLY is False (default, pre-rollout),
+            # While ACCESS_TOKEN_HTTPONLY is False (the access token is then readable
+            # by JS and is sent in the handshake auth payload; config.py defaults
+            # it to True, so the cookie path below is the normal one),
             # this falls back to the original auth-payload token exactly as
             # before, so nothing changes until the flag is flipped.
-            if current_app.config.get('ACCESS_TOKEN_HTTPONLY', False):
+            if current_app.config.get('ACCESS_TOKEN_HTTPONLY', True):
                 token = request.cookies.get('access_token')
             else:
                 token = auth.get('token') if auth else None

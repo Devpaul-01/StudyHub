@@ -1,34 +1,25 @@
 """
 services/direct_message_service.py
 
-Single source of truth for direct-message delete/mark-read logic, shared
-between the WebSocket handler (services/websocket_messages.py) and the
-REST fallback (routes/student/messages.py). Same motivation and pattern as
-services/thread_message_service.py — see that module's docstring for the
-full rationale; this one exists because reading messages.py against
-websocket_messages.py line-by-line turned up real, not cosmetic, drift:
+Single source of truth for direct-message rules, shared by the WebSocket
+handlers (services/websocket_messages.py) and the REST routes
+(routes/student/messages.py):
 
-  - delete_message_for_everyone (REST) had NO 5-minute edit window — WS
-    enforces one. REST let the sender delete-for-everyone at any time.
-  - delete_message_for_everyone (REST) set ONLY message.is_deleted = True.
-    WS sets deleted_by_sender=True, deleted_by_receiver=True, AND rewrites
-    body to '[Message deleted]'. This is a genuine DATA-MODEL
-    inconsistency, not just a missing broadcast: get_shared_media,
-    get_shared_media_count, and get_conversations' unread-count query all
-    filter on deleted_by_sender/deleted_by_receiver WITHOUT also checking
-    is_deleted — so a message deleted "for everyone" via REST could still
-    surface in shared-media listings or unread counts, because those
-    queries never look at the flag REST actually set. A message deleted
-    via REST and one deleted via WS ended up in different, incompatible
-    states in the same table.
-  - Neither delete_message_for_everyone nor delete_message (for-me) nor
-    mark_message_read nor mark_all_read broadcast anything — a
-    WS-connected recipient never saw a REST-driven delete or read-receipt
-    reflected live.
+  - delete for me / for everyone (5-minute window; for-everyone sets
+    is_deleted + both deleted_by_* flags, tombstones the body, clears
+    attachments and removes unreported files from storage)
+  - mark read (receiver-only; sets is_read and read_at; groups the ids to
+    notify per sender)
+  - unread counting (one definition: unread, not deleted, from a
+    still-connected partner)
+  - attachments must be the sender's own tracked uploads
+  - best-effort Cloudinary cleanup
 
-Same design as thread_message_service.py: typed exceptions, no
-transport-layer opinion, no flask_socketio import, no import of
-websocket_messages.py (avoids circular import once that file calls in).
+The two transports used to carry diverging copies of this logic (REST had
+no delete window; the WebSocket delete raised a TypeError on every call and
+swallowed it). Both now call in here. Same design as
+thread_message_service.py: typed exceptions, no transport-layer opinion, no
+flask_socketio import and no import of websocket_messages.py.
 """
 
 from __future__ import annotations
