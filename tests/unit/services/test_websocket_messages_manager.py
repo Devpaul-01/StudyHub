@@ -347,3 +347,25 @@ def test_presence_touch_loop_body_reschedules_itself_even_if_touch_raises(manage
             loop_body()  # must not raise
 
     reschedule_timer.assert_called_once()
+
+
+# ============================================================================
+# _allowed_origins  (MSG-26)
+# ============================================================================
+
+def _app_with(origins):
+    from types import SimpleNamespace
+    return SimpleNamespace(config={"CORS_ALLOWED_ORIGINS": origins})
+
+
+def test_socket_origins_follow_the_rest_cors_allowlist():
+    assert MessageWebSocketManager._allowed_origins(_app_with(["https://app.example.com"])) == ["https://app.example.com"]
+
+
+def test_socket_origins_default_to_same_origin_when_unconfigured():
+    assert MessageWebSocketManager._allowed_origins(_app_with([])) is None
+    assert MessageWebSocketManager._allowed_origins(_app_with(["", ""])) is None
+
+
+def test_wildcard_only_passes_through_for_dev_config():
+    assert MessageWebSocketManager._allowed_origins(_app_with(["*"])) == "*"

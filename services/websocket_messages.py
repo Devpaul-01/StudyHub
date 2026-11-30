@@ -158,6 +158,20 @@ class MessageWebSocketManager:
         self._connection_cache = {}
         self._dm_rate_limiter = RedisFixedWindowLimiter(key_prefix="sh:1:ws:dmrate")
     
+    @staticmethod
+    def _allowed_origins(app):
+        """Origins allowed to open a socket.
+
+        The socket is authenticated with the HttpOnly cookie, so accepting
+        any origin ("*") would let a page on another site open one with the
+        visitor's session. Use the same CORS_ALLOWED_ORIGINS list as the
+        REST API; empty means same-origin only (Flask-SocketIO's default).
+        """
+        configured = [o for o in (app.config.get('CORS_ALLOWED_ORIGINS') or []) if o]
+        if '*' in configured:
+            return '*'          # development configuration only
+        return configured or None
+
     def init_app(self, app):
         """Initialize SocketIO with Flask app"""
         from flask_socketio import SocketIO
@@ -178,7 +192,7 @@ class MessageWebSocketManager:
         # ProductionConfig already documents for rate limiting.
         redis_url = app.config.get("REDIS_URL")
         socketio_kwargs = dict(
-            cors_allowed_origins="*",
+            cors_allowed_origins=self._allowed_origins(app),
             max_http_buffer_size=DM_WS_MAX_BUFFER_BYTES,
             async_mode='threading',  # was 'threading' — must match your server
             logger=True,
