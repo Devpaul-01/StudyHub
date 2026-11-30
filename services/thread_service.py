@@ -155,7 +155,25 @@ def clean_avatar_url(raw) -> str | None:
 
 # ── policies ─────────────────────────────────────────────────────────────────
 
+def _serialize_creations(user_id: int) -> None:
+    """
+    TH-14: concurrent creates by the same user could all pass the count check
+    below. On PostgreSQL take a transaction-scoped advisory lock keyed by the
+    user so the check-then-insert is serialized (released at commit/rollback).
+    No-op on other dialects (tests use SQLite, which is single-writer).
+    """
+    try:
+        if db.engine.dialect.name == "postgresql":
+            db.session.execute(
+                db.text("SELECT pg_advisory_xact_lock(:k1, :k2)"),
+                {"k1": 7301, "k2": int(user_id)},
+            )
+    except Exception:  # noqa: BLE001 - never block creation on the lock itself
+        pass
+
+
 def enforce_weekly_cap(user_id: int) -> None:
+    _serialize_creations(user_id)
     week_ago = datetime.datetime.utcnow() - datetime.timedelta(days=7)
     recent = Thread.query.filter(
         Thread.creator_id == user_id,

@@ -1573,6 +1573,10 @@ class ThreadWebSocketManager:
                     self._emit_error("Message is already pinned")
                     return
 
+                # TH-14: serialize pins per thread. The row lock is held until
+                # the commit below, so two moderators pinning at the same time
+                # cannot both see "4 of 5" and end up with 6 pins.
+                Thread.query.filter_by(id=msg.thread_id).with_for_update().with_entities(Thread.id).first()
                 pinned_count = ThreadMessage.query.filter_by(
                     thread_id=msg.thread_id, is_pinned=True, is_deleted=False
                 ).count()
@@ -1624,7 +1628,9 @@ class ThreadWebSocketManager:
                         'thread_id': msg.thread_id,
                         'thread_title': pin_thread.title if pin_thread else None,
                         'department': pin_thread.department if pin_thread else None,
-                        'message_preview': msg.text_content[:120],
+                        # No message text here: scope='global' is broadcast to
+                        # every client on campus, and the message belongs to
+                        # a (possibly private) thread.
                     },
                     scope='global',
                 )
