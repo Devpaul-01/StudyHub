@@ -1,4 +1,4 @@
-// node --test tests/frontend/*.test.mjs
+// node --test tests/js/*.test.mjs
 // Audit CON-13 / CON-15: API wrappers match the backend contract.
 import test from 'node:test';
 import assert from 'node:assert/strict';

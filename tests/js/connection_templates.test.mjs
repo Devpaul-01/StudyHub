@@ -1,5 +1,5 @@
 // Dependency-free frontend tests for the connections UI. Run with:
-//   node --test tests/frontend/*.test.mjs
+//   node --test tests/js/*.test.mjs
 // (audit CON-04: user-controlled text must be HTML-escaped in templates)
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 // connection.constants.js touches `document` at import time.
 globalThis.document = { querySelector: () => null, getElementById: () => null };
 
-const utils = await import('../../static/js/connection/connection.utils.js');
+const utils = await import('../../static/js/core/escape.js');
 const tpl = await import('../../static/js/connection/connection.templates.js');
 
 const PAYLOAD = '<img src=x onerror=alert(1)>"\'&';
