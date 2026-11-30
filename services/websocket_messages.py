@@ -775,6 +775,14 @@ class MessageWebSocketManager:
                     self.emit_send_failure('Message is empty', client_temp_id, 'empty_message')
                     return
 
+                # Only files this user uploaded can be attached; the stored
+                # attachment is rebuilt from the upload record.
+                try:
+                    resources = dms.resolve_uploads(current_user_id, resources)
+                except dms.InvalidAttachmentError as e:
+                    self.emit_send_failure(e.message, client_temp_id, e.code)
+                    return
+
                 # Check if users can message each other
                 connection = Connection.query.filter(
                     or_(

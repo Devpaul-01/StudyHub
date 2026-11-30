@@ -30,6 +30,18 @@ def test_send_delivers_serialised_message_to_both_sides(ws_client, pair):
     assert Message.query.filter_by(sender_id=a.id).one().body == "Tom & Jerry <3 a < b"
 
 
+def _upload(db_session, user, n=1, **kw):
+    from models import MessageUpload
+    row = MessageUpload(
+        user_id=user.id, resource_id=f"res_{user.id}_{n}", public_id=f"messages/{user.id}/f{n}",
+        resource_type=kw.get("resource_type", "image"),
+        url=f"https://res.cloudinary.com/demo/image/upload/f{n}.png",
+        filename=f"f{n}.png", size=5)
+    db_session.add(row)
+    db_session.commit()
+    return row
+
+
 @pytest.mark.parametrize("resources", [
     [{"type": "image", "url": 'x" onerror="alert(1)', "filename": "a"}],
     [{"type": "file", "url": "javascript:alert(1)"}],
@@ -53,13 +65,34 @@ def test_hostile_client_temp_id_is_rejected(ws_client, pair):
     assert Message.query.filter_by(sender_id=a.id).count() == 0
 
 
-def test_valid_cloudinary_resource_is_stored_and_forwarded(ws_client, pair):
+def test_own_upload_is_attached_from_the_server_record_and_marked_attached(ws_client, pair, db_session):
     a, b = pair
-    res = {"id": "r1", "type": "image", "filename": "a.png", "size": 5,
-           "url": "https://res.cloudinary.com/demo/image/upload/a.png"}
+    up = _upload(db_session, a)
     ca, cb = ws_client(a), ws_client(b)
-    ca.emit("send_message", {"receiver_id": b.id, "body": "", "resources": [res], "client_temp_id": "tmp_3"})
-    assert _events(cb, "new_message")[0]["resources"] == [res]
+    # the client may send anything for url/type/filename: the record wins
+    ca.emit("send_message", {"receiver_id": b.id, "body": "", "client_temp_id": "tmp_3", "resources": [
+        {"type": "video", "url": "https://res.cloudinary.com/demo/video/upload/evil.mp4",
+         "filename": "lie.exe", "cloudinary_public_id": up.public_id}]})
+    got = _events(cb, "new_message")[0]["resources"]
+    assert got == [{"id": up.resource_id, "type": "image", "filename": "f1.png", "size": 5,
+                    "url": up.url, "cloudinary_public_id": up.public_id}]
+    db_session.refresh(up)
+    assert up.attached_at is not None
+
+
+@pytest.mark.parametrize("make_item", [
+    lambda up, other: {"type": "image", "url": up.url},                                   # no public id
+    lambda up, other: {"type": "image", "url": other.url, "cloudinary_public_id": other.public_id},  # someone else's file
+    lambda up, other: {"type": "image", "url": up.url, "cloudinary_public_id": "messages/1/ghost"},  # unknown
+])
+def test_attachments_must_be_the_senders_own_uploads(ws_client, pair, db_session, make_item):
+    a, b = pair
+    mine, theirs = _upload(db_session, a), _upload(db_session, b, n=2)
+    ca = ws_client(a)
+    ca.emit("send_message", {"receiver_id": b.id, "body": "x", "client_temp_id": "tmp_5",
+                             "resources": [make_item(mine, theirs)]})
+    assert _events(ca, "message_error")[0]["code"] == "invalid_attachment"
+    assert Message.query.filter_by(sender_id=a.id).count() == 0
 
 
 @pytest.mark.parametrize("payload,code", [

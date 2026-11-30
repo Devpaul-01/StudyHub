@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from extensions import db
 from sqlalchemy import select, union
 
-from models import Connection, Message, MessageReport
+from models import Connection, Message, MessageReport, MessageUpload
 
 DELETE_FOR_EVERYONE_WINDOW_SECONDS = 300  # 5 minutes, matching the WS handler
 
@@ -285,3 +285,55 @@ def purge_attachments(resources) -> int:
             logging.getLogger(__name__).warning(
                 "Could not delete Cloudinary asset %s", public_id, exc_info=True)
     return removed
+
+
+# ---------------------------------------------------------------------------
+# Attachments must be the sender's own uploads
+# ---------------------------------------------------------------------------
+
+class InvalidAttachmentError(DirectMessageError):
+    code = "invalid_attachment"
+
+
+def resolve_uploads(user_id: int, resources: list) -> list:
+    """Replace client-supplied attachment dicts with the server's records.
+
+    Each item must reference (``cloudinary_public_id``) a file that
+    ``user_id`` uploaded through /messages/resources/upload. The stored
+    attachment's url/type/filename/size come from the upload record, never
+    from the client, so a message can't point at someone else's file, an
+    arbitrary URL, or lie about a file's type. Unattached uploads are marked
+    as attached (caller commits together with the message).
+
+    Raises InvalidAttachmentError.
+    """
+    if not resources:
+        return []
+
+    public_ids = [r.get("cloudinary_public_id") for r in resources]
+    if not all(public_ids):
+        raise InvalidAttachmentError("Attachments must be uploaded first")
+
+    rows = MessageUpload.query.filter(
+        MessageUpload.public_id.in_(public_ids),
+        MessageUpload.user_id == user_id,
+    ).all()
+    by_public_id = {row.public_id: row for row in rows}
+    if len(by_public_id) != len(set(public_ids)):
+        raise InvalidAttachmentError("Attachment not found")
+
+    now = datetime.datetime.utcnow()
+    resolved = []
+    for public_id in public_ids:
+        row = by_public_id[public_id]
+        if row.attached_at is None:
+            row.attached_at = now
+        resolved.append({
+            "id": row.resource_id,
+            "type": row.resource_type,
+            "url": row.url,
+            "filename": row.filename,
+            "size": row.size,
+            "cloudinary_public_id": row.public_id,
+        })
+    return resolved
