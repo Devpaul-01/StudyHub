@@ -37,6 +37,7 @@ export function chatRequestErrorFromResponse(status, body) {
 
 const CODE_TEXT = {
   turn_in_progress: 'The previous reply is still being generated. Please wait for it to finish.',
+  nothing_to_continue: 'There is no unfinished reply to continue.',
   daily_limit_reached: "You've reached today's message limit. It resets at midnight UTC.",
   upload_timeout: 'Uploading your attachment took too long. Please try again.',
   upload_failed: "We couldn't upload your attachment. Please try again.",

@@ -717,8 +717,10 @@ class TestChatProviderFailure:
         from models import AIUsageQuota
 
         user = make_user()
+        truncated = [dict(m) for m in _PRIOR_EXCHANGE]
+        truncated[-1]["is_complete"] = False
         conv = _conversation(
-            db_session, user, messages=list(_PRIOR_EXCHANGE), total_messages=2,
+            db_session, user, messages=truncated, total_messages=2,
             is_last_message_complete=False, last_incomplete_message="prior ans",
         )
         db_session.add(AIUsageQuota(user_id=user.id, daily_messages_limit=5, daily_messages_used=2))

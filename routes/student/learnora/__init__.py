@@ -123,6 +123,12 @@ DEFAULT_DAILY_MESSAGE_LIMIT = 50
 # unbounded number of files.
 MAX_CHAT_ATTACHMENTS = 5
 
+# Sent to the model (never stored) when the student resumes a truncated reply.
+_CONTINUE_INSTRUCTION = (
+    "Continue your previous reply exactly where it stopped. Do not repeat, restate or "
+    "summarize anything you already wrote."
+)
+
 
 def upload_user_files(files, user_id):
     """
@@ -529,6 +535,37 @@ class _ChatTurnLock:
             self.token = None
 
 
+def _extend_truncated_reply(conv, target_timestamp, raw_response, cleaned_response,
+                            is_complete, stop_reason, input_tokens):
+    """Append a continuation onto the truncated assistant message (LRN-14)."""
+    msgs = conv.messages or []
+    last = msgs[-1] if msgs else None
+    if not (
+        cleaned_response
+        and last
+        and last.get("role") == "assistant"
+        and last.get("is_complete") is False
+        and last.get("timestamp") == target_timestamp
+    ):
+        return  # nothing usable, or the conversation moved on: leave it resumable
+
+    # clean_ai_response() strips edge whitespace, which would glue the new text
+    # onto the old ("...word" + "next"); keep the model's own leading spacing.
+    leading = raw_response[: len(raw_response) - len(raw_response.lstrip())]
+    merged = dict(last)
+    merged["content"] = last.get("content", "") + leading + cleaned_response
+    merged["is_complete"] = is_complete
+    if stop_reason:
+        merged["stop_reason"] = stop_reason
+    else:
+        merged.pop("stop_reason", None)
+    msgs[-1] = merged  # item assignment, so the MutableList flags the change
+
+    conv.tokens_used += input_tokens + len(cleaned_response) // 4
+    conv.is_last_message_complete = is_complete
+    conv.last_incomplete_message = None if is_complete else merged["content"]
+
+
 def _persist_assistant_turn(
     conversation_id,
     *,
@@ -541,6 +578,7 @@ def _persist_assistant_turn(
     input_tokens,
     user_turn_timestamp=None,
     refund_quota_for=None,
+    continue_target_timestamp=None,
 ):
     """
     Persist the outcome of a chat turn.
@@ -560,6 +598,11 @@ def _persist_assistant_turn(
       ``refund_quota_for=(user_id, charge_date)``. The refund is a single
       atomic UPDATE guarded by the charge date, so it can never touch a
       later day's counter or push the counter below zero.
+    * ``continue_target_timestamp`` (LRN-14): this turn resumes a truncated
+      assistant reply. The new text is appended to THAT message (no user turn
+      and no second assistant turn exist), so the stored history matches what
+      the student sees. With no usable text the truncated reply is left as it
+      was, still resumable.
     """
     orphaned_attachments = []
     try:
@@ -571,6 +614,16 @@ def _persist_assistant_turn(
             return
 
         cleaned_response = clean_ai_response(full_response) if full_response else ""
+
+        if continue_target_timestamp is not None:
+            _extend_truncated_reply(
+                conv, continue_target_timestamp, full_response, cleaned_response,
+                is_complete, stop_reason, input_tokens,
+            )
+            if error_occurred:
+                conv.error_count += 1
+            db.session.commit()
+            return
 
         # If the student cleared the conversation while this reply was being
         # generated, the question it answers is gone; don't resurrect an
@@ -769,7 +822,27 @@ def _chat(current_user, lock):
         # alone. Only used when there's actually stored text to continue
         # from, so a stray is_continue=true with nothing to continue is
         # a harmless no-op.
-        continuation_text = conversation.last_incomplete_message if is_continue else None
+        # LRN-14: continuing resumes the stored truncated reply. No user turn is
+        # created and the instruction below is sent to the model but never
+        # stored, so history stays [..., user question, assistant reply].
+        continuation_text = None
+        continue_target_timestamp = None
+        if is_continue:
+            stored = conversation.messages or []
+            last_stored = stored[-1] if stored else None
+            if not (
+                last_stored
+                and last_stored.get("role") == "assistant"
+                and last_stored.get("is_complete") is False
+                and conversation.last_incomplete_message
+            ):
+                return jsonify({
+                    "status": "error",
+                    "code": "nothing_to_continue",
+                    "message": "There is no unfinished reply to continue.",
+                }), 409
+            continue_target_timestamp = last_stored.get("timestamp")
+            user_message = _CONTINUE_INSTRUCTION
 
         # If no message text was sent, this may be a request to generate the
         # AI's first reply to a message that was already seeded when the
@@ -980,9 +1053,9 @@ def _chat(current_user, lock):
         # that turn instead of leaving an unanswered question behind (LRN-06).
         user_turn_timestamp = None
 
-        if seeded_reuse:
-            # Already stored at creation time — just bump timing, don't
-            # duplicate it in conversation.messages.
+        if seeded_reuse or continue_target_timestamp is not None:
+            # Seeded: already stored at creation time. Continue: the reply being
+            # resumed is already stored. Either way, just bump timing.
             conversation.last_message_at = datetime.datetime.utcnow()
         else:
             user_msg = {
@@ -1171,6 +1244,7 @@ def _chat(current_user, lock):
                         input_tokens=handler.total_tokens,
                         user_turn_timestamp=user_turn_timestamp,
                         refund_quota_for=(current_user_id, today) if quota_charged else None,
+                        continue_target_timestamp=continue_target_timestamp,
                     )
                 finally:
                     lock.release()

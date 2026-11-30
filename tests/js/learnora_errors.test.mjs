@@ -34,6 +34,12 @@ test('409 turn_in_progress asks the student to wait', () => {
   assert.match(chatErrorMessage(err(409, {})), /still being generated/);
 });
 
+test('409 nothing_to_continue is not mistaken for a turn already in progress', () => {
+  const msg = chatErrorMessage(err(409, { code: 'nothing_to_continue' }));
+  assert.match(msg, /no unfinished reply/);
+  assert.doesNotMatch(msg, /still being generated/);
+});
+
 test('file validation errors show the server message that names the file', () => {
   const bad = err(400, { code: 'unsupported_file_type', message: 'virus.exe: this file type is not supported.' });
   assert.equal(chatErrorMessage(bad), 'virus.exe: this file type is not supported.');
