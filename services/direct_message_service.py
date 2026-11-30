@@ -255,6 +255,32 @@ def count_unread(user_id: int) -> int:
 _CLOUDINARY_RESOURCE_TYPE = {"image": "image", "video": "video", "audio": "video"}
 
 
+def destroy_attachment(resource: dict) -> bool:
+    """Remove one uploaded file from Cloudinary. Never raises.
+
+    True when the file is gone (deleted, or already absent); False when
+    storage failed and the caller should retry later.
+    """
+    import logging
+
+    public_id = resource.get("cloudinary_public_id") if isinstance(resource, dict) else None
+    if not public_id:
+        return False
+    try:
+        import cloudinary.uploader as uploader
+    except Exception:  # pragma: no cover - cloudinary not installed
+        return False
+    kind = _CLOUDINARY_RESOURCE_TYPE.get(resource.get("type"), "raw")
+    try:
+        result = uploader.destroy(public_id, resource_type=kind, invalidate=True)
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "Could not delete Cloudinary asset %s", public_id, exc_info=True)
+        return False
+    # Cloudinary answers {'result': 'ok'} or {'result': 'not found'}.
+    return (result or {}).get("result", "ok") in ("ok", "not found")
+
+
 def purge_attachments(resources) -> int:
     """Best-effort removal of uploaded files from Cloudinary.
 
@@ -263,28 +289,7 @@ def purge_attachments(resources) -> int:
     were removed. Only resources that carry a ``cloudinary_public_id`` (all
     files uploaded through /messages/upload) are touched.
     """
-    import logging
-
-    removed = 0
-    try:
-        import cloudinary.uploader as uploader
-    except Exception:  # pragma: no cover - cloudinary not installed
-        return 0
-
-    for resource in resources or []:
-        if not isinstance(resource, dict):
-            continue
-        public_id = resource.get("cloudinary_public_id")
-        if not public_id:
-            continue
-        kind = _CLOUDINARY_RESOURCE_TYPE.get(resource.get("type"), "raw")
-        try:
-            uploader.destroy(public_id, resource_type=kind, invalidate=True)
-            removed += 1
-        except Exception:
-            logging.getLogger(__name__).warning(
-                "Could not delete Cloudinary asset %s", public_id, exc_info=True)
-    return removed
+    return sum(1 for r in resources or [] if isinstance(r, dict) and destroy_attachment(r))
 
 
 # ---------------------------------------------------------------------------

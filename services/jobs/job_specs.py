@@ -44,3 +44,6 @@ HELP_REQUEST_EXPIRY_RETRY = Retry(max=2, interval=[30])
 # purge_archived_ai_conversations_job: daily, idempotent, bounded batches (LRN-11).
 AI_ARCHIVE_PURGE_RETRY = Retry(max=3, interval=[30, 300])
 
+# purge_orphan_message_uploads_job: daily, idempotent (an already-removed
+# upload row simply isn't selected again), bounded batches.
+MESSAGE_UPLOAD_SWEEP_RETRY = Retry(max=3, interval=[30, 300])

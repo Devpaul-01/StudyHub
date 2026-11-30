@@ -37,7 +37,8 @@ from sqlalchemy import func
 
 from extensions import db
 from models import (
-    ActivityFeed, AIConversation, EmailVerificationToken, HelpRequest, Notification,
+    ActivityFeed, AIConversation, EmailVerificationToken, HelpRequest, MessageUpload,
+    Notification,
     PasswordResetToken, RefreshToken, StudentProfile, User, UserActivity,
 )
 
@@ -370,3 +371,59 @@ def purge_archived_ai_conversations_job() -> dict:
         "assets_failed": assets_failed,
         "stamped": stamped,
     }
+
+
+# ---------------------------------------------------------------------------
+# purge_orphan_message_uploads_job
+# ---------------------------------------------------------------------------
+# /messages/resources/upload stores the file immediately; it only becomes
+# part of a message when the user sends it. Uploads that were never attached
+# (message abandoned, tab closed, send failed) would otherwise stay in
+# storage forever. [DEFAULT -- TUNE LATER] 24h grace so slow composers and
+# retries are never affected.
+MESSAGE_UPLOAD_ORPHAN_AFTER_HOURS = 24
+MESSAGE_UPLOAD_SWEEP_BATCH_SIZE = 200
+MESSAGE_UPLOAD_SWEEP_MAX_BATCHES = 50
+
+
+def purge_orphan_message_uploads_job():
+    """Delete unattached message uploads older than the grace period.
+
+    Removes the file from storage first and the tracking row only when the
+    file is gone (or already missing), so a storage outage leaves the row to
+    be retried next run instead of orphaning the file permanently.
+    Idempotent; bounded per run.
+    """
+    from services import direct_message_service as dms
+
+    cutoff = datetime.datetime.utcnow() - datetime.timedelta(hours=MESSAGE_UPLOAD_ORPHAN_AFTER_HOURS)
+    removed_total = 0
+
+    for _ in range(MESSAGE_UPLOAD_SWEEP_MAX_BATCHES):
+        batch = (
+            MessageUpload.query
+            .filter(MessageUpload.attached_at.is_(None), MessageUpload.created_at < cutoff)
+            .order_by(MessageUpload.id)
+            .limit(MESSAGE_UPLOAD_SWEEP_BATCH_SIZE)
+            .all()
+        )
+        if not batch:
+            break
+
+        deletable = []
+        for upload in batch:
+            outcome = dms.destroy_attachment(
+                {"cloudinary_public_id": upload.public_id, "type": upload.resource_type})
+            if outcome:
+                deletable.append(upload)
+        if not deletable:
+            logger.warning("[MESSAGE_UPLOAD_SWEEP] storage rejected all %d deletions; stopping", len(batch))
+            break
+
+        for upload in deletable:
+            db.session.delete(upload)
+        db.session.commit()
+        removed_total += len(deletable)
+
+    logger.info("[MESSAGE_UPLOAD_SWEEP] removed=%d", removed_total)
+    return removed_total
