@@ -1158,23 +1158,30 @@ def create_post(current_user):
         db.session.add(new_post)
         db.session.flush()  # Get post ID
         
-        # Create thread if enabled
+        # Create thread if enabled (TH-03): the shared service also adds the
+        # creator's ThreadMember row, validates the payload and stores
+        # department/tags, so a post thread behaves like every other thread.
+        created_thread = None
         if thread_enabled:
-            thread_title = data.get("thread_title", title)
-            thread_description = data.get("thread_description", "Study Discussion")
-            max_members = data.get("max_members")
-            requires_approval = data.get("requires_approval", False)
-            
-            thread = Thread(
-                creator_id=current_user.id,
-                post_id=new_post.id,
-                title=thread_title,
-                description=thread_description,
-                max_members=max_members,
-                requires_approval=requires_approval
+            from services.thread_service import (
+                ThreadValidationError, create_thread_row,
             )
-            db.session.add(thread)
-        
+            try:
+                created_thread = create_thread_row(
+                    current_user,
+                    title=data.get("thread_title") or title,
+                    description=data.get("thread_description"),
+                    tags=tags,
+                    max_members=data.get("max_members"),
+                    requires_approval=data.get("requires_approval", True),
+                    post_id=new_post.id,
+                    member_ids=data.get("member_ids"),
+                    cap_per_week=False,      # a post is its own rate-limited action
+                    default_description="Study Discussion",
+                )
+            except ThreadValidationError as thread_err:
+                db.session.rollback()
+                return error_response(str(thread_err), thread_err.status)
         
         # Detect mentions
         mentioned_users = detect_and_create_mentions(
@@ -1197,6 +1204,10 @@ def create_post(current_user):
         update_user_activity(current_user.id, "post")
         
         db.session.commit()
+
+        if created_thread is not None:
+            from services.thread_service import notify_added_members
+            notify_added_members(current_user, created_thread)
         
         return success_response(
             "Post created successfully!",
