@@ -56,8 +56,8 @@ def test_increment_creates_key_with_ttl(fakeredis_client):
 
 
 def test_increment_by_custom_amount(fakeredis_client):
-    counter_cache_service.increment_unread_message_count(1, by=5)
-    assert fakeredis_client.get("sh:1:msg:unread:1") == "5"
+    counter_cache_service.increment_unread_notification_count(1, by=5)
+    assert fakeredis_client.get("sh:1:notif:unread:1") == "5"
 
 
 def test_decrement_allows_negative_by_design(fakeredis_client):
@@ -75,14 +75,3 @@ def test_increment_fails_open_on_redis_error(raising_redis_client):
 
 def test_decrement_fails_open_on_redis_error(raising_redis_client):
     counter_cache_service.decrement_unread_notification_count(1)  # must not raise
-
-
-def test_unread_message_count_uses_separate_key_namespace(fakeredis_client):
-    recompute_notif = Mock(return_value=1)
-    recompute_msg = Mock(return_value=2)
-
-    counter_cache_service.get_unread_notification_count(5, recompute_notif)
-    counter_cache_service.get_unread_message_count(5, recompute_msg)
-
-    assert fakeredis_client.get("sh:1:notif:unread:5") == "1"
-    assert fakeredis_client.get("sh:1:msg:unread:5") == "2"

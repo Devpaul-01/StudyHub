@@ -176,13 +176,7 @@ def mark_messages_read(*, user_id: int, message_ids: list[int]) -> MarkReadResul
     one-item list) and mark_all_read (every currently-unread id from a
     given partner, resolved by the caller before calling this).
 
-    Returns marked_count for the REST callers' existing
-    counter_cache_service.decrement_unread_message_count(...) call sites,
-    which stay in each REST route (not moved here — see
-    thread_message_service.py's precedent of keeping transport/
-    infra-specific side effects, like Redis counters, out of the shared
-    core, though here it's arguably not transport-specific so much as
-    "already correct and no need to relocate a working call site").
+    Returns the marked count and, per sender, the ids to notify.
 
     Raises nothing — an empty or all-already-read message_ids list simply
     yields an empty result, matching both original implementations'

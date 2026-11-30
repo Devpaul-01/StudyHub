@@ -71,7 +71,6 @@ from services.websocket_rate_limiter import RedisFixedWindowLimiter, TypingStatu
 # the message-creation funnel point (handle_send_message below) via a
 # native atomic INCR — never a read-modify-write, per plan §7.1's
 # concurrent-notify()-calls reasoning, which applies identically here.
-from services import counter_cache_service
 
 # Horizontal scaling: distributed presence (design doc §6.3), backed by
 # Redis, correct across however many instances are running.
@@ -824,10 +823,6 @@ class MessageWebSocketManager:
                         raise
                     self.emit_to_user(current_user_id, 'message_sent', serialize_message(winner, current_user_id))
                     return
-
-                # Plan §5.4/§17.6: increment the receiver's unread-message
-                # counter at this exact funnel point.
-                counter_cache_service.increment_unread_message_count(receiver_id)
 
                 # One serialiser; each side gets its own from_me.
                 self.emit_to_user(receiver_id, 'new_message',

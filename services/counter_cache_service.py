@@ -1,7 +1,10 @@
 """
 services/counter_cache_service.py
 
-Redis-backed atomic counters for unread notification/message counts.
+Redis-backed atomic counters for unread notification counts.
+(The unread *message* counter was removed: nothing ever read it, the REST and
+socket unread counts query Postgres through
+direct_message_service.count_unread.)
 See studyhub-redis-caching-implementation-plan.md §4.7, §5.6, §17.1.
 
 Separated from cache_service.py rather than folded into it because
@@ -34,8 +37,7 @@ operation catches its own exceptions. A Redis outage degrades this module
 to "always recompute from the source-of-truth query function," never to a
 raised error.
 
-NOTE ON DESIGN: get_unread_notification_count / get_unread_message_count
-take the source-of-truth query as an explicit callable (`recompute_fn`)
+NOTE ON DESIGN: get_unread_notification_count takes the source-of-truth query as an explicit callable (`recompute_fn`)
 rather than importing models.py directly. This keeps this module free of
 any dependency on the actual Notification/Message model shape — the
 caller (routes/student/notifications.py, routes/student/messages.py)
@@ -52,15 +54,10 @@ from extensions import redis_client
 logger = logging.getLogger(__name__)
 
 _UNREAD_NOTIF_TTL_SECONDS = 3600
-_UNREAD_MSG_TTL_SECONDS = 3600
 
 
 def _notif_key(user_id):
     return f"sh:1:notif:unread:{user_id}"
-
-
-def _msg_key(user_id):
-    return f"sh:1:msg:unread:{user_id}"
 
 
 def _get_counter(key, ttl_seconds, recompute_fn):
@@ -154,29 +151,3 @@ def decrement_unread_notification_count(user_id, by=1):
     exact row count the caller's own UPDATE/DELETE already returned
     (bulk operations), or 1 for a single-notification action."""
     _decrement(_notif_key(user_id), _UNREAD_NOTIF_TTL_SECONDS, by)
-
-
-# ============================================================================
-# Messages
-# ============================================================================
-
-def get_unread_message_count(user_id, recompute_fn):
-    """
-    Return the cached unread-message count for user_id, reseeding from
-    recompute_fn() on a miss. See _get_counter / plan §5.6.
-    """
-    return _get_counter(_msg_key(user_id), _UNREAD_MSG_TTL_SECONDS, recompute_fn)
-
-
-def increment_unread_message_count(user_id, by=1):
-    """Call at the message-creation funnel point —
-    services/websocket_messages.py::handle_send_message, per plan §17.6."""
-    _increment(_msg_key(user_id), _UNREAD_MSG_TTL_SECONDS, by)
-
-
-def decrement_unread_message_count(user_id, by=1):
-    """Call at every mark-read site for unread messages —
-    routes/student/messages.py, per plan §17.6. `by` should be the exact
-    row count the caller's own bulk UPDATE already returned, or 1 for a
-    single-message action."""
-    _decrement(_msg_key(user_id), _UNREAD_MSG_TTL_SECONDS, by)

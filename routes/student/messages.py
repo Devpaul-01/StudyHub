@@ -58,7 +58,6 @@ from services.connection_service import can_message
 # Plan §4.7/§5.4/§17.6: unread-message-count Redis counter, decremented at
 # every mark-read site below using the exact row count each route's own
 # bulk update already returns (or a flat -1 for the single-message route).
-from services import counter_cache_service
 from services import direct_message_service as dms
 from services import presence_service
 # Phase 5b (Document 4 §1): WRITE_HEAVY-tier limiting on message send/delete/
@@ -988,8 +987,6 @@ def mark_message_read(current_user, message_id):
         result = dms.mark_messages_read(user_id=current_user.id, message_ids=[message_id])
 
         if result.marked_count:
-            counter_cache_service.decrement_unread_message_count(current_user.id)
-
             for sender_id, msg_ids in result.sender_ids_to_notify.items():
                 if presence_service.is_user_online(sender_id):
                     message_ws_manager.emit_to_user(sender_id, 'messages_read', {
@@ -1047,8 +1044,6 @@ def mark_all_read(current_user, partner_id):
         marked_count = len(marked_ids)
 
         if marked_count:
-            counter_cache_service.decrement_unread_message_count(current_user.id, by=marked_count)
-
             if presence_service.is_user_online(partner_id):
                 message_ws_manager.emit_to_user(partner_id, 'messages_read', {
                     'message_ids': marked_ids,
