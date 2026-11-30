@@ -7,7 +7,8 @@ import {
   createSugguestionConnectionCard, // ✅ FIXED TYPO
   createDiscoveryConnectionCard
 } from './connection.templates.js';
-import { getLoadingSkeleton, showEmptyState, escapeHtml } from './connection.utils.js';
+import { getLoadingSkeleton, showEmptyState } from './connection.utils.js';
+import { escapeHtml } from '../core/escape.js';
 
 // ============================================================================
 // UPDATE UI ELEMENTS

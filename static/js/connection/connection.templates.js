@@ -2,7 +2,8 @@
 // CONNECTION CARD TEMPLATES
 // ============================================================================
 
-import { getReputationIcon, getHealthColor, formatTimeAgo, escapeHtml } from './connection.utils.js';
+import { getReputationIcon, getHealthColor, formatTimeAgo } from './connection.utils.js';
+import { escapeHtml } from '../core/escape.js';
 function renderSubjects(subjects) {
   if (!subjects || subjects.length === 0) {
     return '<span class="empty-text">No subjects listed</span>';

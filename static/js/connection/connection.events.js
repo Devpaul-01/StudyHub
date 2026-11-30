@@ -9,7 +9,8 @@ import {
   createSearchResultCard, createBlockedUserCard, createMutualConnectionCard,
   buildAvailableNowList, buildConnectionDetails,
 } from './connection.templates.js';
-import { getLoadingSkeleton, showEmptyState, escapeHtml } from './connection.utils.js';
+import { getLoadingSkeleton, showEmptyState } from './connection.utils.js';
+import { escapeHtml } from '../core/escape.js';
 import { renderConnectionTab } from './connection.render.js';
 import { loadConnectionTab } from './connection.init.js';
 

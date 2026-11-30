@@ -36,7 +36,7 @@ import {
 } from './connection.events.js';
 
 import {renderHelpResults, appendVolunteerCard,renderConnectionTab} from './connection.render.js';
-import { escapeHtml } from './connection.utils.js';
+import { escapeHtml } from '../core/escape.js';
 
 
 // ============================================================================
