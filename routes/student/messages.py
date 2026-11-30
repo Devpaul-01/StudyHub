@@ -36,7 +36,7 @@ import os
 
 from models import (
     User, Message, Connection, Notification, ThreadMember,
-    MessageReaction, MessageReport
+    MessageReaction, MessageReport, MessageUpload
     
 )
 from extensions import db
@@ -102,6 +102,19 @@ def _visible_to_me(msg, current_user_id: int) -> bool:
         return False
     return True
 
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+
+# extension -> attachment type. 'webm' is video: it used to be listed under
+# audio too, which was unreachable.
+_UPLOAD_EXTENSION_TYPES = {
+    **{e: 'image' for e in ('jpg', 'jpeg', 'png', 'gif', 'webp')},
+    **{e: 'video' for e in ('mp4', 'mov', 'avi', 'webm')},
+    **{e: 'audio' for e in ('mp3', 'wav', 'ogg', 'm4a')},
+    **{e: 'document' for e in ('pdf', 'doc', 'docx', 'txt', 'ppt', 'pptx')},
+    **{e: 'file' for e in ('xls', 'xlsx', 'csv')},
+}
+
+
 @messages_bp.route("/messages/resources/upload", methods=["POST"])
 @limiter.limit(RateLimitTier.WRITE_HEAVY, key_func=user_or_ip_key)
 @token_required
@@ -113,36 +126,45 @@ def upload_message_resource(current_user):
     Response: {id, url, type, filename, size, cloudinary_public_id}
     """
     try:
+        # Reject oversized bodies before reading them (the check below needs
+        # the file object, i.e. after the whole body has been received).
+        if request.content_length and request.content_length > MAX_UPLOAD_BYTES + 1024 * 1024:
+            return error_response("File too large (max 50MB)", 413)
+
+        # Only people who can message someone have a reason to upload.
+        has_connection = db.session.query(Connection.id).filter(
+            or_(Connection.requester_id == current_user.id,
+                Connection.receiver_id == current_user.id),
+            Connection.status == "accepted",
+        ).first()
+        if not has_connection:
+            return error_response("Connect with someone before sharing files", 403)
+
         if 'file' not in request.files:
             return error_response("No file provided", 400)
-        
+
         file = request.files['file']
-        
+
         if file.filename == '':
             return error_response("No file selected", 400)
-        
+
         # Validate file size (50MB max)
         file.seek(0, os.SEEK_END)
         file_size = file.tell()
         file.seek(0)
-        
-        if file_size > 50 * 1024 * 1024:  # 50MB
+
+        if file_size > MAX_UPLOAD_BYTES:
             return error_response("File too large (max 50MB)", 413)
-        
-        # Determine resource type
+
+        # Determine resource type from an extension allowlist: anything not
+        # listed (html, svg, js, exe, ...) is refused instead of being stored
+        # as a generic "file" that other users can open.
         filename = secure_filename(file.filename)
         file_ext = filename.rsplit('.', 1)[1].lower() if '.' in filename else ''
-        
-        if file_ext in ['jpg', 'jpeg', 'png', 'gif', 'webp']:
-            resource_type = 'image'
-        elif file_ext in ['mp4', 'mov', 'avi', 'webm']:
-            resource_type = 'video'
-        elif file_ext in ['mp3', 'wav', 'ogg', 'webm']:
-            resource_type = 'audio'
-        elif file_ext in ['pdf', 'doc', 'docx', 'txt', 'ppt', 'pptx']:
-            resource_type = 'document'
-        else:
-            resource_type = 'file'
+
+        resource_type = _UPLOAD_EXTENSION_TYPES.get(file_ext)
+        if resource_type is None:
+            return error_response("Unsupported file type", 400)
 
         # Document 3 §3: extension check above is cheap early rejection
         # only. Images get re-encoded from decoded pixel data (structurally
@@ -181,9 +203,26 @@ def upload_message_resource(current_user):
             resource_type='auto'
         )
         
-        # Generate unique ID
         resource_id = f"res_{uuid.uuid4().hex[:12]}"
-        
+        record = MessageUpload(
+            user_id=current_user.id,
+            resource_id=resource_id,
+            public_id=upload_result['public_id'],
+            resource_type=resource_type,
+            url=upload_result['secure_url'],
+            filename=filename[:255],
+            size=file_size,
+        )
+        try:
+            db.session.add(record)
+            db.session.commit()
+        except Exception:
+            # Don't leave an untracked file in storage.
+            db.session.rollback()
+            dms.purge_attachments([{"cloudinary_public_id": upload_result['public_id'],
+                                    "type": resource_type}])
+            raise
+
         return success_response(
             "Resource uploaded successfully",
             data={
@@ -195,7 +234,7 @@ def upload_message_resource(current_user):
                 "cloudinary_public_id": upload_result['public_id']
             }
         ), 201
-        
+
     except Exception as e:
         current_app.logger.exception("Resource upload error")
         return error_response("Failed to upload resource", 500)

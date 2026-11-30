@@ -1783,6 +1783,31 @@ class UserWarning(db.Model):
         return f"<Warning: User {self.user_id} - {self.severity} [{self.reason}]>"
 
 
+class MessageUpload(db.Model):
+    """A file uploaded through /messages/resources/upload.
+
+    Tracked server-side so that (a) a message can only attach files its
+    sender actually uploaded - the attachment's URL/type/filename are taken
+    from this row, never from the client - and (b) uploads that were never
+    attached to a message can be removed from storage by a scheduled sweep.
+    """
+    __tablename__ = "message_uploads"
+
+    id            = db.Column(db.Integer, primary_key=True)
+    user_id       = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
+    resource_id   = db.Column(db.String(64), nullable=False, unique=True)
+    public_id     = db.Column(db.String(255), nullable=False, unique=True)
+    resource_type = db.Column(db.String(20), nullable=False)   # image|video|audio|document|file
+    url           = db.Column(db.String(2048), nullable=False)
+    filename      = db.Column(db.String(255))
+    size          = db.Column(db.Integer)
+    created_at    = db.Column(db.DateTime, default=datetime.datetime.utcnow, nullable=False, index=True)
+    attached_at   = db.Column(db.DateTime, index=True)         # NULL until used by a message
+
+    def __repr__(self):
+        return f"<MessageUpload {self.id} user={self.user_id} attached={self.attached_at is not None}>"
+
+
 class MessageReport(db.Model):
     """
     Content moderation for direct messages.
