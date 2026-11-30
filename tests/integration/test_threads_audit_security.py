@@ -392,3 +392,49 @@ class TestMembershipLifecycle:
             user_id=creator.id, notification_type="thread_invite_declined").count() == 1
         # No 24h cooldown after declining an invite.
         assert client.post(f"{B}/{t.id}/join", json={}, headers=_hdr(client, auth_headers, csrf_headers, invitee)).status_code == 201
+
+
+class TestAtomicCapacity:
+    """TH-14: capacity is claimed with a conditional UPDATE, not a stale read."""
+
+    def test_reserve_slots_never_exceeds_max(self, db_session, make_user, make_thread):
+        from routes.student.threads.membership import _reserve_slots
+        from models import Thread, db
+        u = make_user()
+        t = make_thread(u, member_count=8, max_members=10)
+        db.session.commit()
+        assert _reserve_slots(t.id, 1) is True
+        assert _reserve_slots(t.id, 2) is False      # would be 11
+        assert _reserve_slots(t.id, 1) is True
+        assert _reserve_slots(t.id, 1) is False
+        db.session.commit()
+        assert Thread.query.get(t.id).member_count == 10
+
+    def test_stale_object_cannot_defeat_capacity_check(self, db_session, make_user, make_thread):
+        """Regression for V13: the Thread object loaded earlier is stale."""
+        from routes.student.threads.membership import _reserve_slots
+        from models import Thread, db
+        from sqlalchemy import text
+        u = make_user()
+        t = make_thread(u, member_count=9, max_members=10)
+        db.session.commit()
+        stale = Thread.query.get(t.id)
+        assert stale.member_count == 9
+        with db.engine.connect() as c:           # another worker fills the last slot
+            c.execute(text("UPDATE threads SET member_count=10 WHERE id=:i"), {"i": t.id})
+            c.commit()
+        assert _reserve_slots(t.id, 1) is False
+
+    def test_add_members_rejects_duplicates_and_overflow(
+        self, client, db_session, make_user, make_thread, make_thread_member,
+        make_connection, auth_headers, csrf_headers,
+    ):
+        creator, a = make_user(), make_user()
+        make_connection(creator, a, status="accepted")
+        t = _thread(make_thread, make_thread_member, creator, max_members=2)
+        resp = client.post(f"{B}/{t.id}/members/add", json={"user_ids": [a.id, a.id]},
+                           headers=_hdr(client, auth_headers, csrf_headers, creator))
+        assert resp.status_code == 201
+        from models import Thread, ThreadMember
+        assert Thread.query.get(t.id).member_count == 2
+        assert ThreadMember.query.filter_by(thread_id=t.id, student_id=a.id).count() == 1
