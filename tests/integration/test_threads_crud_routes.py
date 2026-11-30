@@ -95,10 +95,13 @@ class TestCreateThread:
         assert resp.status_code == 400
 
     def test_valid_member_ids_are_added(
-        self, client, make_user, auth_headers, csrf_headers
+        self, client, make_user, make_connection, auth_headers, csrf_headers
     ):
         user = make_user()
         friend = make_user()
+        # TH-16: initial members must be accepted connections (same rule as
+        # POST /threads/<id>/members/add).
+        make_connection(user, friend, status="accepted")
         headers = {**auth_headers(user), **csrf_headers(client)}
 
         resp = client.post(

@@ -438,3 +438,93 @@ class TestAtomicCapacity:
         from models import Thread, ThreadMember
         assert Thread.query.get(t.id).member_count == 2
         assert ThreadMember.query.filter_by(thread_id=t.id, student_id=a.id).count() == 1
+
+
+class TestThreadCreation:
+    """TH-16 / TH-29: one validated creation path with consistent policy."""
+
+    def test_non_connection_member_ids_are_ignored(
+        self, client, db_session, make_user, auth_headers, csrf_headers,
+    ):
+        u, stranger = make_user(), make_user()
+        resp = client.post(f"{B}/create", json={"title": "Strangers group", "member_ids": [stranger.id]},
+                           headers=_hdr(client, auth_headers, csrf_headers, u))
+        assert resp.status_code == 201
+        assert resp.get_json()["data"]["thread"]["member_count"] == 1
+
+    def test_duplicate_member_ids_do_not_crash(
+        self, client, db_session, make_user, make_connection, auth_headers, csrf_headers,
+    ):
+        u, f = make_user(), make_user()
+        make_connection(u, f, status="accepted")
+        resp = client.post(f"{B}/create-standalone",
+                           json={"title": "Dup ids group", "member_ids": [f.id, f.id, str(f.id)]},
+                           headers=_hdr(client, auth_headers, csrf_headers, u))
+        assert resp.status_code == 201
+        assert resp.get_json()["data"]["thread"]["member_count"] == 2
+
+    def test_max_members_string_is_coerced_and_bad_values_rejected(
+        self, client, db_session, make_user, auth_headers, csrf_headers,
+    ):
+        u = make_user()
+        ok = client.post(f"{B}/create-standalone", json={"title": "String max", "max_members": "5"},
+                         headers=_hdr(client, auth_headers, csrf_headers, u))
+        assert ok.status_code == 201 and ok.get_json()["data"]["thread"]["max_members"] == 5
+        bad = client.post(f"{B}/create-standalone", json={"title": "Bad max val", "max_members": "lots"},
+                          headers=_hdr(client, auth_headers, csrf_headers, u))
+        assert bad.status_code == 400
+
+    def test_non_json_body_is_a_400_not_a_crash(
+        self, client, db_session, make_user, auth_headers, csrf_headers,
+    ):
+        u = make_user()
+        resp = client.post(f"{B}/create", data="not json",
+                           headers=_hdr(client, auth_headers, csrf_headers, u))
+        assert resp.status_code == 400
+
+    def test_weekly_cap_applies_to_both_endpoints(
+        self, client, db_session, make_user, auth_headers, csrf_headers,
+    ):
+        u = make_user()
+        for i in range(3):
+            assert client.post(f"{B}/create", json={"title": f"Group number {i}"},
+                               headers=_hdr(client, auth_headers, csrf_headers, u)).status_code == 201
+        resp = client.post(f"{B}/create-standalone", json={"title": "One too many"},
+                           headers=_hdr(client, auth_headers, csrf_headers, u))
+        assert resp.status_code == 429
+
+    def test_post_id_is_stored_and_unique(
+        self, client, db_session, make_user, make_post, auth_headers, csrf_headers,
+    ):
+        from models import Thread
+        u = make_user()
+        post = make_post(u, thread_enabled=True)
+        resp = client.post(f"{B}/create", json={"title": "Post thread", "post_id": post.id},
+                           headers=_hdr(client, auth_headers, csrf_headers, u))
+        assert resp.status_code == 201
+        assert Thread.query.filter_by(post_id=post.id).count() == 1
+        again = client.post(f"{B}/create", json={"title": "Second thread", "post_id": post.id},
+                            headers=_hdr(client, auth_headers, csrf_headers, u))
+        assert again.status_code == 409
+
+    def test_only_post_author_can_create_its_thread(
+        self, client, db_session, make_user, make_post, auth_headers, csrf_headers,
+    ):
+        author, other = make_user(), make_user()
+        post = make_post(author, thread_enabled=True)
+        resp = client.post(f"{B}/create", json={"title": "Not my post", "post_id": post.id},
+                           headers=_hdr(client, auth_headers, csrf_headers, other))
+        assert resp.status_code == 403
+
+    def test_avatar_key_from_feed_is_accepted(
+        self, client, db_session, make_user, auth_headers, csrf_headers,
+    ):
+        from models import Thread
+        u = make_user()
+        resp = client.post(f"{B}/create", headers=_hdr(client, auth_headers, csrf_headers, u),
+                           json={"title": "Avatar group", "avatar": {"url": "https://cdn.example/a.png"}})
+        assert resp.status_code == 201
+        assert Thread.query.get(resp.get_json()["data"]["thread"]["id"]).avatar == "https://cdn.example/a.png"
+        bad = client.post(f"{B}/create", headers=_hdr(client, auth_headers, csrf_headers, u),
+                          json={"title": "Bad avatar", "avatar": "javascript:alert(1)"})
+        assert bad.status_code == 400

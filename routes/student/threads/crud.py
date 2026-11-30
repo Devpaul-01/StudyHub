@@ -57,134 +57,86 @@ def threads_page(current_user):
 # HELPER FUNCTIONS
 # ============================================================================
 
+def _created_response(current_user, created, message, standalone):
+    """Shared success path for both creation endpoints (commit + notify)."""
+    from services.thread_service import notify_added_members
+
+    thread = created.thread
+    db.session.commit()
+    notify_added_members(current_user, created)
+
+    record_live_activity(
+        current_user.id,
+        'thread_created',
+        {
+            'thread_id': thread.id,
+            'thread_title': thread.title,
+            'department': thread.department,
+            'is_open': thread.is_open,
+        },
+        scope='global',
+    )
+
+    payload = {
+        "id": thread.id, "title": thread.title,
+        "max_members": thread.max_members,
+        "member_count": thread.member_count,
+        "created_at": thread.created_at.isoformat(),
+    }
+    if standalone:
+        payload["is_standalone"] = True
+    return success_response(
+        message,
+        data={
+            "thread": payload,
+            "added_members": [
+                {"id": u.id, "username": u.username, "name": u.name}
+                for u in created.added_members
+            ],
+        },
+    ), 201
+
+
+def _create_thread_from_request(current_user, *, standalone):
+    from services.thread_service import ThreadValidationError, create_thread_row
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return error_response("Request body must be a JSON object")
+    try:
+        created = create_thread_row(
+            current_user,
+            title=data.get("title"),
+            description=data.get("description"),
+            tags=data.get("tags"),
+            max_members=data.get("max_members"),
+            requires_approval=data.get("requires_approval", True),
+            # `resource` (legacy) or `avatar` (what the feed sends: a URL
+            # string or an uploaded-resource object).
+            avatar=data.get("resource") or data.get("avatar"),
+            post_id=None if standalone else data.get("post_id"),
+            member_ids=data.get("member_ids"),
+        )
+        return _created_response(
+            current_user, created,
+            "Standalone thread created!" if standalone else "Thread created successfully!",
+            standalone,
+        )
+    except ThreadValidationError as e:
+        db.session.rollback()
+        return error_response(str(e), e.status)
+    except Exception as e:
+        db.session.rollback()
+        current_app.logger.error(f"Create thread error: {e}", exc_info=True)
+        return error_response("Failed to create thread")
+
+
 @threads_crud_bp.route("/threads/create", methods=["POST"])
 @limiter.limit(RateLimitTier.WRITE_HEAVY, key_func=user_or_ip_key)
 @token_required
 def create_thread(current_user):
-    """Create thread from a post."""
-    try:
-        post = None
-        data = request.get_json()
-        post_id = data.get("post_id")
-
-        if post_id:
-            post = Post.query.get(post_id)
-            if not post:
-                return error_response("Post not found", 404)
-            if not post.thread_enabled:
-                return error_response("This post does not allow thread creation", 403)
-
-        tags  = data.get("tags", [])
-        title = data.get("title", "").strip()
-        if not title:
-            return error_response("Thread title is required")
-        if len(title) < 5:
-            return error_response("Title too short (minimum 5 characters)")
-
-        description = data.get("description", "").strip()
-        try:
-            max_members = int(data.get("max_members", 10))
-        except (ValueError, TypeError):
-            max_members = 10
-
-        requires_approval = data.get("requires_approval", True)
-        resource          = data.get("resource")
-        member_ids        = data.get("member_ids", [])
-
-        if max_members < 2:
-            return error_response("Thread must allow at least 2 members")
-        if max_members > 50:
-            return error_response("Thread cannot exceed 50 members")
-
-        valid_member_ids = []
-        if member_ids:
-            if not isinstance(member_ids, list):
-                return error_response("member_ids must be an array")
-            for uid in member_ids:
-                user = User.query.get(uid)
-                if user and user.status == 'approved' and user.id != current_user.id:
-                    valid_member_ids.append(uid)
-            if 1 + len(valid_member_ids) > max_members:
-                return error_response(
-                    f"Cannot add {len(valid_member_ids)} members. Max capacity is {max_members} (including creator)"
-                )
-
-        profile    = StudentProfile.query.filter_by(user_id=current_user.id).first()
-        new_thread = Thread(
-            creator_id=current_user.id,
-            title=title,
-            tags=tags,
-            description=description,
-            avatar=resource if resource else None,
-            max_members=max_members,
-            requires_approval=requires_approval,
-            department=profile.department if profile else None,
-            member_count=1 + len(valid_member_ids)
-        )
-
-        db.session.add(new_thread)
-        db.session.flush()
-
-        db.session.add(ThreadMember(
-            thread_id=new_thread.id,
-            student_id=current_user.id,
-            role="creator"
-        ))
-
-        added_members = []
-        for member_id in valid_member_ids:
-            db.session.add(ThreadMember(
-                thread_id=new_thread.id,
-                student_id=member_id,
-                role="member"
-            ))
-            member_user = User.query.get(member_id)
-            if member_user:
-                # AUDIT ENG-3 FIX: migrated off a direct Notification(...)
-                # construction to notification_service.notify() — same
-                # fields, same values, unchanged behavior otherwise.
-                notification_service.notify(
-                    user_id=member_id,
-                    title=f"{current_user.name} added you to a thread",
-                    body=f'Thread: "{new_thread.title}"',
-                    notification_type="thread_member_added",
-                    related_type="thread",
-                    related_id=new_thread.id,
-                    actor_id=current_user.id,
-                )
-                added_members.append({"id": member_user.id, "username": member_user.username, "name": member_user.name})
-
-        db.session.commit()
-
-        record_live_activity(
-            current_user.id,
-            'thread_created',
-            {
-                'thread_id': new_thread.id,
-                'thread_title': new_thread.title,
-                'department': new_thread.department,
-                'is_open': new_thread.is_open,
-            },
-            scope='global',
-        )
-
-        return success_response(
-            "Thread created successfully!",
-            data={
-                "thread": {
-                    "id": new_thread.id, "title": new_thread.title,
-                    "max_members": new_thread.max_members,
-                    "member_count": new_thread.member_count,
-                    "created_at": new_thread.created_at.isoformat()
-                },
-                "added_members": added_members
-            }
-        ), 201
-
-    except Exception as e:
-        db.session.rollback()
-        current_app.logger.error(f"Create thread error: {str(e)}")
-        return error_response("Failed to create thread")
+    """Create a thread, optionally attached to one of the caller's posts."""
+    return _create_thread_from_request(current_user, standalone=False)
 
 
 @threads_crud_bp.route("/threads/create-standalone", methods=["POST"])
@@ -192,121 +144,7 @@ def create_thread(current_user):
 @token_required
 def create_standalone_thread(current_user):
     """Create thread WITHOUT a post (standalone study group)."""
-    try:
-        data = request.get_json()
-
-        title = data.get("title", "").strip()
-        if not title:
-            return error_response("Thread title is required")
-        if len(title) < 5:
-            return error_response("Title too short (minimum 5 characters)")
-
-        description       = data.get("description", "").strip()
-        max_members       = data.get("max_members", 10)
-        requires_approval = data.get("requires_approval", True)
-        tags              = data.get("tags", [])
-        member_ids        = data.get("member_ids", [])
-
-        if max_members < 2 or max_members > 50:
-            return error_response("Max members must be between 2 and 50")
-
-        week_ago       = datetime.datetime.utcnow() - datetime.timedelta(days=7)
-        recent_threads = Thread.query.filter(
-            Thread.creator_id == current_user.id,
-            Thread.created_at >= week_ago
-        ).count()
-        if recent_threads >= 3:
-            return error_response("You can only create 3 threads per week", 429)
-
-        valid_member_ids = []
-        if member_ids:
-            if not isinstance(member_ids, list):
-                return error_response("member_ids must be an array")
-            for uid in member_ids:
-                user = User.query.get(uid)
-                if user and user.status == 'approved' and user.id != current_user.id:
-                    valid_member_ids.append(uid)
-            if 1 + len(valid_member_ids) > max_members:
-                return error_response(
-                    f"Cannot add {len(valid_member_ids)} members. Max capacity is {max_members} (including creator)"
-                )
-
-        profile    = StudentProfile.query.filter_by(user_id=current_user.id).first()
-        new_thread = Thread(
-            post_id=None,
-            creator_id=current_user.id,
-            title=title,
-            description=description,
-            max_members=max_members,
-            requires_approval=requires_approval,
-            department=profile.department if profile else None,
-            tags=tags[:5] if tags else [],
-            member_count=1 + len(valid_member_ids)
-        )
-
-        db.session.add(new_thread)
-        db.session.flush()
-
-        db.session.add(ThreadMember(
-            thread_id=new_thread.id,
-            student_id=current_user.id,
-            role="creator"
-        ))
-
-        added_members = []
-        for member_id in valid_member_ids:
-            db.session.add(ThreadMember(
-                thread_id=new_thread.id,
-                student_id=member_id,
-                role="member"
-            ))
-            member_user = User.query.get(member_id)
-            if member_user:
-                # AUDIT ENG-3 FIX: migrated off a direct Notification(...)
-                # construction to notification_service.notify() — same
-                # fields, same values, unchanged behavior otherwise.
-                notification_service.notify(
-                    user_id=member_id,
-                    title=f"{current_user.name} added you to a thread",
-                    body=f'Thread: "{new_thread.title}"',
-                    notification_type="thread_member_added",
-                    related_type="thread",
-                    related_id=new_thread.id,
-                    actor_id=current_user.id,
-                )
-                added_members.append({"id": member_user.id, "username": member_user.username, "name": member_user.name})
-
-        db.session.commit()
-
-        record_live_activity(
-            current_user.id,
-            'thread_created',
-            {
-                'thread_id': new_thread.id,
-                'thread_title': new_thread.title,
-                'department': new_thread.department,
-                'is_open': new_thread.is_open,
-            },
-            scope='global',
-        )
-
-        return success_response(
-            "Standalone thread created!",
-            data={
-                "thread": {
-                    "id": new_thread.id, "title": new_thread.title,
-                    "is_standalone": True,
-                    "member_count": new_thread.member_count,
-                    "created_at": new_thread.created_at.isoformat()
-                },
-                "added_members": added_members
-            }
-        ), 201
-
-    except Exception as e:
-        db.session.rollback()
-        current_app.logger.error(f"Create standalone thread error: {str(e)}")
-        return error_response("Failed to create thread")
+    return _create_thread_from_request(current_user, standalone=True)
 
 
 # ============================================================================
