@@ -528,3 +528,38 @@ class TestThreadCreation:
         bad = client.post(f"{B}/create", headers=_hdr(client, auth_headers, csrf_headers, u),
                           json={"title": "Bad avatar", "avatar": "javascript:alert(1)"})
         assert bad.status_code == 400
+
+
+class TestPostThreadCreation:
+    """TH-03: create_post(thread_enabled) must create a usable thread."""
+
+    def _create_post(self, client, user, auth_headers, csrf_headers, **extra):
+        body = {"title": "Help with graphs", "text_content": "How do I do BFS?",
+                "post_type": "question", "thread_enabled": True, **extra}
+        return client.post("/student/posts/create", json=body,
+                           headers=_hdr(client, auth_headers, csrf_headers, user))
+
+    def test_creator_is_a_member_and_can_send(
+        self, client, db_session, make_user, auth_headers, csrf_headers,
+    ):
+        from models import Thread, ThreadMember
+        from services import thread_message_service as tms
+        u = make_user()
+        resp = self._create_post(client, u, auth_headers, csrf_headers)
+        assert resp.status_code in (200, 201), resp.get_json()
+        thread = Thread.query.filter_by(creator_id=u.id).first()
+        assert thread is not None and thread.post_id is not None
+        member = ThreadMember.query.filter_by(thread_id=thread.id, student_id=u.id).first()
+        assert member is not None and member.role == "creator"
+        assert thread.member_count == 1
+        result = tms.create_thread_message(user_id=u.id, thread_id=thread.id, text_content="hello")
+        assert result.message.id
+
+    def test_invalid_max_members_rejects_the_post(
+        self, client, db_session, make_user, auth_headers, csrf_headers,
+    ):
+        from models import Post
+        u = make_user()
+        resp = self._create_post(client, u, auth_headers, csrf_headers, max_members="abc")
+        assert resp.status_code == 400
+        assert Post.query.filter_by(student_id=u.id).count() == 0

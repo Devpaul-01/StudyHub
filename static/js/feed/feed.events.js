@@ -1266,7 +1266,7 @@ export async function handleCreatePost(event, triggerTarget) {
     thread_title: threadTitle,
     thread_description: threadDescription,
     max_members: maxMembers,
-    menber_ids: memberIds,
+    member_ids: memberIds,
     requires_approval: requiresApproval
   };
   
