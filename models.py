@@ -1339,6 +1339,17 @@ class Message(db.Model):
     __table_args__ = (
         # Idempotent sends: a client retry (lost ack, reconnect, restart)
         # carries the same client_temp_id and must not create a second row.
+        # Conversation history / keyset pagination: both OR-branches of
+        # "(sender=a AND receiver=b) OR (sender=b AND receiver=a)" ordered by id.
+        db.Index("ix_messages_pair_id", "sender_id", "receiver_id", "id"),
+        # Unread counts and per-partner unread: only unread rows are indexed.
+        db.Index(
+            "ix_messages_receiver_unread", "receiver_id", "sender_id",
+            postgresql_where=db.text("is_read = false"),
+            sqlite_where=db.text("is_read = 0"),
+        ),
+        # sync_state after a reconnect: incoming messages after a cursor.
+        db.Index("ix_messages_receiver_sent", "receiver_id", "sent_at", "id"),
         db.Index(
             "uq_messages_sender_client_temp",
             "sender_id", "client_temp_id",
