@@ -126,6 +126,7 @@ def test_is_key_cooling_redis_never_marked(fresh_manager, fakeredis_client, monk
 
 def test_is_key_cooling_redis_marked_failed(fresh_manager, fakeredis_client, monkeypatch):
     monkeypatch.setenv("AI_PROVIDER_REDIS_STATE_ENABLED", "true")
+    fresh_manager.cooldown_threshold = 1  # the threshold itself is covered below (LRN-17)
     fresh_manager.mark_provider_failed("llm-gateway", "simulated failure")
     assert fresh_manager._is_key_cooling("llm-gateway") is True
 
@@ -141,6 +142,7 @@ def test_is_key_cooling_in_memory_never_failed(fresh_manager, monkeypatch):
 
 def test_is_key_cooling_in_memory_recently_failed(fresh_manager, monkeypatch):
     monkeypatch.setenv("AI_PROVIDER_REDIS_STATE_ENABLED", "false")
+    fresh_manager.cooldown_threshold = 1
     with freeze_time("2026-01-01 12:00:00"):
         fresh_manager.mark_provider_failed("llm-gateway", "fail")
     with freeze_time("2026-01-01 12:00:05"):  # 5s later, within the (short) cooldown
@@ -149,6 +151,7 @@ def test_is_key_cooling_in_memory_recently_failed(fresh_manager, monkeypatch):
 
 def test_is_key_cooling_in_memory_expires(fresh_manager, monkeypatch):
     monkeypatch.setenv("AI_PROVIDER_REDIS_STATE_ENABLED", "false")
+    fresh_manager.cooldown_threshold = 1
     with freeze_time("2026-01-01 12:00:00"):
         fresh_manager.mark_provider_failed("llm-gateway", "fail")
     # Default cooldown is short (20s) -- unlike the pre-gateway 1h cooldown,
@@ -165,6 +168,7 @@ def test_cooldown_period_configurable_via_env(monkeypatch):
 
 def test_get_working_provider_returns_none_while_cooling(fresh_manager, monkeypatch):
     monkeypatch.setenv("AI_PROVIDER_REDIS_STATE_ENABLED", "false")
+    fresh_manager.cooldown_threshold = 1
     fresh_manager.mark_provider_failed("llm-gateway", "fail")
     assert fresh_manager.get_working_provider() is None
 
@@ -244,6 +248,7 @@ def test_build_call_queue_empty_when_no_gateway_configured(monkeypatch):
 def test_build_call_queue_excludes_cooling_gateway(fresh_manager, monkeypatch):
     monkeypatch.setenv("AI_PROVIDER_REDIS_STATE_ENABLED", "false")
     monkeypatch.setattr(ai_provider_service, "provider_manager", fresh_manager)
+    fresh_manager.cooldown_threshold = 1
     fresh_manager.mark_provider_failed("llm-gateway", "fail")
     assert ai_provider_service._build_call_queue(needs_vision=False) == []
 
@@ -264,3 +269,51 @@ def test_build_call_queue_construction_never_makes_network_call(monkeypatch):
     monkeypatch.setattr(requests, "post", lambda *a, **kw: call_log.append(("post", a, kw)))
     MultiProviderManager()
     assert call_log == []
+
+
+# ============================================================================
+# Cooldown needs several failures, not one (LRN-17)
+# ============================================================================
+
+def test_a_single_failure_does_not_start_the_cooldown_in_memory(fresh_manager, monkeypatch):
+    monkeypatch.setenv("AI_PROVIDER_REDIS_STATE_ENABLED", "false")
+    fresh_manager.mark_provider_failed("llm-gateway", "one slow request")
+    assert fresh_manager._is_key_cooling("llm-gateway") is False
+
+
+def test_threshold_failures_inside_the_window_start_the_cooldown_in_memory(fresh_manager, monkeypatch):
+    monkeypatch.setenv("AI_PROVIDER_REDIS_STATE_ENABLED", "false")
+    with freeze_time("2026-01-01 12:00:00"):
+        fresh_manager.mark_provider_failed("llm-gateway", "1")
+        fresh_manager.mark_provider_failed("llm-gateway", "2")
+        assert fresh_manager._is_key_cooling("llm-gateway") is False
+        fresh_manager.mark_provider_failed("llm-gateway", "3")
+        assert fresh_manager._is_key_cooling("llm-gateway") is True
+
+
+def test_failures_spread_beyond_the_window_do_not_add_up(fresh_manager, monkeypatch):
+    monkeypatch.setenv("AI_PROVIDER_REDIS_STATE_ENABLED", "false")
+    for second in ("00", "30", "59"):
+        with freeze_time(f"2026-01-01 12:00:{second}"):
+            fresh_manager.mark_provider_failed("llm-gateway", "isolated failure")
+    with freeze_time("2026-01-01 12:00:59"):
+        assert fresh_manager._is_key_cooling("llm-gateway") is False
+
+
+def test_redis_counts_failures_across_instances(fresh_manager, fakeredis_client, monkeypatch):
+    monkeypatch.setenv("AI_PROVIDER_REDIS_STATE_ENABLED", "true")
+    fresh_manager.mark_provider_failed("llm-gateway", "1")
+    fresh_manager.mark_provider_failed("llm-gateway", "2")
+    assert fresh_manager._is_key_cooling("llm-gateway") is False
+
+    other_instance = type(fresh_manager)()
+    other_instance.mark_provider_failed("llm-gateway", "3")
+
+    assert fresh_manager._is_key_cooling("llm-gateway") is True
+
+
+def test_threshold_is_configurable(monkeypatch):
+    monkeypatch.setenv("LLM_GATEWAY_COOLDOWN_THRESHOLD", "1")
+    monkeypatch.setenv("LLM_GATEWAY_FAILURE_WINDOW_SECONDS", "30")
+    mgr = MultiProviderManager()
+    assert mgr.cooldown_threshold == 1 and mgr.failure_window == 30

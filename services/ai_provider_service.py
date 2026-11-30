@@ -380,10 +380,21 @@ class MultiProviderManager:
 
     DEFAULT_COOLDOWN_SECONDS = 20  # short: see class docstring above
 
+    # LRN-17: one failed call used to stop AI for EVERY user and instance for
+    # the whole cooldown. The cooldown now starts only after this many
+    # failures inside the window, so a single slow or rejected request does
+    # not take the feature down for everyone.
+    DEFAULT_COOLDOWN_THRESHOLD = 3
+    DEFAULT_FAILURE_WINDOW_SECONDS = 10
+
     _REDIS_COOLDOWN_KEY = "sh:1:ai:gateway:cooldown"
+    _REDIS_FAILURES_KEY = "sh:1:ai:gateway:failures"
 
     def __init__(self):
         self.cooldown_period = int(os.environ.get("LLM_GATEWAY_COOLDOWN_SECONDS", self.DEFAULT_COOLDOWN_SECONDS))
+        self.cooldown_threshold = max(1, int(os.environ.get("LLM_GATEWAY_COOLDOWN_THRESHOLD", self.DEFAULT_COOLDOWN_THRESHOLD)))
+        self.failure_window = max(1, int(os.environ.get("LLM_GATEWAY_FAILURE_WINDOW_SECONDS", self.DEFAULT_FAILURE_WINDOW_SECONDS)))
+        self._recent_failures = []  # in-process counter (kill switch off, or Redis unreachable)
         self._cooled_at = None  # in-memory fallback only (kill switch off)
         self.providers = self._load_gateway_provider()
 
@@ -551,12 +562,36 @@ class MultiProviderManager:
         fallback_models chain, across every provider/credential it has,
         before this failure was ever raised back to StudyHub.
         """
+        if not self._should_start_cooldown():
+            logger.warning(
+                f"⚠️ llm-gateway call failed (cooldown starts after {self.cooldown_threshold} "
+                f"failures in {self.failure_window}s): {error_message}"
+            )
+            return
         now = datetime.datetime.utcnow()
         if self.is_redis_state_enabled():
             self._redis_set(self._REDIS_COOLDOWN_KEY, now.isoformat(), self.cooldown_period)
         else:
             self._cooled_at = now
         logger.warning(f"⚠️ llm-gateway call failed, cooling down for {self.cooldown_period}s: {error_message}")
+
+    def _should_start_cooldown(self) -> bool:
+        """Count this failure; True once ``cooldown_threshold`` land inside the window."""
+        if self.cooldown_threshold <= 1:
+            return True
+        if self.is_redis_state_enabled():
+            try:
+                import extensions
+                count = extensions.redis_client.incr(self._REDIS_FAILURES_KEY)
+                if count == 1:
+                    extensions.redis_client.expire(self._REDIS_FAILURES_KEY, self.failure_window)
+                return count >= self.cooldown_threshold
+            except Exception as e:  # fail open to the per-process counter
+                logger.warning(f"[AI_PROVIDER_REDIS] failure counter unavailable (non-fatal): {e}")
+        now = datetime.datetime.utcnow()
+        cutoff = now - datetime.timedelta(seconds=self.failure_window)
+        self._recent_failures = [t for t in self._recent_failures if t > cutoff] + [now]
+        return len(self._recent_failures) >= self.cooldown_threshold
 
     def rotate(self):
         """
