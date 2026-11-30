@@ -742,17 +742,31 @@ Direct messages between accepted connections. Messages can't be sent to non-conn
 `can-message` below to check first.
 
 ### `POST /student/messages/resources/upload`
-`multipart/form-data`, field `file`, 50MB max. Images/documents are content-validated; other
-types trusted by extension. **Auth:** required.
+`multipart/form-data`, field `file`, 50MB max. Only an allowlist of extensions is accepted — images
+(`jpg jpeg png gif webp`), video (`mp4 mov avi webm`), audio (`mp3 wav ogg m4a`), documents
+(`pdf doc docx txt ppt pptx`) and `xls xlsx csv`; anything else is **400**. Images/documents are
+content-validated. The caller needs at least one accepted connection (**403** otherwise) and an
+oversized `Content-Length` is rejected (**413**) before the body is read. Each upload is recorded
+server-side; a message can only attach files its sender uploaded, and uploads never attached to a
+message are removed after 24 hours. **Auth:** required.
+
+Response `data`: `{ id, url, type, filename, size, cloudinary_public_id }` — pass the object back
+in `send_message.resources` (only `cloudinary_public_id` is trusted).
 
 ### `GET /student/messages/shared-media/{partner_id}` / `GET /student/messages/shared-media/{partner_id}/count`
 Media shared in your conversation with a partner. `type` query: `images`/`videos`/`documents`/`links`/`all`.
-Paginated (`page`, `limit` up to 200). **Auth:** required, must be connected. **403** otherwise.
+Paginated (`page`, `limit` up to 200; non-numeric or non-positive values and an unknown `type` are
+**422**). `counts` are totals for the whole conversation and `pagination.total` counts messages that
+have attachments. Visibility is per viewer: clearing your own chat never changes the partner's
+shared media. **Auth:** required, must be connected. **403** otherwise.
 
 ### `DELETE /student/messages/{message_id}/delete-for-everyone`
-Sender-only, and only within **5 minutes** of sending. Replaces the text with
-"[Message deleted]" for both sides. **Auth:** required. **400** past the window or not the
-sender.
+Sender-only, and only within **5 minutes** of sending. Marks the message deleted for both sides
+(`is_deleted`), replaces the text with "[Message deleted]", clears its attachments and removes the
+uploaded files from storage — unless the message has been reported, in which case the files are kept
+for moderators. Deleted messages are not returned by history, search or shared media after a reload
+(the "[Message deleted]" placeholder is only shown live). **Auth:** required. **404** unknown message,
+**403** not the sender or past the window.
 
 ### `DELETE /student/messages/{message_id}/delete-for-me`
 Removes the message from your own view only. **Auth:** required, must be sender or receiver.
@@ -761,13 +775,22 @@ Removes the message from your own view only. **Auth:** required, must be sender 
 Soft-clears your view of an entire conversation. **Auth:** required.
 
 ### `GET /student/messages/conversations`
-One entry per accepted connection (even ones with zero messages yet), sorted by most recent
-visible message, with total unread count. **Auth:** required.
+One entry per accepted **or blocked** connection (even ones with zero messages yet), sorted by most
+recent visible message, with `total_unread`. Blocked partners carry `is_blocked_by_me` /
+`blocked_by_partner` and contribute no unread. Each entry has `partner_online` (presence). Unread uses
+the same definition as `/unread-count` and the socket `unread_count` event. **Auth:** required.
 
 ### `GET /student/messages/conversation/{partner_id}`
-Message history with a partner. Marks incoming messages as read as a side effect and pushes a
-`messages_read` WebSocket event to the sender if they're online. Supports `since` (ISO timestamp)
-for polling, plus standard `page`/`per_page` (max 100).
+Message history with a partner: the **newest** window, in chronological order. Query: `limit`
+(default 50, max 100; `per_page` is a legacy alias), `before_id` (return only older messages — pass
+`pagination.next_before_id` from the previous response) and `since` (ISO timestamp, gap-fill; an
+unparsable value is **422**). Response `data.pagination` is `{ limit, has_more, next_before_id }`.
+Each message is `{ id, sender_id, receiver_id, sender, body, status, reactions, reaction_type,
+resources, has_media, media_count, sent_at, is_read, read_at, from_me, is_deleted, client_temp_id, … }`
+with UTC timestamps ending in `Z`; `reactions` is `{ type: { emoji, count, users } }`.
+
+Loading history does **not** mark anything read — use the `mark_read` socket event or the mark-read
+endpoints.
 
 **Auth:** required. **403** if you're not connected and there's no block relationship either
 (nothing to show).
@@ -776,11 +799,13 @@ for polling, plus standard `page`/`per_page` (max 100).
 **Auth:** required.
 
 ### `GET /student/messages/unread-count`
-**Auth:** required.
+Unread messages addressed to you, excluding ones deleted by either route and ones from partners you
+are no longer connected to (blocked/removed). **Auth:** required.
 
 ### `GET /student/messages/search?q=...&partner_id=...`
-Search your own messages, optionally scoped to one partner. Capped at 50 results. **Auth:**
-required. **400** if `q` is missing.
+Search the messages you can still see (not deleted for you or for everyone, not cleared) with
+currently connected partners, optionally scoped to one partner. `%` and `_` match literally. Capped at
+50 results; `q` is required and at most 100 characters (**422** otherwise). **Auth:** required.
 
 ### `GET /student/messages/can-message/{user_id}`
 Check before you try — returns `can_message`, a `reason` string, and `can_connect`. **Auth:**
@@ -792,10 +817,12 @@ reachable from the messaging surface. Unblock behaves identically to the Connect
 deletes the row and never restores `accepted` status. **Auth:** required.
 
 ### `POST /student/messages/report/{message_id}`
-Report a message for moderation. Currently just logs server-side — there's no `MessageReport`
-model backing this yet, so don't expect a moderation queue to pick it up automatically.
+Report a message for moderation. Stored as a `MessageReport` together with a `content_snapshot` of the message
+(`body`, `sender_id`, and `resources` when it had attachments) so the evidence survives a later
+delete-for-everyone.
 
-**Auth:** required, must be the message's receiver.
+**Auth:** required, must be the message's receiver. **404** if the message doesn't exist or you can no
+longer see it, **409** if you already reported it.
 
 **Request:** `{ "reason": "harassment", "description": "optional detail" }`
 
@@ -1699,23 +1726,35 @@ handlers resolve the socket's user themselves.
 | Event (client → server) | Payload | Server emits |
 |---|---|---|
 | `connect` | — (reads the `access_token` cookie from the handshake, falling back to a token in the `auth` payload) | `authenticated`; a `user_status_changed` presence broadcast |
-| `authenticate` | `{ token }` — secondary path | `authenticated` or `auth_error` |
+| `authenticate` | legacy — only confirms the identity `connect` established | `authenticated` or `auth_error` |
 | `disconnect` | — | `user_status_changed` |
-| `send_message` | `{ receiver_id, body, client_temp_id, resources }` | `message_sent` (ack to sender), `new_message` (to receiver), `message_error` |
-| `typing` | `{ receiver_id, is_typing }` | `typing_started` / `typing_stopped` |
-| `mark_read` | `{ message_ids }` | — |
-| `delete_message_for_me` | `{ message_id }` | `message_deleted_for_you` |
-| `delete_message_for_everyone` | `{ message_id }` — within a 5-minute window | `message_deleted_for_everyone` |
-| `add_message_reaction` / `remove_message_reaction` | `{ message_id, emoji }` / `{ message_id }` | `reaction_added` / `reaction_removed` |
-| `get_online_status` | `{ user_ids }` | `online_statuses` |
-| `request_unread_count` | — | `unread_count` |
-| `sync_state` | `{ last_sync }` — ISO 8601 timestamp the client last saw | `sync_complete` |
+| `send_message` | `{ receiver_id, body, client_temp_id, resources }` — `client_temp_id` is a `[A-Za-z0-9_-]{1,64}` token and is the **idempotency key**; `resources` entries must reference the sender's own uploads (`cloudinary_public_id`) | `message_sent` (to every session of the sender, full message), `new_message` (to the receiver's sessions), `message_error` `{ message, code, client_temp_id }` |
+| `typing` | `{ receiver_id, is_typing }` — only delivered between connected users | `typing_started` / `typing_stopped` |
+| `mark_read` | `{ message_ids }` — max 200; only messages addressed to the caller are updated | `messages_read` `{ message_ids, reader_id }` to each real sender |
+| `delete_message_for_me` | `{ message_id }` | `message_deleted_for_you` (all of the caller's sessions) |
+| `delete_message_for_everyone` | `{ message_id }` — within a 5-minute window | `message_deleted_for_everyone` (both users) |
+| `add_message_reaction` / `remove_message_reaction` | `{ message_id, emoji }` (`emoji` is a reaction key such as `love`, `fire`, `thumbs_up`) / `{ message_id }` — participants only | `reaction_added` / `reaction_removed` `{ message_id, reactions }` to both participants |
+| `get_online_status` | `{ user_ids }` | `online_statuses` `{ statuses: { "<id>": bool } }` |
+| `request_unread_count` | — | `unread_count` `{ count }` |
+| `sync_state` | `{ last_sync, after_id }` — cursor of the newest *incoming* message the client saw | `sync_complete` |
 | `ping` | — | `pong` `{ timestamp }` |
 
-`sync_state` is the reconnect path: the server replies with up to 100 missed direct messages plus up to
-100 missed messages from the threads you belong to, oldest first, as
-`{ messages: [{ type: "direct" | "thread", ... }], count, current_timestamp }`. With no `last_sync` it
-returns an empty list and the current timestamp.
+**Errors.** `message_error` reports a failed send (`code`: `invalid_payload`, `invalid_receiver`,
+`invalid_message`, `invalid_attachment`, `empty_message`, `not_connected`, `rate_limited`,
+`send_failed`, …) with the `client_temp_id` so the client can mark the optimistic bubble failed. Every
+other refused event emits `error` `{ message, code, event, client_temp_id? }` (`code`: `rate_limited`,
+`message_not_found`, `permission_denied`, `delete_window_expired`, `invalid_reaction`, `too_many_ids`,
+`not_connected`, …).
+
+**Rate limits** (per user, shared across instances through Redis, fail-open): send 30/min, reactions
+60/min, `mark_read` 60/min, deletes 30/min, typing 120/min (dropped silently), `sync_state` 10/min.
+Inbound packets are capped at 100 KB. Sockets are accepted only from `CORS_ALLOWED_ORIGINS`
+(same-origin when unset).
+
+`sync_state` is the reconnect path. It returns incoming **direct** messages after the cursor, oldest
+first, in the same shape as REST history: `{ messages, count, has_more, next_cursor }`. While
+`has_more` is true the client sends `next_cursor` (`{ last_sync, after_id }`) back to continue. With no
+`last_sync` it returns an empty list. Thread messages are not included.
 
 ### Threads (15 events)
 
