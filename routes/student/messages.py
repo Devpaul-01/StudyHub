@@ -1167,10 +1167,7 @@ def search_messages(current_user):
         query = Message.query.filter(
             visible,
             partner_case.in_(select(connected_partner_ids.c[0])),
-            or_(
-                Message.subject.ilike(pattern, escape="\\"),
-                Message.body.ilike(pattern, escape="\\"),
-            ),
+            Message.body.ilike(pattern, escape="\\"),
         )
 
         # Filter by partner if specified
@@ -1210,7 +1207,6 @@ def search_messages(current_user):
                     "username": partner.username,
                     "name": partner.name
                 } if partner else None,
-                "subject": msg.subject,
                 "body": (msg.body or "")[:200],
                 "sent_at": _utc_iso(msg.sent_at),
                 "from_me": msg.sender_id == current_user.id

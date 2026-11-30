@@ -1319,7 +1319,6 @@ class Message(db.Model):
     resources   = db.Column(MutableList.as_mutable(db.JSON), default=list)
     receiver_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
 
-    subject        = db.Column(db.String(200), nullable=True)
     body           = db.Column(db.Text, nullable=False)
     status         = db.Column(db.Enum(MessageDeliveryStatus, native_enum=False, values_callable=lambda e: [m.value for m in e]), default=MessageDeliveryStatus.SENT.value)
     client_temp_id = db.Column(db.String(300))
@@ -1331,14 +1330,8 @@ class Message(db.Model):
 
     deleted_by_sender   = db.Column(db.Boolean, default=False)
     deleted_by_receiver = db.Column(db.Boolean, default=False)
-    parent_message_id   = db.Column(db.Integer, db.ForeignKey("messages.id"), nullable=True, index=True)
-    has_thread          = db.Column(db.Boolean, default=False)
-    thread_reply_count  = db.Column(db.Integer, default=0)
-    related_post_id     = db.Column(db.Integer, db.ForeignKey("posts.id"), nullable=True)
 
     __table_args__ = (
-        # Idempotent sends: a client retry (lost ack, reconnect, restart)
-        # carries the same client_temp_id and must not create a second row.
         # Conversation history / keyset pagination: both OR-branches of
         # "(sender=a AND receiver=b) OR (sender=b AND receiver=a)" ordered by id.
         db.Index("ix_messages_pair_id", "sender_id", "receiver_id", "id"),
@@ -1350,6 +1343,8 @@ class Message(db.Model):
         ),
         # sync_state after a reconnect: incoming messages after a cursor.
         db.Index("ix_messages_receiver_sent", "receiver_id", "sent_at", "id"),
+        # Idempotent sends: a client retry (lost ack, reconnect, restart)
+        # carries the same client_temp_id and must not create a second row.
         db.Index(
             "uq_messages_sender_client_temp",
             "sender_id", "client_temp_id",

@@ -87,7 +87,6 @@ def serialize_message(
         "sender_id": msg.sender_id,
         "receiver_id": msg.receiver_id,
         "sender": serialize_user(sender),
-        "subject": msg.subject,
         "body": msg.body,
         "status": msg.status,
         "reactions": msg_reactions,

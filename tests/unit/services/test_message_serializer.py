@@ -6,7 +6,7 @@ from services.message_serializer import serialize_message, utc_iso
 
 def _msg(**kw):
     base = dict(
-        id=1, sender_id=1, receiver_id=2, subject=None, body="hi", status="sent",
+        id=1, sender_id=1, receiver_id=2, body="hi", status="sent",
         resources=None, sent_at=datetime.datetime(2026, 1, 1, 12, 0, 0),
         deleted_by_sender=False, deleted_by_receiver=False, is_read=False,
         read_at=None, is_deleted=False, client_temp_id="t1",
