@@ -297,3 +297,98 @@ class TestRoomEviction:
                              headers=_hdr(client, auth_headers, csrf_headers, creator))
         assert resp.status_code == 200
         assert f"thread_{t.id}" in fake.closed
+
+
+class TestMembershipLifecycle:
+    """TH-04 / TH-05 / TH-28: join, leave, remove, invite state machine."""
+
+    def test_member_who_left_can_rejoin(
+        self, client, db_session, make_user, make_thread, make_thread_member,
+        auth_headers, csrf_headers,
+    ):
+        from models import ThreadJoinRequest
+        creator, joiner = make_user(), make_user()
+        t = _thread(make_thread, make_thread_member, creator)
+        assert client.post(f"{B}/{t.id}/join", json={}, headers=_hdr(client, auth_headers, csrf_headers, joiner)).status_code == 201
+        jr = ThreadJoinRequest.query.filter_by(thread_id=t.id, requester_id=joiner.id).first()
+        assert client.post(f"{B}/{t.id}/requests/{jr.id}/approve", headers=_hdr(client, auth_headers, csrf_headers, creator)).status_code == 200
+        assert client.post(f"{B}/{t.id}/leave", headers=_hdr(client, auth_headers, csrf_headers, joiner)).status_code == 200
+        # Previously: permanent 409 "already approved".
+        assert client.post(f"{B}/{t.id}/join", json={}, headers=_hdr(client, auth_headers, csrf_headers, joiner)).status_code == 201
+
+    def test_invited_user_clicking_join_gets_conflict_not_crash(
+        self, client, db_session, make_user, make_thread, make_thread_member,
+        auth_headers, csrf_headers,
+    ):
+        creator, other = make_user(), make_user()
+        t = _thread(make_thread, make_thread_member, creator)
+        client.post(f"{B}/{t.id}/invite/{other.id}", json={},
+                    headers=_hdr(client, auth_headers, csrf_headers, creator))
+        resp = client.post(f"{B}/{t.id}/join", json={},
+                           headers=_hdr(client, auth_headers, csrf_headers, other))
+        assert resp.status_code == 409
+        assert "invite" in resp.get_json()["message"].lower()
+
+    def test_open_thread_joins_immediately(
+        self, client, db_session, make_user, make_thread, make_thread_member,
+        auth_headers, csrf_headers,
+    ):
+        from models import ThreadMember, Thread
+        creator, joiner = make_user(), make_user()
+        t = _thread(make_thread, make_thread_member, creator, requires_approval=False)
+        resp = client.post(f"{B}/{t.id}/join", json={},
+                           headers=_hdr(client, auth_headers, csrf_headers, joiner))
+        assert resp.status_code == 201
+        assert resp.get_json()["data"]["joined"] is True
+        assert ThreadMember.query.filter_by(thread_id=t.id, student_id=joiner.id).count() == 1
+        assert Thread.query.get(t.id).member_count == 2
+
+    def test_open_thread_respects_capacity(
+        self, client, db_session, make_user, make_thread, make_thread_member,
+        auth_headers, csrf_headers,
+    ):
+        creator, a, b = make_user(), make_user(), make_user()
+        t = _thread(make_thread, make_thread_member, creator,
+                    requires_approval=False, max_members=2)
+        assert client.post(f"{B}/{t.id}/join", json={},
+                           headers=_hdr(client, auth_headers, csrf_headers, a)).status_code == 201
+        assert client.post(f"{B}/{t.id}/join", json={},
+                           headers=_hdr(client, auth_headers, csrf_headers, b)).status_code == 403
+
+    def test_removed_member_needs_approval_even_on_open_thread(
+        self, client, db_session, make_user, make_thread, make_thread_member,
+        auth_headers, csrf_headers,
+    ):
+        from models import ThreadMember
+        creator, victim = make_user(), make_user()
+        t = _thread(make_thread, make_thread_member, creator,
+                    requires_approval=False, member_count=2)
+        make_thread_member(t, victim)
+        assert client.delete(f"{B}/{t.id}/remove/{victim.id}", headers=_hdr(client, auth_headers, csrf_headers, creator)).status_code == 200
+        resp = client.post(f"{B}/{t.id}/join", json={},
+                           headers=_hdr(client, auth_headers, csrf_headers, victim))
+        assert resp.status_code == 201
+        assert resp.get_json()["data"]["joined"] is False
+        assert ThreadMember.query.filter_by(thread_id=t.id, student_id=victim.id).count() == 0
+
+    def test_reject_notifies_requester_and_decline_has_no_cooldown(
+        self, client, db_session, make_user, make_thread, make_thread_member,
+        auth_headers, csrf_headers,
+    ):
+        from models import Notification, ThreadJoinRequest
+        creator, joiner, invitee = make_user(), make_user(), make_user()
+        t = _thread(make_thread, make_thread_member, creator)
+        client.post(f"{B}/{t.id}/join", json={},
+                    headers=_hdr(client, auth_headers, csrf_headers, joiner))
+        jr = ThreadJoinRequest.query.filter_by(thread_id=t.id, requester_id=joiner.id).first()
+        client.post(f"{B}/{t.id}/requests/{jr.id}/reject", headers=_hdr(client, auth_headers, csrf_headers, creator))
+        assert Notification.query.filter_by(
+            user_id=joiner.id, notification_type="thread_join_rejected").count() == 1
+
+        client.post(f"{B}/{t.id}/invite/{invitee.id}", json={}, headers=_hdr(client, auth_headers, csrf_headers, creator))
+        inv = ThreadJoinRequest.query.filter_by(thread_id=t.id, requester_id=invitee.id).first()
+        assert client.post(f"/student/threads/invites/{inv.id}/decline", headers=_hdr(client, auth_headers, csrf_headers, invitee)).status_code == 200
+        assert Notification.query.filter_by(
+            user_id=creator.id, notification_type="thread_invite_declined").count() == 1
+        # No 24h cooldown after declining an invite.
+        assert client.post(f"{B}/{t.id}/join", json={}, headers=_hdr(client, auth_headers, csrf_headers, invitee)).status_code == 201
