@@ -160,9 +160,28 @@ is available exactly like in an ordinary HTTP route. StudyHub uses that directly
 handshake request when `ACCESS_TOKEN_HTTPONLY` is on (the default — see §2.1), decodes and
 validates the JWT, and returns `False` to reject the connection if the token's missing, expired,
 or invalid. The client gets disconnected before any event handler runs — it's not left connected
-and merely unauthenticated. There's also a secondary `authenticate` event as a fallback for the
-non-httponly config, where the token has to travel in the handshake payload instead of a cookie.
-Its own docstring calls the `connect`-based check the primary path.
+and merely unauthenticated. The legacy `authenticate` event no longer authenticates anything: it only confirms the identity
+`connect` already established (it used to repeat a weaker copy of the check — no account-status test,
+no user lookup — and could rebind a live socket to another user). Sockets are accepted only from
+`CORS_ALLOWED_ORIGINS` (same-origin when unset), never `*`, because the cookie authenticates them.
+
+### 1.6a Direct-message input and output handling
+
+Everything a client sends over the message socket is validated (`services/message_validation.py`):
+bodies are length-checked and stored **as typed** (no write-time escaping — every renderer escapes,
+and the templates also escape quotes and filter `src`/`href` values through an allowlist), `client_temp_id`
+must be a short token, and attachments must be files **the sender uploaded**: the stored URL, type,
+filename and size come from the server-side `message_uploads` record, never from the client.
+Uploads are limited to an extension allowlist and require an accepted connection. `mark_read`,
+reactions, deletes and typing are authorised against the caller's own conversation, errors for
+unauthorised ids look like "not found", and every event has a per-user Redis-backed rate limit.
+Reports snapshot the reported content so a later delete-for-everyone cannot erase the evidence.
+
+A `Content-Security-Policy` is sent: `object-src 'none'; base-uri 'self'; frame-ancestors 'none';
+form-action 'self'` is enforced and a script policy without `'unsafe-inline'` is sent as
+`Content-Security-Policy-Report-Only` until the inline scripts in the templates are removed
+(`CSP_ENFORCE_SCRIPT_SRC=true` then enforces it). The Socket.IO client is self-hosted under
+`static/js/vendor/`.
 
 ### 1.7 Account-status gate
 

@@ -672,6 +672,56 @@ This same module also tracks which thread a user is *actively viewing* right now
 
 **Legacy manager.** `services/websocket_events.py` (about 1,500 lines) is an earlier combined manager that defines an overlapping set of handlers. The app never imports it: `app.py` initialises only `init_message_websocket`, which wires up the message and thread managers. It is retained for reference, and earlier docs that pointed to it as the source of truth were wrong — the real event inventory is in `API_REFERENCE.md`'s WebSocket Events section.
 
+### 14.1 Direct messages — how the pieces fit
+
+```mermaid
+sequenceDiagram
+    participant UI as Client (static/js/message)
+    participant WS as websocket_messages.py
+    participant SVC as direct_message_service.py
+    participant DB as Postgres
+    participant RD as Redis
+
+    UI->>WS: send_message {receiver_id, body, client_temp_id, resources}
+    WS->>RD: per-user rate limit (shared across instances)
+    WS->>WS: validate (message_validation) + accepted Connection
+    WS->>SVC: resolve_uploads(sender, resources)
+    SVC->>DB: message_uploads rows owned by the sender
+    WS->>DB: INSERT messages (unique sender_id+client_temp_id)
+    WS-->>UI: message_sent to every session of the sender
+    WS-->>UI: new_message to the receiver's sessions
+    UI->>WS: mark_read {ids}  (only while the tab is visible)
+    WS->>SVC: mark_messages_read(receiver-only)
+    WS-->>UI: messages_read to each real sender
+```
+
+* **One implementation of the rules.** REST routes and socket handlers both call
+  `services/direct_message_service.py` for delete-for-me / for-everyone (5-minute window), mark-read, the
+  single unread definition (`count_unread`), attachment resolution and storage cleanup. All three message
+  payload producers (REST history, `new_message`/`message_sent`, `sync_state`) use
+  `services/message_serializer.py`, so the client sees one message shape with UTC `Z` timestamps.
+* **History** is newest-window-first with a `before_id` keyset cursor; loading it never changes read
+  state. Reads are set by the client when messages are actually visible.
+* **Idempotent send.** `client_temp_id` is validated and unique per sender (partial unique index); a retry
+  returns the original message and does not re-notify the receiver.
+* **Reconnect.** The client never stops reconnecting (jittered backoff) and sends the cursor of the newest
+  *incoming* message it saw; `sync_state` returns incoming direct messages in pages (`has_more` /
+  `next_cursor`).
+* **Deleted messages.** Delete-for-everyone sets `is_deleted` and both `deleted_by_*` flags, tombstones the
+  body and clears attachments (files are removed from storage unless the message was reported; reports
+  keep a content snapshot). Deleted messages are absent from history, search, shared media and unread
+  counts; the "[Message deleted]" tombstone is shown live only.
+* **Uploads** are tracked in `message_uploads`; a message may only attach its sender's own uploads and a
+  daily job removes unattached ones (`BACKGROUND_JOBS.md` §3.3c).
+* **Scaling.** Delivery uses Socket.IO rooms over the Redis message queue and presence lives in Redis, so
+  instances don't share in-process state for correctness (the 30-second connection cache used for typing
+  indicators is a per-process optimisation only). Socket.IO starts on long-polling and upgrades, so a
+  load balancer needs session affinity (or clients can be forced to `transports: ['websocket']`); this
+  has not been verified against the production proxy. Without `REDIS_URL` the server logs that it is
+  single-instance only.
+
+---
+
 ## 15. External integrations
 
 | Service | Purpose | Failure handling |

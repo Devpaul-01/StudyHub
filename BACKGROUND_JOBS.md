@@ -78,7 +78,7 @@ Every process that loses the lock race logs the skip. For the weekly/monthly sna
 
 **Last-run records.** When a locked job finishes, `_run_locked` writes its outcome (`ok`/`error`, finish time, duration, instance) to `sh:1:sched:lastresult:{job_id}` (30-day TTL, fail-open). This is separate from `sh:1:sched:lastrun:{job_id}`, the plain last-success timestamp the overdue check reads. `GET /admin/scheduler` lists every job in `scheduler.SCHEDULED_JOBS` with that record, so the card is the same on every instance and shows when a job last ran and whether it failed; a skipped tick does not overwrite it. Only `running`/`next_run_time` describe the answering instance's own APScheduler.
 
-### 2.2 The six jobs
+### 2.2 The nine jobs
 
 #### `weekly_leaderboard_snapshot`
 - **Purpose:** Writes weekly `LeaderboardSnapshot` rows (global rank, department rank, score) used for "you moved up 3 places this week" trend indicators.
@@ -119,6 +119,11 @@ Every process that loses the lock race logs the skip. For the weekly/monthly sna
 - **Purpose:** Enforces the retention policy for conversations a student deleted. "Delete" is a soft delete (`is_archived`, stamped with `archived_at`); after `AI_ARCHIVE_RETENTION_DAYS` (default 30) the row and the Cloudinary files its messages referenced are permanently removed.
 - **Trigger:** Cron — daily at 03:45 UTC. Fires the locked tick, which enqueues `purge_archived_ai_conversations_job` onto `maintenance_queue` (§3.3b).
 - **Idempotency:** Genuinely idempotent — the deletion condition is the guard.
+
+#### `message_upload_sweep`
+- **Purpose:** Removes direct-message files that were uploaded but never attached to a message (abandoned composition, closed tab, failed send), so they do not accumulate in Cloudinary forever.
+- **Trigger:** Cron — daily at 04:00 UTC. Fires the locked tick, which enqueues `purge_orphan_message_uploads_job` onto `maintenance_queue` (§3.3c).
+- **Idempotency:** Genuinely idempotent — only unattached uploads older than 24 hours are selected, and a row is deleted only after its file is gone.
 
 #### `stale_ai_conversation_alert`
 - **Purpose:** A read-only, non-destructive alert — counts archived `AIConversation` rows past a staleness threshold (180 days — far beyond the purge job's retention window, so anything counted means the purge is not keeping up) and logs both the count and an approximate total-message figure as a storage-growth signal. Deletes nothing.
@@ -174,6 +179,14 @@ Two named queues, both consumed by the same `worker.py` process (or several, for
 - **Bounds:** batches of 200 accounts (at most 50 batches per run) and 1,000 tokens per delete, one commit per batch.
 - **Idempotency:** Genuinely idempotent; a second run finds nothing to delete. Returns `{accounts_deleted, accounts_skipped, tokens_deleted}` on its RQ job record.
 
+### 3.3c `purge_orphan_message_uploads_job`
+
+- **Purpose:** Storage hygiene for direct-message attachments (audit MSG-24). `POST /student/messages/resources/upload` stores the file and records a `message_uploads` row; `send_message` marks the row `attached_at` when the file becomes part of a message.
+- **Selection:** rows with `attached_at IS NULL` and `created_at` older than 24 hours (`MESSAGE_UPLOAD_ORPHAN_AFTER_HOURS`, a flagged default).
+- **Order of operations:** the file is destroyed in Cloudinary first (`not found` counts as gone); the tracking row is deleted only when that succeeded, so a storage outage leaves the rows for the next run instead of orphaning files permanently.
+- **Bounds:** batches of 200, at most 50 per run; stops early if storage rejects an entire batch.
+- **Idempotency:** Genuinely idempotent. Returns the number of uploads removed.
+
 ### 3.3 `alert_stale_ai_conversations_job`
 
 - **Purpose:** A read-only storage-growth signal, not a cleanup job — it counts archived `AIConversation` rows whose `last_message_at` is older than a 180-day threshold, plus an approximate total-message count across those rows (used as a cheap proxy for the size of the unbounded JSON `messages` blob each conversation stores, without computing real byte sizes in SQL), and logs both. **It never deletes anything.**
@@ -202,6 +215,7 @@ Retry policy is scoped per job, not a single blanket setting applied to every qu
 | `alert_stale_ai_conversations_job` | 2 | `[60]` — fixed |
 | `purge_stale_auth_data_job` | 3 | `[30, 300]` — escalating (`AUTH_CLEANUP_RETRY`) |
 | `purge_archived_ai_conversations_job` | 3 | `[30, 300]` — escalating (`AI_ARCHIVE_PURGE_RETRY`) |
+| `purge_orphan_message_uploads_job` | 3 | `[30, 300]` — escalating (`MESSAGE_UPLOAD_SWEEP_RETRY`) |
 
 The email job's tighter initial backoff (10s) reflects that a transient SMTP hiccup is often gone within seconds; the cleanup job's wider spread (30s → 300s) gives more room for whatever caused a batch delete to fail — a lock contention, a transient connection drop — to clear before retrying a heavier operation.
 
