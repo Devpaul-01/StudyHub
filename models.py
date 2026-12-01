@@ -1580,6 +1580,8 @@ class AIConversation(db.Model):
     total_messages = db.Column(db.Integer, default=0)
     tokens_used    = db.Column(db.Integer, default=0)
     is_archived    = db.Column(db.Boolean, default=False)
+    # When the user deleted (archived) it: the retention purge's clock (LRN-11).
+    archived_at    = db.Column(db.DateTime, nullable=True)
 
     created_at      = db.Column(db.DateTime, default=datetime.datetime.utcnow)
     last_message_at = db.Column(db.DateTime)
