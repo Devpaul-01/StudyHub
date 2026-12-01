@@ -41,6 +41,7 @@ import json
 import base64
 import mimetypes
 import threading
+import time
 import datetime
 from concurrent.futures import ThreadPoolExecutor
 import uuid
@@ -499,6 +500,15 @@ def _read_quota(user_id):
         .where(AIUsageQuota.user_id == user_id)
     ).one()
     return row.daily_messages_used, row.daily_messages_limit
+
+
+def _log_chat_turn(**fields):
+    """
+    One structured line per chat request (LRN-28): greppable key=value JSON
+    with the fields needed for failure-rate and latency dashboards
+    (outcome by cause, time to first token, total time, failovers).
+    """
+    logger.info("learnora_chat %s", json.dumps(fields, default=str, sort_keys=True))
 
 
 def _quota_snapshot(user_id):
@@ -1171,6 +1181,8 @@ def _chat(current_user, lock):
             response_complete = True
             error_occurred = False
             stop_reason = None
+            turn_started = time.monotonic()
+            first_token_ms = None
 
             try:
                 yield f"data: {json.dumps({'type': 'start', 'model': assistant.model, 'provider': provider['name']})}\n\n"
@@ -1213,6 +1225,8 @@ def _chat(current_user, lock):
                         if data is None:
                             continue
                         if 'content' in data:
+                            if first_token_ms is None and data['content']:
+                                first_token_ms = round((time.monotonic() - turn_started) * 1000)
                             full_response += data['content']
                         elif 'incomplete' in data:
                             response_complete = False
@@ -1282,6 +1296,22 @@ def _chat(current_user, lock):
                     'code': 'internal_error',
                 })
             finally:
+                try:
+                    _log_chat_turn(
+                        user_id=current_user_id,
+                        conversation_id=conversation_id,
+                        provider=provider['name'],
+                        model=assistant.model,
+                        outcome=(stop_reason or 'error') if error_occurred else ('complete' if response_complete else 'incomplete'),
+                        is_continue=bool(is_continue),
+                        failovers=len(tried_providers) - 1 if 'tried_providers' in locals() else 0,
+                        ttft_ms=first_token_ms,
+                        total_ms=round((time.monotonic() - turn_started) * 1000),
+                        response_chars=len(full_response),
+                        quota_charged=bool(quota_charged),
+                    )
+                except Exception:  # logging must never break persistence
+                    logger.debug("could not log chat turn", exc_info=True)
                 try:
                     _persist_assistant_turn(
                         conversation_id,

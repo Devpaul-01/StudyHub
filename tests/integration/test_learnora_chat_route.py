@@ -791,3 +791,61 @@ class TestDoneEventCarriesQuota:
         done = [e for e in _parse_sse_events(resp.get_data(as_text=True)) if e.get("type") == "done"][-1]
 
         assert done["quota"] == {"daily_used": 2, "daily_limit": 5, "remaining": 3}
+
+
+class TestStructuredChatLog:
+    """LRN-28: exactly one machine-readable line per chat request."""
+
+    def _lines(self, caplog):
+        import json as _json
+
+        return [
+            _json.loads(r.getMessage().split("learnora_chat ", 1)[1])
+            for r in caplog.records
+            if r.getMessage().startswith("learnora_chat ")
+        ]
+
+    def test_a_successful_turn_logs_one_line_with_outcome_and_timings(
+        self, client, db_session, make_user, auth_headers, csrf_headers, fake_provider_and_assistant, caplog
+    ):
+        import logging
+
+        user = make_user()
+        conv = _conversation(db_session, user, messages=list(_PRIOR_EXCHANGE), total_messages=2)
+        conv_id, user_id = conv.id, user.id  # the request detaches these rows
+        caplog.set_level(logging.INFO)
+
+        client.post(
+            "/student/learnora/api/chat",
+            data={"conversation_id": str(conv_id), "message": "hello"},
+            headers={**auth_headers(user), **csrf_headers(client)},
+            content_type="multipart/form-data",
+        ).get_data()
+
+        (line,) = self._lines(caplog)
+        assert line["outcome"] == "complete"
+        assert line["user_id"] == user_id and line["conversation_id"] == conv_id
+        assert line["is_continue"] is False and line["quota_charged"] is True
+        assert line["failovers"] == 0
+        assert line["total_ms"] >= 0 and line["ttft_ms"] is not None
+        assert line["response_chars"] > 0
+        assert "provider" in line and "model" in line
+
+    def test_the_log_line_never_contains_message_text(
+        self, client, db_session, make_user, auth_headers, csrf_headers, fake_provider_and_assistant, caplog
+    ):
+        import logging
+
+        user = make_user()
+        conv = _conversation(db_session, user, messages=list(_PRIOR_EXCHANGE), total_messages=2)
+        caplog.set_level(logging.INFO)
+
+        client.post(
+            "/student/learnora/api/chat",
+            data={"conversation_id": str(conv.id), "message": "my secret question about exams"},
+            headers={**auth_headers(user), **csrf_headers(client)},
+            content_type="multipart/form-data",
+        ).get_data()
+
+        (line,) = self._lines(caplog)
+        assert "secret" not in str(line)
