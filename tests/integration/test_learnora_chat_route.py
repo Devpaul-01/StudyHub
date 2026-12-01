@@ -767,3 +767,27 @@ class TestChatProviderFailure:
         assert [m["content"] for m in msgs] == ["q", "real answer"]
         for m in msgs:
             assert not {"model", "provider", "error", "stop_reason"} & set(m)
+
+
+class TestDoneEventCarriesQuota:
+    """LRN-26: the final stream event reports the remaining quota."""
+
+    def test_done_event_quota_reflects_the_message_just_charged(
+        self, client, db_session, make_user, auth_headers, csrf_headers, fake_provider_and_assistant
+    ):
+        from models import AIUsageQuota
+
+        user = make_user()
+        conv = _conversation(db_session, user, messages=list(_PRIOR_EXCHANGE), total_messages=2)
+        db_session.add(AIUsageQuota(user_id=user.id, daily_messages_limit=5, daily_messages_used=1))
+        db_session.commit()
+
+        resp = client.post(
+            "/student/learnora/api/chat",
+            data={"conversation_id": str(conv.id), "message": "hello"},
+            headers={**auth_headers(user), **csrf_headers(client)},
+            content_type="multipart/form-data",
+        )
+        done = [e for e in _parse_sse_events(resp.get_data(as_text=True)) if e.get("type") == "done"][-1]
+
+        assert done["quota"] == {"daily_used": 2, "daily_limit": 5, "remaining": 3}

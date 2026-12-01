@@ -73,3 +73,15 @@ test('provider_switch and unknown events are ignored', () => {
   assert.equal(applyStreamEvent(o, {}), 'ignored');
   assert.equal(o.text, '');
 });
+
+test('the done event carries the quota so the badge can update without a refetch', () => {
+  const o = newStreamOutcome();
+  applyStreamEvent(o, { type: 'done', complete: true, quota: { daily_used: 7, daily_limit: 50, remaining: 43 } });
+  assert.deepEqual(o.quota, { daily_used: 7, daily_limit: 50, remaining: 43 });
+});
+
+test('a done event without quota leaves it null (client refetches)', () => {
+  const o = newStreamOutcome();
+  applyStreamEvent(o, { type: 'done', complete: true });
+  assert.equal(o.quota, null);
+});

@@ -501,6 +501,20 @@ def _read_quota(user_id):
     return row.daily_messages_used, row.daily_messages_limit
 
 
+def _quota_snapshot(user_id):
+    """
+    Current daily quota in the shape the stats endpoint uses (LRN-26), so the
+    client can update its "messages left" badge from the stream's final event
+    instead of staying stale until a reload. Never raises: it is advisory.
+    """
+    try:
+        used, limit = _read_quota(user_id)
+    except Exception:
+        db.session.rollback()
+        return None
+    return {"daily_used": used, "daily_limit": limit, "remaining": max(0, limit - used)}
+
+
 def _try_charge_quota(user_id, today):
     """
     Reserve one message with a single conditional UPDATE. The check and the
@@ -1294,6 +1308,9 @@ def _chat(current_user, lock):
             }
             if error_occurred and stop_reason:
                 done_payload['code'] = stop_reason
+            quota_after = _quota_snapshot(current_user_id)
+            if quota_after:
+                done_payload['quota'] = quota_after
             yield f"data: {json.dumps(done_payload)}\n\n"
 
         lock.handed_off = True  # generate()'s finally releases it

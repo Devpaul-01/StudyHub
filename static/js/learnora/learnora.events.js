@@ -434,11 +434,13 @@ export async function sendMessage({ isContinue = false, replyToSeed = false } = 
 
   let failure = null; // { message } when the send ended in an error
   let receivedText = false;
+  let lastQuota = null;
 
   try {
     const response = await learnoraAPI.streamChat(formData);
     const outcome = await processStream(response);
     receivedText = outcome.text.length > 0;
+    lastQuota = outcome.quota;
     if (outcome.error && !receivedText) failure = { message: outcome.error.message };
   } catch (err) {
     console.error('[Learnora] sendMessage error:', err);
@@ -452,8 +454,19 @@ export async function sendMessage({ isContinue = false, replyToSeed = false } = 
     clearQueuedIndicator();
     $inputText?.focus();
 
-    // Update sidebar without a full network refetch
-    updateConvInSidebar(conversationId);
+    // Keep the "messages left" badge and the sidebar count in step with what
+    // the server actually did (LRN-26).
+    if (lastQuota) {
+      learnoraState.set({ quota: { ...learnoraState.get('quota'), ...lastQuota } });
+      renderQuota();
+    } else {
+      loadStats(); // no final event (HTTP error, dropped stream): ask the server
+    }
+    // A completed exchange adds the question and the reply; a continued reply
+    // adds nothing; an answered seed adds only the reply (the seed was already
+    // counted); a send that failed with nothing kept adds nothing.
+    const added = failure ? 0 : isContinue ? 0 : replyToSeed ? 1 : 2;
+    updateConvInSidebar(conversationId, added);
 
     if (failure) {
       // The server kept nothing from this attempt: take the optimistic user
@@ -1129,12 +1142,13 @@ function clearQueuedIndicator() {
 // Update sidebar entry without a full network refetch
 // ---------------------------------------------------------------------------
 
-function updateConvInSidebar(id) {
+function updateConvInSidebar(id, addedMessages = 2) {
   const convs = learnoraState.get('conversations').map(c => {
     if (c.conversation_id !== id) return c;
+    if (addedMessages === 0) return c;
     return {
       ...c,
-      total_messages: (c.total_messages ?? 0) + 2, // user msg + AI reply
+      total_messages: (c.total_messages ?? 0) + addedMessages,
       last_message_at: new Date().toISOString(),
     };
   });

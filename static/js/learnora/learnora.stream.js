@@ -54,6 +54,7 @@ export function newStreamOutcome() {
     complete: false,   // ...and the reply finished normally
     canContinue: false,
     error: null,       // { code, message } from an in-stream error event
+    quota: null,       // { daily_used, daily_limit, remaining } from the done event
   };
 }
 
@@ -77,6 +78,7 @@ export function applyStreamEvent(outcome, data) {
     outcome.done = true;
     outcome.complete = data.complete === true;
     outcome.canContinue = data.can_continue === true;
+    if (data.quota && typeof data.quota === 'object') outcome.quota = data.quota;
     if (data.code && !outcome.error) {
       outcome.error = { code: data.code, message: streamErrorMessage({ code: data.code }) };
     }
