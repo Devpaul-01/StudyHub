@@ -202,29 +202,14 @@ def upload_user_files(files, user_id):
 UPLOAD_WAIT_SECONDS = 30
 
 
-def _resource_type_for(attachment_type):
-    return "image" if attachment_type == "image" else "raw"
+from services import learnora_assets  # noqa: E402  (grouped with the helpers that use it)
+
+_resource_type_for = learnora_assets.resource_type_for
 
 
 def _delete_uploaded_assets(attachments):
-    """
-    Best-effort removal of uploaded Cloudinary assets that nothing references
-    any more (abandoned or undone turn). Never raises; one retry per asset.
-    """
-    from services.storage import cloudinary_storage
-
-    for att in attachments or []:
-        public_id = att.get("public_id") if isinstance(att, dict) else None
-        if not public_id:
-            continue
-        for _attempt in range(2):
-            try:
-                if cloudinary_storage.delete_file(public_id, _resource_type_for(att.get("type"))).get("success"):
-                    break
-            except Exception:
-                logger.warning(f"[LEARNORA] asset delete raised for {public_id}", exc_info=True)
-        else:
-            logger.warning(f"[LEARNORA] could not delete orphaned asset {public_id}")
+    """Best-effort removal of assets nothing references any more. Never raises."""
+    learnora_assets.delete_assets(attachments)
 
 
 class _UploadJob:
@@ -1674,6 +1659,7 @@ def delete_conversation(current_user, conversation_id):
             return jsonify({"status": "error", "message": "Conversation is already archived"}), 409
 
         conversation.is_archived = True
+        conversation.archived_at = datetime.datetime.utcnow()
         db.session.commit()
 
         logger.info(f"🗂️ Conversation {conversation_id} archived by user {current_user.id}")
@@ -1696,14 +1682,18 @@ def clear_conversation(current_user, conversation_id):
     Clear all messages from a conversation while keeping the conversation record.
     """
     try:
+        # FOR UPDATE: a turn being persisted at the same moment must not
+        # interleave with the wipe (LRN-11). No-op on SQLite.
         conversation = AIConversation.query.filter_by(
             id=conversation_id,
             user_id=current_user.id
-        ).first()
+        ).with_for_update().first()
 
         if not conversation:
             return jsonify({"status": "error", "message": "Conversation not found"}), 404
 
+        # Files the cleared messages pointed at; deleted after the commit.
+        orphaned_assets = learnora_assets.attachments_in(conversation.messages)
         conversation.messages = []
         conversation.total_messages = 0
         conversation.tokens_used = 0
@@ -1713,6 +1703,7 @@ def clear_conversation(current_user, conversation_id):
         conversation.is_last_message_complete = True
         conversation.error_count = 0
         db.session.commit()
+        _delete_uploaded_assets(orphaned_assets)
 
         logger.info(f"🧹 Conversation {conversation_id} cleared by user {current_user.id}")
 

@@ -52,6 +52,7 @@ Jobs registered here:
     • activity_feed_cleanup        – daily 03:00 UTC
     • help_request_expiry          – every 15 minutes
     • stale_ai_conversation_alert  – every Sunday 00:25 UTC
+    • ai_archive_purge             – daily 03:45 UTC
 
 BACKGROUND JOBS PHASE:
     The two newest jobs above (activity_feed_cleanup,
@@ -186,6 +187,7 @@ SCHEDULED_JOBS = {
     "auth_cleanup": "Auth Cleanup (abandoned sign-ups, expired tokens)",
     "help_request_expiry": "Help Request Expiry",
     "stale_ai_conversation_alert": "Stale AI Conversation Alert",
+    "ai_archive_purge": "Deleted AI Conversation Purge",
 }
 
 _LAST_RUN_TTL_SECONDS = 60 * 60 * 24 * 30  # keep the last outcome for 30 days
@@ -478,6 +480,23 @@ def _job_stale_conversation_alert(app):
     _run_locked("stale_ai_conversation_alert", _work)
 
 
+def _job_ai_archive_purge(app):
+    """See _job_activity_feed_cleanup's docstring — identical shape."""
+    def _work():
+        logger.info("[Scheduler] ▶ Enqueueing archived AI conversation purge job")
+        with app.app_context():
+            from services.job_queue import maintenance_queue
+            from services.jobs.maintenance_jobs import purge_archived_ai_conversations_job
+            from services.jobs.job_specs import AI_ARCHIVE_PURGE_RETRY
+            job = maintenance_queue.enqueue(
+                purge_archived_ai_conversations_job,
+                retry=AI_ARCHIVE_PURGE_RETRY,
+            )
+            logger.info("[SCHED_JOB_ENQUEUED] job_id=%s queue=%s", job.id, maintenance_queue.name)
+
+    _run_locked("ai_archive_purge", _work)
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # EVENT LISTENER  (logs job outcomes to your existing logger)
 # ─────────────────────────────────────────────────────────────────────────────
@@ -610,6 +629,15 @@ def init_scheduler(app) -> None:
         trigger=CronTrigger(minute="*/15", timezone="UTC"),
         id="help_request_expiry",
         name="Help Request Expiry",
+        replace_existing=True,
+    )
+
+    scheduler.add_job(
+        func=_job_ai_archive_purge,
+        args=[app],
+        trigger=CronTrigger(hour=3, minute=45, timezone="UTC"),
+        id="ai_archive_purge",
+        name="Purge Archived AI Conversations",
         replace_existing=True,
     )
 

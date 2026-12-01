@@ -40,3 +40,7 @@ AUTH_CLEANUP_RETRY = Retry(max=3, interval=[30, 300])
 # 15 minutes anyway, so a failed run is self-healing; 2 quick attempts are
 # enough to ride out a momentary DB blip.
 HELP_REQUEST_EXPIRY_RETRY = Retry(max=2, interval=[30])
+
+# purge_archived_ai_conversations_job: daily, idempotent, bounded batches (LRN-11).
+AI_ARCHIVE_PURGE_RETRY = Retry(max=3, interval=[30, 300])
+

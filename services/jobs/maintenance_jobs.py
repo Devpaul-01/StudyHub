@@ -31,6 +31,7 @@ Flask request/session/g.
 
 import datetime
 import logging
+import os
 
 from sqlalchemy import func
 
@@ -301,3 +302,71 @@ def expire_help_requests_job() -> dict:
     db.session.commit()
     logger.info("[HELP_REQUEST_EXPIRY] expired=%d", expired)
     return {"requests_expired": expired}
+
+
+# Retention for conversations the student deleted (archived). "Delete" is a soft
+# delete so an accidental click can be recovered by support for this long; after
+# it the row AND its uploaded files are removed (audit LRN-11, decision Q3).
+AI_ARCHIVE_RETENTION_DAYS = int(os.environ.get("AI_ARCHIVE_RETENTION_DAYS", "30"))
+AI_PURGE_BATCH_SIZE = 100
+AI_PURGE_MAX_BATCHES = 50  # per run; the job is daily, so a backlog drains over days
+
+
+def purge_archived_ai_conversations_job() -> dict:
+    """
+    Permanently delete AI conversations archived more than
+    ``AI_ARCHIVE_RETENTION_DAYS`` ago, then delete the Cloudinary files their
+    messages referenced.
+
+    Order matters: rows are deleted and committed FIRST, files second. If a file
+    delete fails the row is already gone, so the worst case is a stray file
+    (logged with its public_id) rather than a conversation pointing at a file
+    that no longer exists. Idempotent: the deletion condition is the guard.
+
+    Archived rows that predate the ``archived_at`` column are stamped with "now"
+    on first sight, so they get a full retention window instead of being purged
+    immediately by a clock that was never theirs.
+    """
+    from services import learnora_assets
+
+    now = datetime.datetime.utcnow()
+    cutoff = now - datetime.timedelta(days=AI_ARCHIVE_RETENTION_DAYS)
+
+    stamped = AIConversation.query.filter(
+        AIConversation.is_archived.is_(True), AIConversation.archived_at.is_(None)
+    ).update({"archived_at": now}, synchronize_session=False)
+    db.session.commit()
+
+    purged = assets_deleted = assets_failed = 0
+    for _ in range(AI_PURGE_MAX_BATCHES):
+        rows = (
+            AIConversation.query
+            .filter(AIConversation.is_archived.is_(True), AIConversation.archived_at < cutoff)
+            .order_by(AIConversation.id)
+            .limit(AI_PURGE_BATCH_SIZE)
+            .all()
+        )
+        if not rows:
+            break
+
+        ids = [r.id for r in rows]
+        assets = [a for r in rows for a in learnora_assets.attachments_in(r.messages)]
+
+        AIConversation.query.filter(AIConversation.id.in_(ids)).delete(synchronize_session=False)
+        db.session.commit()
+        purged += len(ids)
+
+        deleted, failed = learnora_assets.delete_assets(assets)
+        assets_deleted += deleted
+        assets_failed += failed
+
+    logger.info(
+        "[AI_ARCHIVE_PURGE_DONE] purged=%s assets_deleted=%s assets_failed=%s stamped=%s retention_days=%s",
+        purged, assets_deleted, assets_failed, stamped, AI_ARCHIVE_RETENTION_DAYS,
+    )
+    return {
+        "purged": purged,
+        "assets_deleted": assets_deleted,
+        "assets_failed": assets_failed,
+        "stamped": stamped,
+    }

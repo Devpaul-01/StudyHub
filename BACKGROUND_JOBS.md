@@ -115,6 +115,11 @@ Every process that loses the lock race logs the skip. For the weekly/monthly sna
 - **Processing:** `expire_help_requests_job` — one conditional `UPDATE help_requests SET status='expired' WHERE status='active' AND expires_at < now()`. Bounded by the number of currently-active requests (a partial unique index allows at most one active request per user).
 - **Idempotency:** Genuinely idempotent by construction — a duplicate or re-run matches zero rows. Retry policy: 2 attempts, 30s fixed backoff (`HELP_REQUEST_EXPIRY_RETRY` in `job_specs.py`); the next 15-minute tick self-heals regardless.
 
+#### `ai_archive_purge`
+- **Purpose:** Enforces the retention policy for conversations a student deleted. "Delete" is a soft delete (`is_archived`, stamped with `archived_at`); after `AI_ARCHIVE_RETENTION_DAYS` (default 30) the row and the Cloudinary files its messages referenced are permanently removed.
+- **Trigger:** Cron — daily at 03:45 UTC. Fires the locked tick, which enqueues `purge_archived_ai_conversations_job` onto `maintenance_queue` (§3.3b).
+- **Idempotency:** Genuinely idempotent — the deletion condition is the guard.
+
 #### `stale_ai_conversation_alert`
 - **Purpose:** A read-only, non-destructive alert — counts archived `AIConversation` rows past a staleness threshold (180 days, explicitly flagged in the code as a default to tune once real growth data exists, not a derived retention policy) and logs both the count and an approximate total-message figure as a storage-growth signal. Deletes nothing.
 - **Trigger:** Cron — every Sunday at 00:25 UTC, offset 5 minutes after `counter_reconciliation`'s 00:20 slot for the same load-contention reasoning.
@@ -177,6 +182,15 @@ Two named queues, both consumed by the same `worker.py` process (or several, for
 - **Processing:** Two aggregate queries (a `COUNT` and a `SUM`) against `AIConversation`, filtered on a composite index (`idx_ai_conv_archived_last_msg`) added specifically alongside this job — neither filtered column had an index before.
 - **Idempotency:** Trivially idempotent — it's a read-only aggregate query with no side effect to duplicate.
 
+### 3.3b `purge_archived_ai_conversations_job`
+
+- **Purpose:** Permanently deletes AI conversations archived more than `AI_ARCHIVE_RETENTION_DAYS` (default 30) ago and then deletes their uploaded files (`ai-uploads/…` public ids found in each message's `attachments`).
+- **Order:** Rows are deleted and committed first, files second — a failed file delete leaves a stray file (logged with its public id), never a conversation that points at a missing file.
+- **Legacy rows:** archived rows with no `archived_at` (archived before the column existed) are stamped "now" on first sight and get a full retention window; the Alembic revision `d8e5f2a1b7c4` does the same at migration time.
+- **Bounds:** 100 conversations per batch, at most 50 batches per run; a backlog drains over successive daily runs.
+- **Returns:** `{purged, assets_deleted, assets_failed, stamped}`.
+- **Idempotency:** A second run finds nothing past the cutoff.
+
 ### 3.4 Retry configuration (`job_specs.py`)
 
 Retry policy is scoped per job, not a single blanket setting applied to every queue. A low-stakes, easily-repeated job and a user-facing email send don't warrant the same number of attempts or the same backoff curve, and `job_specs.py` exists specifically so that distinction is visible in one place rather than buried at each individual `enqueue()` call:
@@ -187,6 +201,7 @@ Retry policy is scoped per job, not a single blanket setting applied to every qu
 | `cleanup_expired_activity_feed_job` | 3 | `[30, 300]` — escalating |
 | `alert_stale_ai_conversations_job` | 2 | `[60]` — fixed |
 | `purge_stale_auth_data_job` | 3 | `[30, 300]` — escalating (`AUTH_CLEANUP_RETRY`) |
+| `purge_archived_ai_conversations_job` | 3 | `[30, 300]` — escalating (`AI_ARCHIVE_PURGE_RETRY`) |
 
 The email job's tighter initial backoff (10s) reflects that a transient SMTP hiccup is often gone within seconds; the cleanup job's wider spread (30s → 300s) gives more room for whatever caused a batch delete to fail — a lock contention, a transient connection drop — to clear before retrying a heavier operation.
 
