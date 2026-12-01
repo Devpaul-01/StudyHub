@@ -42,6 +42,7 @@ import base64
 import mimetypes
 import threading
 import datetime
+from concurrent.futures import ThreadPoolExecutor
 import uuid
 import logging
 
@@ -413,6 +414,29 @@ def _reject_out_of_range_ids(endpoint, values):
 # A reply is capped well below this (see the stream deadline), so a lock that
 # is never released (worker killed mid-stream) expires on its own.
 CHAT_TURN_LOCK_TTL_SECONDS = 150
+
+
+# Title generation runs here instead of an unbounded daemon thread per request
+# (LRN-25): a small fixed pool caps concurrency and is shut down with the process.
+_BACKGROUND = ThreadPoolExecutor(max_workers=4, thread_name_prefix="learnora-bg")
+
+
+def _apply_generated_title(app, conversation_id, expected_title, new_title):
+    """
+    Store an AI-generated title only if the title is still what it was when
+    generation started (LRN-25). A rename made while the model was working
+    must win; the old unconditional write overwrote it.
+
+    Returns True if the title was written.
+    """
+    with app.app_context():
+        updated = (
+            AIConversation.query
+            .filter_by(id=conversation_id, title=expected_title)
+            .update({"title": new_title}, synchronize_session=False)
+        )
+        db.session.commit()
+        return bool(updated)
 
 
 def _iso_utc(value):
@@ -1101,6 +1125,8 @@ def _chat(current_user, lock):
                 "message": f"Daily limit reached ({quota_limit} messages). Try again tomorrow."
             }), 429
 
+        # Read before the commit expires the row and the expunge detaches it.
+        _expected_title = conversation.title
         db.session.commit()
         db.session.expunge(conversation)
         uploads_committed = True  # the stored user turn now references them
@@ -1109,24 +1135,20 @@ def _chat(current_user, lock):
         # Skip if this was a seeded message — create_conversation() already
         # kicked off title generation for it, no need to do it twice.
         if is_first_message and not seeded_reuse:
-            _app       = current_app._get_current_object()
-            _conv_id   = int(conversation_id)
-            _first_msg = user_message
-            _provider  = provider
+            _app            = current_app._get_current_object()
+            _conv_id        = int(conversation_id)
+            _first_msg      = user_message
+            _provider       = provider
 
             def _do_title():
                 try:
                     title = generate_conversation_title(_first_msg, _provider)
-                    with _app.app_context():
-                        conv = AIConversation.query.get(_conv_id)
-                        if conv:
-                            conv.title = title
-                            db.session.commit()
-                            logger.info(f"✅ Background title saved for conv {_conv_id}: '{title}'")
+                    if _apply_generated_title(_app, _conv_id, _expected_title, title):
+                        logger.info(f"✅ Background title saved for conv {_conv_id}: '{title}'")
                 except Exception as _e:
                     logger.warning(f"⚠️ Background title generation failed: {_e}")
 
-            threading.Thread(target=_do_title, daemon=True).start()
+            _BACKGROUND.submit(_do_title)
 
         # ── Streaming response with provider rotation ─────────
         def generate():
@@ -1420,24 +1442,21 @@ def create_conversation(current_user):
 
             # Upgrade to an AI-generated title in the background, same
             # pattern used for the first message in /api/chat.
-            _app     = current_app._get_current_object()
-            _conv_id = conversation.id
-            _msg     = initial_message
+            _app            = current_app._get_current_object()
+            _conv_id        = conversation.id
+            _msg            = initial_message
+            _expected_title = conversation.title
 
             def _do_initial_title():
                 try:
                     provider = provider_manager.get_working_provider(needs_vision=False)
                     title = generate_conversation_title(_msg, provider)
-                    with _app.app_context():
-                        conv = AIConversation.query.get(_conv_id)
-                        if conv:
-                            conv.title = title
-                            db.session.commit()
-                            logger.info(f"✅ Initial title generated for conv {_conv_id}: '{title}'")
+                    if _apply_generated_title(_app, _conv_id, _expected_title, title):
+                        logger.info(f"✅ Initial title generated for conv {_conv_id}: '{title}'")
                 except Exception as e:
                     logger.warning(f"⚠️ Initial title generation failed: {e}")
 
-            threading.Thread(target=_do_initial_title, daemon=True).start()
+            _BACKGROUND.submit(_do_initial_title)
 
         return jsonify({
             "status": "success",
