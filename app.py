@@ -18,7 +18,7 @@ loaded = load_dotenv()
 import random
 import json
 
-from flask import Flask, render_template, request, jsonify, send_from_directory
+from flask import Flask, Response, render_template, request, jsonify, send_from_directory
 from flask_cors import CORS
 from flask_migrate import Migrate
 from sqlalchemy import text
@@ -450,10 +450,24 @@ def create_app(config_class=None):
     # route rather than a change to the app's static folder config.
     @app.route("/firebase-messaging-sw.js")
     def firebase_messaging_sw():
-        return send_from_directory(
-            app.static_folder, "firebase-messaging-sw.js",
-            mimetype="application/javascript",
-        )
+        # The config comes from the environment (services/push_config.py); when
+        # push is not configured there is nothing to register, so 404.
+        from services import push_config
+        config = push_config.web_push_config()
+        if config is None:
+            return ("", 404)
+        with open(os.path.join(app.static_folder, "firebase-messaging-sw.js"), encoding="utf-8") as f:
+            source = push_config.render_service_worker(f.read(), config)
+        response = Response(source, mimetype="application/javascript")
+        # The browser re-checks the worker file on every page load anyway; make
+        # sure no intermediary serves a stale copy after a config change.
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+    @app.context_processor
+    def inject_push_config():
+        from services import push_config
+        return {"push_web_config": push_config.web_push_config()}
 
     @app.route("/api/track-visit", methods=["POST"])
     @limiter.limit(RateLimitTier.BURST_OK, key_func=ip_key)

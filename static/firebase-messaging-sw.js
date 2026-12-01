@@ -1,57 +1,48 @@
 /**
- * ============================================================================
- * FIREBASE MESSAGING SERVICE WORKER — firebase-messaging-sw.js
+ * FIREBASE MESSAGING SERVICE WORKER
  *
- * Batch 5: shows push notifications when the tab is closed or backgrounded.
- * Served from the site root via a dedicated Flask route — see
- * app.py's firebase_messaging_sw() for why (it needs root scope, which
- * the default /static/... path doesn't give it).
+ * Shows push notifications when the tab is closed or in the background. It is
+ * served from the site root by app.py's firebase_messaging_sw(), which replaces
+ * the config marker below with the project's Firebase config from the
+ * environment (see services/push_config.py). Nothing is edited by hand here, and
+ * if push is not configured the route 404s so this never registers.
  *
- * Service workers can't use the same ES-module `import` syntax a normal
- * page script can — Firebase's own setup instructions specifically call
- * for the "compat" build loaded via importScripts() here, even though
- * the rest of this app's frontend uses the modern modular SDK pattern
- * elsewhere (see static/js/core/socket.js for that pattern). This file
- * is the one deliberate exception, because the browser requires it.
+ * Service workers cannot use ES-module imports, so the "compat" build is loaded
+ * with importScripts(), as Firebase's own setup instructions specify.
  *
- * REQUIRED BEFORE THIS WORKS: fill in firebaseConfig below with your
- * actual Firebase project's config (find it in the Firebase console:
- * Project Settings → General → Your apps → SDK setup and configuration).
- * These are the same values as in static/js/push/push.config.js — keep
- * the two in sync, since this file can't import that one.
- * ============================================================================
+ * Messages are data-only (title, body, link, type): a message carrying a
+ * "notification" key is displayed by the SDK itself and its click target cannot
+ * be controlled, whereas here the click opens the notification's own link.
  */
 
 importScripts('https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js');
 importScripts('https://www.gstatic.com/firebasejs/10.12.2/firebase-messaging-compat.js');
 
-firebase.initializeApp({
-  apiKey:            'YOUR_FIREBASE_API_KEY',
-  authDomain:        'YOUR_PROJECT.firebaseapp.com',
-  projectId:         'YOUR_PROJECT_ID',
-  storageBucket:      'YOUR_PROJECT.appspot.com',
-  messagingSenderId: 'YOUR_SENDER_ID',
-  appId:              'YOUR_APP_ID',
-});
+const FIREBASE_CONFIG = /*__FIREBASE_CONFIG__*/null;
+const APP_HOME = '/student/profile/homepage';
 
-const messaging = firebase.messaging();
+// Only same-origin app paths may be opened from a push (the payload is data).
+function safeLink(link) {
+  return typeof link === 'string' && link.startsWith('/') && !link.startsWith('//') ? link : APP_HOME;
+}
 
-// Shown when a push arrives while the tab is closed/backgrounded — a
-// foreground push (tab open and focused) is instead handled inline by
-// push.js's onMessage listener, so the two don't double-show the same
-// notification.
-messaging.onBackgroundMessage((payload) => {
-  const title = payload.notification?.title || payload.data?.title || 'StudyHub';
-  const options = {
-    body: payload.notification?.body || payload.data?.body || '',
-    icon: '/static/default-avatar.png',
-    data: { link: payload.data?.link || '/student/profile/homepage' },
-  };
-  self.registration.showNotification(title, options);
-});
+if (FIREBASE_CONFIG) {
+  firebase.initializeApp(FIREBASE_CONFIG);
+  const messaging = firebase.messaging();
+
+  // A foreground push (tab open and focused) is handled by the page itself.
+  messaging.onBackgroundMessage((payload) => {
+    const data = payload.data || {};
+    self.registration.showNotification(data.title || 'StudyHub', {
+      body: data.body || '',
+      icon: '/static/default-avatar.png',
+      data: { link: safeLink(data.link) },
+    });
+  });
+}
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const link = event.notification.data?.link || '/student/profile/homepage';
+  const link = safeLink(event.notification.data && event.notification.data.link);
   event.waitUntil(clients.openWindow(link));
 });

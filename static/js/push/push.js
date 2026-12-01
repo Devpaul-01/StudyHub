@@ -12,13 +12,14 @@
  * every other feature module in this app follows.
  *
  * This file only loads the Firebase SDK and attempts anything once the
- * toggle is actually switched on — not on every page load — so an
- * unconfigured deployment (placeholder values still in push.config.js)
- * costs nothing for users who never touch the toggle.
+ * toggle is actually switched on — not on every page load.
  * ============================================================================
  */
 
-import { FIREBASE_CONFIG, VAPID_KEY } from './push.config.js';
+// The Firebase config is injected by the server from the environment
+// (window.__PUSH_CONFIG__, see services/push_config.py and feed2.html). The
+// toggle is not rendered at all when push is not configured.
+const pushConfig = () => window.__PUSH_CONFIG__ || null;
 
 const STATUS_EL_ID = 'push-notification-status';
 const TOGGLE_EL_ID  = 'toggle-push-notification';
@@ -29,7 +30,8 @@ function setStatus(text) {
 }
 
 function isConfigured() {
-  return !FIREBASE_CONFIG.apiKey.startsWith('YOUR_') && !VAPID_KEY.startsWith('YOUR_');
+  const config = pushConfig();
+  return Boolean(config && config.firebase && config.firebase.apiKey && config.vapidKey);
 }
 
 let firebaseAppPromise = null;
@@ -40,7 +42,7 @@ async function getMessaging() {
       const { initializeApp } = await import('https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js');
       const { getMessaging, getToken, deleteToken } =
         await import('https://www.gstatic.com/firebasejs/10.12.2/firebase-messaging.js');
-      const app = initializeApp(FIREBASE_CONFIG);
+      const app = initializeApp(pushConfig().firebase);
       const messaging = getMessaging(app);
       return { messaging, getToken, deleteToken };
     })();
@@ -67,7 +69,7 @@ async function enablePush() {
   try {
     const registration = await navigator.serviceWorker.register('/firebase-messaging-sw.js');
     const { messaging, getToken } = await getMessaging();
-    const token = await getToken(messaging, { vapidKey: VAPID_KEY, serviceWorkerRegistration: registration });
+    const token = await getToken(messaging, { vapidKey: pushConfig().vapidKey, serviceWorkerRegistration: registration });
 
     if (!token) {
       setStatus('Could not get a push token. Please try again.');

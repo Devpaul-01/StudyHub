@@ -881,12 +881,18 @@ html { scroll-behavior: smooth; }
                          routes/student/profile.py. This toggle is the
                          frontend half: request permission, register with
                          Firebase, and save the resulting token. -->
+                    {# Rendered only when Firebase is configured in the environment
+                       (services/push_config.py); otherwise the toggle could only
+                       ever fail (audit NOTIF-04). #}
+                    {% if push_web_config %}
+                    <script>window.__PUSH_CONFIG__ = {{ push_web_config|tojson }};</script>
                     <label class="switch" style="display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 12px;">
                         <span style="flex: 1;">Push Notifications (this device)</span>
                         <input type="checkbox" role="switch" id="toggle-push-notification" data-action="toggle-push-notification">
                         <span class="slider"></span>
                     </label>
                     <div id="push-notification-status" style="font-size:0.72rem;color:var(--text-secondary,#6c757d);"></div>
+                    {% endif %}
 
                     <!-- Batch 2: these were missing entirely — see
                          POST /profile/notifications/mark-all-read and
