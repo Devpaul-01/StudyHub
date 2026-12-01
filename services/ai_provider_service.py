@@ -64,6 +64,7 @@ so app.py needs no changes.
 """
 
 import os
+import time
 import re
 import json
 import datetime
@@ -1343,6 +1344,11 @@ class StudyAssistant:
         logger.info(f"🚀 Streaming — provider: {self.provider['name']}, model: {self.model}")
         endpoint_url = f"{self.provider['base_url']}/chat/completions"
         stream_timeout_seconds = int(os.environ.get("LLM_GATEWAY_STREAM_TIMEOUT_SECONDS", "60"))
+        # LRN-23: the timeout above is per socket READ, so a provider that keeps
+        # dribbling tokens could hold a worker indefinitely. This caps the whole
+        # generation; hitting it ends the reply as resumable ("Continue").
+        stream_deadline_seconds = float(os.environ.get("LLM_GATEWAY_STREAM_DEADLINE_SECONDS", "300"))
+        stream_started = time.monotonic()
 
         try:
             response = requests.post(
@@ -1376,6 +1382,12 @@ class StudyAssistant:
             response_complete = False
 
             for line in response.iter_lines():
+                if time.monotonic() - stream_started > stream_deadline_seconds:
+                    logger.warning(f"⏱️ Stream deadline of {stream_deadline_seconds:.0f}s reached; ending the reply as resumable")
+                    yield f"data: {json.dumps({'incomplete': True, 'reason': 'deadline'})}\n\n"
+                    response_complete = False
+                    break
+
                 if line:
                     line = line.decode('utf-8')
 
