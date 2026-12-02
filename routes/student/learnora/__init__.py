@@ -35,10 +35,8 @@ See services/ai_provider_service.py for the model-selection strategy and
 env var docs — unchanged from before, just relocated.
 """
 
-import os
 import io
 import json
-import base64
 import mimetypes
 import threading
 import time
@@ -60,10 +58,10 @@ from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import load_only
 
-from models import AIConversation, AIUsageQuota, Post, User
+from models import AIConversation, AIUsageQuota, Post
 from errors import ValidationError
 from routes.student.helpers import (
-    token_required, role_required, success_response, error_response
+    token_required, role_required
 )
 
 # Document 1 §2.4: FileHandler moved to its own file within this package.
@@ -81,17 +79,11 @@ from services.upload_validation_service import (
 )
 
 # ── Moved to services/ai_provider_service.py (Document 1 §2.4) ────────────
-# Re-exported here at the same names for backward compatibility with any
-# existing `from learnora import ...` callers elsewhere in the codebase.
 from services.ai_provider_service import (
     provider_manager,
-    MultiProviderManager,
     StudyAssistant,
-    call_ai_response,
-    _call_provider_sync,
     clean_ai_response,
     generate_conversation_title,
-    PROVIDER_ORDER
 )
 # Phase 5b (Document 4 §1): AI_EXPENSIVE on the routes that call an AI
 # provider (chat, new-conversation seeding/title-gen, reset-title) — these
