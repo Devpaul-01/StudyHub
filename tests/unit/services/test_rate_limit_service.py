@@ -30,6 +30,52 @@ def test_user_or_ip_key_falls_back_to_ip_when_no_user(app):
         assert rate_limit_service.user_or_ip_key() == "198.51.100.9"
 
 
+def _token(app, payload):
+    import jwt
+    return jwt.encode(payload, app.config["SECRET_KEY"], algorithm="HS256")
+
+
+def test_user_or_ip_key_resolves_user_from_valid_bearer_token(app):
+    """LRN-01: the limiter runs before @token_required, so the key function
+    must identify the caller from the signed token itself."""
+    token = _token(app, {"user_id": 77})
+    with app.test_request_context(
+        "/", headers={"Authorization": f"Bearer {token}"},
+        environ_overrides={"REMOTE_ADDR": "198.51.100.9"},
+    ):
+        assert rate_limit_service.user_or_ip_key() == "user:77"
+
+
+def test_user_or_ip_key_resolves_user_from_access_token_cookie(app):
+    token = _token(app, {"user_id": 78})
+    with app.test_request_context(
+        "/", headers={"Cookie": f"access_token={token}"},
+        environ_overrides={"REMOTE_ADDR": "198.51.100.9"},
+    ):
+        assert rate_limit_service.user_or_ip_key() == "user:78"
+
+
+def test_user_or_ip_key_ignores_forged_expired_and_malformed_tokens(app):
+    import jwt, time
+    forged = jwt.encode({"user_id": 5}, "not-the-secret", algorithm="HS256")
+    expired = _token(app, {"user_id": 6, "exp": int(time.time()) - 60})
+    for bad in (forged, expired, "garbage"):
+        with app.test_request_context(
+            "/", headers={"Authorization": f"Bearer {bad}"},
+            environ_overrides={"REMOTE_ADDR": "198.51.100.9"},
+        ):
+            assert rate_limit_service.user_or_ip_key() == "198.51.100.9"
+
+
+def test_user_or_ip_key_rejects_non_integer_user_id_claim(app):
+    token = _token(app, {"user_id": "5; DROP"})
+    with app.test_request_context(
+        "/", headers={"Authorization": f"Bearer {token}"},
+        environ_overrides={"REMOTE_ADDR": "198.51.100.9"},
+    ):
+        assert rate_limit_service.user_or_ip_key() == "198.51.100.9"
+
+
 def test_is_exempt_path_health_endpoints():
     assert rate_limit_service._is_exempt_path("/health") is True
     assert rate_limit_service._is_exempt_path("/ping") is True
