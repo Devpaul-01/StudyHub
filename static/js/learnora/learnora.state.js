@@ -44,7 +44,6 @@ const DEFAULT_STATE = {
   /** Pagination state for message history */
   hasMoreMessages: false,
   isLoadingOlder: false,
-  currentPage: 1,
 };
 
 class LearnoraState {
@@ -80,12 +79,6 @@ class LearnoraState {
   subscribe(fn) {
     this._listeners.add(fn);
     return () => this._listeners.delete(fn);
-  }
-
-  /** Hard-reset to defaults (e.g. on logout) */
-  reset() {
-    this._data = { ...DEFAULT_STATE };
-    this._notify(DEFAULT_STATE);
   }
 
   _notify(changed) {

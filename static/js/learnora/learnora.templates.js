@@ -232,16 +232,12 @@ export function renderQuotaDisplay(quota) {
 /** File attachment chip in the input preview bar */
 export function renderFileChip(file, index) {
   const isImage  = file.type.startsWith('image/');
-  const progress = file.progress ?? 0;
-  const uploading = progress > 0 && progress < 100;
 
   if (isImage && file.previewURL) {
     // Square image thumbnail chip
     return `
       <div class="lr-file-chip lr-file-chip--image" data-file-index="${index}" title="${escapeHtml(file.name)}">
         <img src="${file.previewURL}" alt="${escapeHtml(file.name)}" class="lr-file-chip__thumb" />
-        ${uploading ? `<div class="lr-file-chip__progress" style="height:${progress}%"></div>` : ''}
-        ${uploading ? `<span class="lr-file-chip__pct">${progress}%</span>` : ''}
         <button class="lr-file-chip__remove"
                 data-action="learnora-remove-file"
                 data-file-index="${index}"
@@ -256,9 +252,6 @@ export function renderFileChip(file, index) {
     <div class="lr-file-chip lr-file-chip--doc" data-file-index="${index}" title="${escapeHtml(file.name)}">
       <span class="lr-file-chip__ext">${escapeHtml(ext.slice(0, 4))}</span>
       <span class="lr-file-chip__name">${shortName}</span>
-      ${uploading
-        ? `<div class="lr-file-chip__bar"><div class="lr-file-chip__bar-fill" style="width:${progress}%"></div></div>`
-        : ''}
       <button class="lr-file-chip__remove"
               data-action="learnora-remove-file"
               data-file-index="${index}"

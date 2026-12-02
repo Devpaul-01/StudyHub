@@ -213,7 +213,6 @@ export async function switchConversation(id) {
     isLoadingMessages: true,
     isLoadingOlder: false,
     hasMoreMessages: false,
-    currentPage: 1,
   });
 
   renderConversationList(); // update active highlight
@@ -516,7 +515,6 @@ function restoreDraft(draft, queued = []) {
     name: file.name,
     type: file.type,
     previewURL: file.type?.startsWith('image/') ? URL.createObjectURL(file) : null,
-    progress: 0,
   }));
   learnoraState.set({ pendingFiles: kept });
   renderFilePreviews();
@@ -737,7 +735,7 @@ export function addPendingFiles(fileList) {
       ? URL.createObjectURL(file)
       : null;
 
-    next.push({ file, name: file.name, type: file.type, previewURL, progress: 0 });
+    next.push({ file, name: file.name, type: file.type, previewURL });
   });
 
   learnoraState.set({ pendingFiles: next });
