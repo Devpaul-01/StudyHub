@@ -1504,45 +1504,102 @@ StudyHub's built-in AI chat assistant, separate from the post-level "ask AI" end
 elsewhere.
 
 ### `POST /student/learnora/api/chat`
-Streams the response as **Server-Sent Events**. Creates a new conversation automatically if
-`conversation_id` is omitted.
+Streams the reply as **Server-Sent Events**. The conversation must already exist — create one
+with `POST /conversation/new` first.
 
-**Auth:** required. **Rate limit:** `AI_EXPENSIVE`.
+**Auth:** required (JWT + `X-CSRF-Token`). **Rate limit:** `AI_EXPENSIVE` (10/hour), plus a daily
+message quota (`daily_limit_reached`).
 
-**Request:** `{ "message": "Explain eigenvalues like I'm 12", "conversation_id": null }`
+**Request:** `multipart/form-data` (so files can ride along). Fields:
 
-**400** on an empty message. **503** if no AI provider is up.
+| Field | Notes |
+|---|---|
+| `conversation_id` | **Required.** Integer id of a conversation you own. |
+| `message` | Text, trimmed and capped at 2000 chars. May be empty only when answering an unanswered seed message (see `/conversation/new`) or when `is_continue=true`. |
+| `is_continue` | `"true"` to extend the last, incomplete assistant reply. Does not consume daily quota. |
+| `mode` | Optional, defaults to `fast_response`. |
+| `post_id` | Optional integer; attaches a post as context. |
+| any file field | Up to 5 attachments per message; unsupported types and oversize files are rejected before parsing. |
+
+**SSE events** (each is `data: {...}`):
+
+- `start`: `{ "type": "start", "model", "provider" }`, sent first
+- `provider_switch`: `{ "type": "provider_switch", "new_provider" }`, only before any text was streamed
+- text chunks: `{ "content": "..." }`
+- error: `{ "error": "<user-safe text>", "code": "provider_timeout" | "provider_busy" | "provider_unavailable" | "provider_error" | "internal_error" }`
+- final `done`: `{ "type": "done", "tokens": <int>, "complete": <bool>, "can_continue": <bool>, "provider": "<name>", "quota": { "daily_used", "daily_limit", "remaining" }, "code"?: "<error code>" }`
+
+`tokens` is an estimate of the *text* sent in attachments (images are not counted).
+`can_continue` is true when the reply was cut off (token limit or the stream deadline) and no
+error occurred.
+
+**Errors before the stream starts** (JSON `{ status, code?, message }`):
+
+| Status | `code` | Meaning |
+|---|---|---|
+| 400 | `unsupported_file_type` / — | Missing/invalid `conversation_id`, empty message, too many attachments, bad file |
+| 404 | — | Conversation not found (or not yours) |
+| 409 | `turn_in_progress` | A reply is already being generated for this conversation |
+| 409 | `nothing_to_continue` | `is_continue=true` but the last message is not an incomplete assistant reply |
+| 410 | — | Conversation was deleted (archived) |
+| 413 | `file_too_large` | An attachment exceeds its type's size cap |
+| 429 | `daily_limit_reached` | Daily quota used up (resets at midnight UTC); also 429 without a code for the per-hour limiter and the 500-messages-per-conversation cap |
+| 503 | `provider_unavailable` | No AI provider is available |
 
 ### `POST /student/learnora/api/conversation/new`
-**Auth:** required.
+Creates a conversation. **Auth:** required. **Rate limit:** `WRITE_HEAVY`; requests that include
+an `initial_message` also spend `AI_EXPENSIVE` (the title is AI-generated).
 
-### `GET /student/learnora/api/conversation/list?page=1`
-**Auth:** required.
+**Request (JSON, optional):** `{ "initial_message": "Explain eigenvalues" }`. The text is stored
+as the first user message (trimmed to 8000 chars; long text keeps its head and tail with a
+marker) and seeds the title. Call `/chat` with this `conversation_id` and an empty `message` to
+get the reply.
 
-### `GET /student/learnora/api/conversations/{conversation_id}?page=1`
-Messages within a conversation, paginated. **Auth:** required, must own the conversation.
+**Response:** `201` with `{ conversation_id, title, initial_message, seed_shortened, created_at }`.
+A request with no `initial_message` returns **`200`** with the same shape plus `reused: true`
+when you already have an empty conversation: that one is handed back instead of creating another.
+
+### `GET /student/learnora/api/conversation/list?limit=50`
+Your active conversations, newest activity first. **Auth:** required. `limit` 1-100 (default 50);
+there is no `page` parameter.
+
+**Response:** `{ status, data: [ { conversation_id, title, total_messages, tokens_used, is_last_message_complete, last_message_at, created_at } ], count }`. Timestamps are ISO-8601 UTC with a `Z`.
+
+### `GET /student/learnora/api/conversations/{conversation_id}?page=1&per_page=20&before=<iso>`
+Messages in a conversation, newest page first (messages within a page are chronological).
+**Auth:** required, owner-only. `per_page` 1-100. `before` is an ISO timestamp cursor: only
+messages strictly older than it are paged, which is how the UI loads earlier history without
+skipping turns when new messages arrive.
+
+**Response `data`:** `{ id, title, messages, pagination: { page, per_page, total_messages, has_more }, total_messages, tokens_used, is_last_message_complete, last_message_at, created_at }`.
 
 ### `DELETE /student/learnora/api/conversation/{conversation_id}`
-**Auth:** required, owner-only.
+Soft-deletes (archives) the conversation. **Auth:** required, owner-only. `409` if already
+archived. Archived conversations and their uploaded files are purged permanently after
+`AI_ARCHIVE_RETENTION_DAYS` (default 30).
 
 ### `POST /student/learnora/api/conversation/{conversation_id}/clear`
-Wipes messages, keeps the conversation shell (and its title). **Auth:** required, owner-only.
+Wipes messages and deletes their uploaded files; keeps the conversation shell. The title is reset
+to `New Conversation`. **Auth:** required, owner-only.
 
 ### `PUT /student/learnora/api/conversation/{conversation_id}/title`
-**Request:** `{ "title": "Eigenvalue explanations" }` (max 100 chars). **Auth:** required,
-owner-only.
+**Request:** `{ "title": "Eigenvalue explanations" }` (max 200 chars). **Response:**
+`{ data: { conversation_id, title } }`. **Auth:** required, owner-only.
 
 ### `POST /student/learnora/api/chat/reset-title`
-Reset a conversation's title back to auto-generated (based on its content). **Auth:** required,
-owner-only.
+Regenerates a conversation's title from its first user message. **Auth:** required, owner-only.
 
-**Request:** `{ "conversation_id": 88 }`
+**Request:** `{ "conversation_id": 88 }`. **Response:** `{ data: { conversation_id, title } }`.
+`400` when the conversation has no user messages.
 
 ### `POST /student/learnora/api/upload/attachment`
 `multipart/form-data`, field `file`, content-validated for images/documents. **Auth:** required.
 
+**Response `201`:** `{ data: { url, public_id, filename, size, mime_type, file_category } }`.
+
 ### `GET /student/learnora/api/stats`
-Your usage totals — conversations, messages, tokens. **Auth:** required.
+Your daily quota: `{ data: { user_quota: { daily_used, daily_limit, remaining, reset_date } } }`.
+Admin/system accounts also receive `provider_stats`. **Auth:** required.
 
 ---
 

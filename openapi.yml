@@ -375,6 +375,20 @@ components:
             sender_id: { type: integer, nullable: true }
             removed: { type: boolean }
 
+    LearnoraNewConversation:
+      type: object
+      properties:
+        status: { type: string, enum: [success] }
+        data:
+          type: object
+          properties:
+            conversation_id: { type: integer }
+            title: { type: string }
+            initial_message: { type: string, nullable: true }
+            seed_shortened: { type: boolean }
+            created_at: { type: string, format: date-time }
+            reused: { type: boolean, description: "Present and true when an existing empty conversation was returned." }
+
   responses:
     ErrorGeneric:
       description: Request failed validation or a business rule.
@@ -7327,19 +7341,39 @@ paths:
       tags: [Learnora (AI)]
       summary: Send a chat message to Learnora
       description: |
-        Streams the AI response as Server-Sent Events. AI_EXPENSIVE rate tier. Creates a new
-        conversation automatically if `conversation_id` is omitted.
+        Streams the AI reply as Server-Sent Events. The conversation must already exist
+        (create it with `/student/learnora/api/conversation/new`). AI_EXPENSIVE rate tier
+        (10/hour) plus a daily message quota. One reply per conversation at a time.
+
+        Stream events (`data: {...}`): `{type:"start", model, provider}`, optional
+        `{type:"provider_switch", new_provider}` (only before any text), text chunks
+        `{content}`, `{error, code}` on a mid-stream failure, and a final
+        `{type:"done", tokens, complete, can_continue, provider, quota, code?}`.
+        `tokens` estimates attachment *text* only (images are not counted).
       requestBody:
         required: true
         content:
-          application/json:
+          multipart/form-data:
             schema:
               type: object
-              required: [message]
+              required: [conversation_id]
               properties:
-                message: { type: string }
-                conversation_id: { type: integer, nullable: true }
-                attachments: { type: array, items: { type: object } }
+                conversation_id: { type: integer }
+                message:
+                  type: string
+                  maxLength: 2000
+                  description: May be empty only for an unanswered seed message or when is_continue is true.
+                is_continue:
+                  type: string
+                  enum: ['true', 'false']
+                  description: Extend the last, incomplete assistant reply. Does not consume daily quota.
+                mode: { type: string, default: fast_response }
+                post_id: { type: integer }
+                files:
+                  type: array
+                  maxItems: 5
+                  items: { type: string, format: binary }
+                  description: Up to 5 attachments; send each as its own form file field.
       responses:
         '200':
           description: SSE stream of response chunks.
@@ -7347,14 +7381,36 @@ paths:
             text/event-stream:
               schema:
                 type: string
-                description: "Sequence of `data: {...}\\n\\n` events carrying incremental text and a final `done` event with conversation_id/message_id/tokens_used."
+                description: "Sequence of `data: {...}\\n\\n` events; see the operation description."
         '400':
-          description: Empty message.
+          description: Missing/invalid conversation_id, empty message, too many attachments, or unsupported file type (`code=unsupported_file_type`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: "`code=turn_in_progress` (a reply is already being generated) or `code=nothing_to_continue`."
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '410':
+          description: The conversation was deleted (archived).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '413':
+          description: Attachment too large (`code=file_too_large`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '429':
+          description: "`code=daily_limit_reached` (resets at midnight UTC), the per-hour limiter, or the 500-messages-per-conversation cap."
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
         '503':
-          description: AI service unavailable.
+          description: No AI provider available (`code=provider_unavailable`).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
@@ -7363,23 +7419,40 @@ paths:
     post:
       tags: [Learnora (AI)]
       summary: Start a new conversation
+      description: |
+        With no `initial_message`, returns the caller's existing empty conversation
+        (`200`, `reused: true`) instead of creating another. With one, the text is stored as
+        the first user message and the AI title is generated in the background; the
+        `AI_EXPENSIVE` tier applies only to this seeded form.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                initial_message:
+                  type: string
+                  description: Trimmed to 8000 chars (head and tail are kept with a marker).
       responses:
+        '200':
+          description: An existing empty conversation was reused.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LearnoraNewConversation' }
         '201':
           description: Created.
           content:
             application/json:
-              schema:
-                type: object
-                properties:
-                  status: { type: string, enum: [success] }
-                  data: { type: object, properties: { conversation_id: { type: integer } } }
+              schema: { $ref: '#/components/schemas/LearnoraNewConversation' }
 
   /student/learnora/api/conversation/list:
     get:
       tags: [Learnora (AI)]
       summary: List your conversations
+      description: Active conversations, newest activity first. There is no page parameter.
       parameters:
-        - $ref: '#/components/parameters/PageParam'
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
       responses:
         '200':
           description: OK.
@@ -7389,7 +7462,8 @@ paths:
                 type: object
                 properties:
                   status: { type: string, enum: [success] }
-                  data: { type: object, properties: { conversations: { type: array, items: { $ref: '#/components/schemas/AIConversationSummary' } } } }
+                  data: { type: array, items: { $ref: '#/components/schemas/AIConversationSummary' } }
+                  count: { type: integer }
 
   /student/learnora/api/conversations/{conversation_id}:
     get:
@@ -7397,7 +7471,12 @@ paths:
       summary: Get a conversation's messages
       parameters:
         - { name: conversation_id, in: path, required: true, schema: { type: integer } }
-        - $ref: '#/components/parameters/PageParam'
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: per_page, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+        - name: before
+          in: query
+          description: ISO timestamp cursor; only messages strictly older than it are paged.
+          schema: { type: string }
       responses:
         '200':
           description: OK.
@@ -7407,9 +7486,24 @@ paths:
                 type: object
                 properties:
                   status: { type: string, enum: [success] }
-                  data: { type: object, properties: { conversation: { $ref: '#/components/schemas/AIConversationSummary' }, messages: { type: array, items: { type: object } } } }
-        '403':
-          $ref: '#/components/responses/Forbidden'
+                  data:
+                    type: object
+                    properties:
+                      id: { type: integer }
+                      title: { type: string }
+                      messages: { type: array, items: { type: object } }
+                      pagination:
+                        type: object
+                        properties:
+                          page: { type: integer }
+                          per_page: { type: integer }
+                          total_messages: { type: integer }
+                          has_more: { type: boolean }
+                      total_messages: { type: integer }
+                      tokens_used: { type: integer }
+                      is_last_message_complete: { type: boolean }
+                      last_message_at: { type: string, format: date-time, nullable: true }
+                      created_at: { type: string, format: date-time }
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -7417,22 +7511,27 @@ paths:
     delete:
       tags: [Learnora (AI)]
       summary: Delete a conversation
+      description: Soft delete; the conversation and its uploaded files are purged after AI_ARCHIVE_RETENTION_DAYS (default 30).
       parameters: [{ name: conversation_id, in: path, required: true, schema: { type: integer } }]
       responses:
         '200':
-          description: Deleted.
+          description: Archived.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/SuccessEnvelope' }
-        '403':
-          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          description: Already archived.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
 
   /student/learnora/api/conversation/{conversation_id}/clear:
     post:
       tags: [Learnora (AI)]
       summary: Clear a conversation's messages (keep the conversation)
+      description: Deletes the messages and their uploaded files and resets the title to "New Conversation".
       parameters: [{ name: conversation_id, in: path, required: true, schema: { type: integer } }]
       responses:
         '200':
@@ -7440,8 +7539,6 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/SuccessEnvelope' }
-        '403':
-          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -7458,20 +7555,22 @@ paths:
               type: object
               required: [title]
               properties:
-                title: { type: string, maxLength: 100 }
+                title: { type: string, maxLength: 200 }
       responses:
         '200':
           description: Renamed.
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/SuccessEnvelope' }
+              schema:
+                type: object
+                properties:
+                  status: { type: string, enum: [success] }
+                  data: { type: object, properties: { conversation_id: { type: integer }, title: { type: string } } }
         '400':
-          description: Empty/too-long title.
+          description: Missing or too-long title.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
-        '403':
-          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -7497,9 +7596,12 @@ paths:
                 type: object
                 properties:
                   status: { type: string, enum: [success] }
-                  data: { type: object, properties: { title: { type: string } } }
-        '403':
-          $ref: '#/components/responses/Forbidden'
+                  data: { type: object, properties: { conversation_id: { type: integer }, title: { type: string } } }
+        '400':
+          description: Invalid conversation_id, or the conversation has no user messages.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -7526,7 +7628,15 @@ paths:
                 type: object
                 properties:
                   status: { type: string, enum: [success] }
-                  data: { $ref: '#/components/schemas/Resource' }
+                  data:
+                    type: object
+                    properties:
+                      url: { type: string }
+                      public_id: { type: string, nullable: true }
+                      filename: { type: string }
+                      size: { type: integer }
+                      mime_type: { type: string }
+                      file_category: { type: string }
         '400':
           description: No file, unsupported type, or failed content validation.
           content:
@@ -7536,7 +7646,8 @@ paths:
   /student/learnora/api/stats:
     get:
       tags: [Learnora (AI)]
-      summary: Your Learnora usage stats
+      summary: Your Learnora daily quota
+      description: Admin and system accounts additionally receive `provider_stats`.
       responses:
         '200':
           description: OK.
@@ -7549,6 +7660,11 @@ paths:
                   data:
                     type: object
                     properties:
-                      total_conversations: { type: integer }
-                      total_messages: { type: integer }
-                      total_tokens_used: { type: integer }
+                      user_quota:
+                        type: object
+                        properties:
+                          daily_used: { type: integer }
+                          daily_limit: { type: integer }
+                          remaining: { type: integer }
+                          reset_date: { type: string, nullable: true }
+                      provider_stats: { type: object }
