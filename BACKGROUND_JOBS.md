@@ -121,7 +121,7 @@ Every process that loses the lock race logs the skip. For the weekly/monthly sna
 - **Idempotency:** Genuinely idempotent — the deletion condition is the guard.
 
 #### `stale_ai_conversation_alert`
-- **Purpose:** A read-only, non-destructive alert — counts archived `AIConversation` rows past a staleness threshold (180 days, explicitly flagged in the code as a default to tune once real growth data exists, not a derived retention policy) and logs both the count and an approximate total-message figure as a storage-growth signal. Deletes nothing.
+- **Purpose:** A read-only, non-destructive alert — counts archived `AIConversation` rows past a staleness threshold (180 days — far beyond the purge job's retention window, so anything counted means the purge is not keeping up) and logs both the count and an approximate total-message figure as a storage-growth signal. Deletes nothing.
 - **Trigger:** Cron — every Sunday at 00:25 UTC, offset 5 minutes after `counter_reconciliation`'s 00:20 slot for the same load-contention reasoning.
 - **Processing:** Fires the locked tick, which enqueues `alert_stale_ai_conversations_job` onto `maintenance_queue` — full detail in §3.2.
 - **Design note:** This job deliberately mirrors `reconciliation_service.py`'s own "alert vs. auto-correct" split for capacity-gating counters (§2.2 above), applied to a new situation of the same shape — surfacing a number worth knowing about without the job unilaterally deciding a retention or deletion policy on the application's behalf.
@@ -178,7 +178,7 @@ Two named queues, both consumed by the same `worker.py` process (or several, for
 
 - **Purpose:** A read-only storage-growth signal, not a cleanup job — it counts archived `AIConversation` rows whose `last_message_at` is older than a 180-day threshold, plus an approximate total-message count across those rows (used as a cheap proxy for the size of the unbounded JSON `messages` blob each conversation stores, without computing real byte sizes in SQL), and logs both. **It never deletes anything.**
 - **Trigger:** Enqueued by the weekly `stale_ai_conversation_alert` scheduler tick.
-- **Why this exists as an alert rather than an auto-cleanup job:** the code deliberately mirrors the same "alert vs. auto-correct" split `reconciliation_service.py` applies to capacity-gating counters (§2.2) — deciding a retention/deletion policy for archived AI conversation history is a product decision, not something a maintenance job should make unilaterally on the application's behalf. The 180-day threshold itself is explicitly flagged in the code as a default to tune once real growth data exists, not a value derived from a stated retention policy.
+- **Why this exists as an alert rather than an auto-cleanup job:** it mirrors the "alert vs. auto-correct" split `reconciliation_service.py` applies to capacity-gating counters (§2.2). The retention policy itself is now enforced by `purge_archived_ai_conversations_job` (§3.3b, 30 days by default), so this alert is the backstop: archived rows older than its 180-day threshold mean the purge is failing or falling behind and deserve a look.
 - **Processing:** Two aggregate queries (a `COUNT` and a `SUM`) against `AIConversation`, filtered on a composite index (`idx_ai_conv_archived_last_msg`) added specifically alongside this job — neither filtered column had an index before.
 - **Idempotency:** Trivially idempotent — it's a read-only aggregate query with no side effect to duplicate.
 
