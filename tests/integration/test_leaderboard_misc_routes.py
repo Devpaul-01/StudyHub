@@ -116,6 +116,7 @@ class TestCreateSnapshot:
     def test_admin_can_create_weekly_snapshot(
         self, client, make_user, auth_headers, csrf_headers, fakeredis_client
     ):
+        # The route takes the scheduler's distributed lock, so it needs Redis.
         admin = make_user(role="admin", reputation=50, status="approved")
 
         resp = client.post(

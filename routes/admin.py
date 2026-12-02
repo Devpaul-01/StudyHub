@@ -140,9 +140,30 @@ def admin_ai_provider_status(current_user):
 @admin_required
 @limiter.limit(RateLimitTier.ADMIN, key_func=user_or_ip_key)
 def admin_trigger_reconciliation(current_user):
+    """
+    Run the denormalized-counter reconciliation now.
+
+    Takes the same distributed lock as the scheduled job (scheduler.job_lock),
+    so it cannot overlap a scheduled run, another admin's run or a double
+    click, on this or any other instance. If the lock is held, or Redis is
+    unreachable (the lock fails closed), the answer is 409 and nothing runs.
+    """
+    from scheduler import job_lock
     from services.reconciliation_service import reconcile_denormalized_counts
 
-    report = reconcile_denormalized_counts()
+    with job_lock("counter_reconciliation") as lock:
+        if not lock.acquired:
+            return error_response(
+                "Reconciliation is already running, or the lock service is unavailable. Try again shortly.",
+                409,
+            )
+        report = reconcile_denormalized_counts()
+
+    _audit(
+        "reconciliation_run", current_user, counters_checked=report.counters_checked,
+        drifts_found=len(report.drifts_found), corrected=report.corrected_count,
+        alerted_only=report.alerted_only_count,
+    )
 
     return jsonify({
         "status": "success",
@@ -179,6 +200,7 @@ from sqlalchemy import or_
 
 from models import db, PostReport, MessageReport, UserWarning, User, Post, Message
 from datetime import datetime
+from services.audit_log import admin_audit
 from services.moderation_service import delete_post_with_dependents, issue_warning, WARNING_SEVERITIES
 
 
@@ -367,17 +389,7 @@ MAX_WARNING_DESCRIPTION = 2000
 WARNING_RELATED_TYPES = ("post", "message")
 
 
-def _audit(event, actor, **fields):
-    """One structured, greppable line per privileged admin action.
-
-    The request log records the route and IP but not who called it; this
-    records who did what, so "who ran that reconciliation / removed that
-    post" has an answer.
-    """
-    details = " ".join(f"{key}={value}" for key, value in fields.items())
-    current_app.logger.info(
-        "admin_audit event=%s actor_id=%s actor_role=%s %s", event, actor.id, actor.role, details
-    )
+_audit = admin_audit
 
 
 def _report_subject(report, report_type, lookups):

@@ -341,6 +341,8 @@ def create_snapshot(current_user):
         if snapshot_type not in {"weekly", "monthly"}:
             return error_response("Invalid snapshot type. Use: weekly, monthly", 400)
 
+        # take_snapshot_exclusive runs under the same distributed lock the
+        # scheduled snapshot job takes, so a manual run cannot overlap one.
         try:
             result = leaderboard_service.take_snapshot_exclusive(snapshot_type)
         except leaderboard_service.SnapshotBusyError:
@@ -348,10 +350,22 @@ def create_snapshot(current_user):
         except leaderboard_service.SnapshotUnavailableError:
             return error_response("Snapshot lock unavailable (cache unreachable). Try again shortly.", 503)
 
+        from services.audit_log import admin_audit
+
+        admin_audit("leaderboard_snapshot", current_user, snapshot_type=snapshot_type, **result)
+
+        if result["created"] > 0:
+            return success_response(
+                f"Snapshot created ({snapshot_type})",
+                data={**result, "snapshot_created": True},
+            ), 201
+
+        # take_snapshot returns all zeros both when today's snapshot already
+        # exists and when there is nobody to rank; do not call that "created".
         return success_response(
-            f"Snapshot created ({snapshot_type})",
-            data=result,
-        ), 201
+            f"No new {snapshot_type} snapshot was created: one was already taken today, or there is nobody to rank",
+            data={**result, "snapshot_created": False},
+        )
 
     except Exception as e:
         current_app.logger.error(f"Snapshot creation error: {e}")

@@ -173,6 +173,16 @@ def _check_overdue(job_id: str, cadence_seconds: int) -> None:
     )
 
 
+def job_lock(job_id: str) -> DistributedLock:
+    """
+    The lock a scheduled job takes for its tick. Anything else that runs the
+    same work by hand (the admin panel's reconciliation and snapshot
+    buttons) must take THIS lock, so a manual run can never overlap a
+    scheduled run or another manual run on any instance.
+    """
+    return DistributedLock(f"sh:1:sched:lock:{job_id}", ttl_seconds=_JOB_LOCK_TTL_SECONDS)
+
+
 def _run_locked(job_id: str, work_fn, cadence_seconds: int | None = None, retry_fn=None) -> None:
     """
     Shared wrapper: attempt the distributed lock for job_id, run work_fn()
@@ -200,10 +210,9 @@ def _run_locked(job_id: str, work_fn, cadence_seconds: int | None = None, retry_
     """
     from services import cache_service
 
-    lock_key = f"sh:1:sched:lock:{job_id}"
     skip_counter_key = f"sh:1:sched:skipcount:{job_id}"
 
-    with DistributedLock(lock_key, ttl_seconds=_JOB_LOCK_TTL_SECONDS) as lock:
+    with job_lock(job_id) as lock:
         if not lock.acquired and lock.failure_reason == "redis_error" and cadence_seconds:
             # Could not even ask Redis. For a job that ticks once a week or
             # month, "try again next tick" would mean a whole missing

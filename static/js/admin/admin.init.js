@@ -170,7 +170,11 @@ async function runSnapshot(type) {
     const res = await rootApi.post('/student/leaderboard/snapshot', { type });
     if (res?.status === 'success') {
       const d = res.data;
-      resultEl.textContent = `Snapshot (${type}): ${d.created} created, ${d.skipped} skipped, ${d.total_ranked} ranked.`;
+      // The server says plainly when nothing was created (already taken
+      // today / nobody to rank); only report counts for a real snapshot.
+      resultEl.textContent = d.snapshot_created
+        ? `Snapshot (${type}): ${d.created} created, ${d.skipped} skipped, ${d.total_ranked} ranked.`
+        : res.message;
     } else {
       resultEl.textContent = res?.message || 'Snapshot failed.';
     }

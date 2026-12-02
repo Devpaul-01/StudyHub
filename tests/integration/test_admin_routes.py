@@ -201,7 +201,7 @@ class TestAdminAiProviderStatus:
 # ============================================================================
 
 class TestAdminTriggerReconciliation:
-    def test_runs_against_empty_db_with_zero_drift(self, client, make_user, auth_headers, csrf_headers):
+    def test_runs_against_empty_db_with_zero_drift(self, client, make_user, auth_headers, csrf_headers, fakeredis_client):
         admin = make_user(role="admin", status="approved")
 
         resp = client.post("/admin/reconciliation/run", headers={**auth_headers(admin), **csrf_headers(client)})
@@ -215,7 +215,8 @@ class TestAdminTriggerReconciliation:
         assert "checked_at" in data
 
     def test_detects_and_corrects_a_real_counter_drift(
-        self, client, db_session, make_user, make_post, make_comment, auth_headers, csrf_headers
+        self, client, db_session, make_user, make_post, make_comment, auth_headers, csrf_headers,
+        fakeredis_client,
     ):
         """
         Seed a genuine denormalized-counter drift (Post.comments_count
@@ -282,7 +283,7 @@ class TestRoleMatrix:
 
     @pytest.mark.parametrize("role,expected", [("admin", 201), ("system", 201), ("moderator", 403)])
     def test_snapshot_uses_the_ops_gate(
-        self, client, make_user, auth_headers, csrf_headers, role, expected
+        self, client, make_user, auth_headers, csrf_headers, fakeredis_client, role, expected
     ):
         user = make_user(role=role, status="approved")
 
@@ -293,3 +294,99 @@ class TestRoleMatrix:
         )
 
         assert resp.status_code == expected
+
+
+# ============================================================================
+# Manual runs share the scheduler's distributed lock
+# ============================================================================
+
+class TestManualRunsTakeTheSchedulerLock:
+    LOCK = "sh:1:sched:lock:counter_reconciliation"
+
+    def _post(self, client, admin, auth_headers, csrf_headers):
+        return client.post("/admin/reconciliation/run",
+                           headers={**auth_headers(admin), **csrf_headers(client)})
+
+    def test_reconciliation_is_refused_while_the_scheduled_job_holds_the_lock(
+        self, client, make_user, auth_headers, csrf_headers, fakeredis_client, monkeypatch
+    ):
+        import services.reconciliation_service as svc
+        ran = []
+        monkeypatch.setattr(svc, "reconcile_denormalized_counts", lambda: ran.append(1))
+        fakeredis_client.set(self.LOCK, "scheduler-on-another-instance", nx=True, ex=600)
+        admin = make_user(role="admin", status="approved")
+
+        resp = self._post(client, admin, auth_headers, csrf_headers)
+
+        assert resp.status_code == 409
+        assert ran == []
+
+    def test_reconciliation_fails_closed_when_redis_is_unavailable(
+        self, client, make_user, auth_headers, csrf_headers, raising_redis_client
+    ):
+        admin = make_user(role="admin", status="approved")
+
+        assert self._post(client, admin, auth_headers, csrf_headers).status_code == 409
+
+    def test_the_lock_is_released_after_a_run(
+        self, client, make_user, auth_headers, csrf_headers, fakeredis_client
+    ):
+        admin = make_user(role="admin", status="approved")
+
+        assert self._post(client, admin, auth_headers, csrf_headers).status_code == 200
+        assert fakeredis_client.get(self.LOCK) is None
+        assert self._post(client, admin, auth_headers, csrf_headers).status_code == 200
+
+    def test_run_is_written_to_the_audit_log(
+        self, app, client, make_user, auth_headers, csrf_headers, fakeredis_client
+    ):
+        from tests.integration.test_admin_moderation import _capture_app_log
+        admin = make_user(role="admin", status="approved")
+
+        lines = _capture_app_log(app, lambda: self._post(client, admin, auth_headers, csrf_headers))
+
+        assert any(f"admin_audit event=reconciliation_run actor_id={admin.id}" in l for l in lines)
+
+
+class TestSnapshotEndpoint:
+    def _post(self, client, user, auth_headers, csrf_headers, kind="weekly"):
+        return client.post("/student/leaderboard/snapshot", json={"type": kind},
+                           headers={**auth_headers(user), **csrf_headers(client)})
+
+    def test_first_snapshot_is_created_and_a_repeat_says_nothing_was_created(
+        self, client, make_user, auth_headers, csrf_headers, fakeredis_client
+    ):
+        admin = make_user(role="admin", status="approved")
+        make_user(role="student", status="approved", reputation=10)
+
+        first = self._post(client, admin, auth_headers, csrf_headers)
+        again = self._post(client, admin, auth_headers, csrf_headers)
+
+        assert first.status_code == 201
+        assert first.get_json()["data"]["snapshot_created"] is True
+        assert again.status_code == 200
+        assert again.get_json()["data"]["snapshot_created"] is False
+        assert "already taken" in again.get_json()["message"]
+
+    def test_snapshot_is_refused_while_the_scheduled_job_holds_the_lock(
+        self, client, make_user, auth_headers, csrf_headers, fakeredis_client
+    ):
+        from models import LeaderboardSnapshot
+        fakeredis_client.set("sh:1:sched:lock:weekly_leaderboard_snapshot", "other", nx=True, ex=600)
+        admin = make_user(role="admin", status="approved")
+        make_user(role="student", status="approved", reputation=10)
+
+        resp = self._post(client, admin, auth_headers, csrf_headers)
+
+        assert resp.status_code == 409
+        assert LeaderboardSnapshot.query.count() == 0
+
+    def test_snapshot_is_written_to_the_audit_log(
+        self, app, client, make_user, auth_headers, csrf_headers, fakeredis_client
+    ):
+        from tests.integration.test_admin_moderation import _capture_app_log
+        admin = make_user(role="admin", status="approved")
+
+        lines = _capture_app_log(app, lambda: self._post(client, admin, auth_headers, csrf_headers))
+
+        assert any(f"admin_audit event=leaderboard_snapshot actor_id={admin.id}" in l for l in lines)
