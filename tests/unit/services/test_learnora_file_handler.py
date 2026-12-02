@@ -267,3 +267,27 @@ class TestProcessFiles:
         assert result["info"]["total_files"] == 0
         assert result["texts"] == []
         assert result["tokens"] == 0
+
+
+# ---------------------------------------------------------------------------
+# tokens_used must not count image bytes (LRN-29)
+# ---------------------------------------------------------------------------
+
+class TestImagesDoNotInflateTokens:
+    def test_large_image_adds_no_tokens(self):
+        handler = FileHandler()
+        big = _png_bytes() + b"\x00" * 600_000
+        result = handler.process_files({"f1": _file(big, "photo.png")})
+
+        assert result["has_images"] is True
+        assert result["tokens"] == 0
+
+    def test_only_text_files_are_counted_alongside_an_image(self):
+        handler = FileHandler()
+        files = {
+            "f1": _file(b"a" * 400, "notes.txt"),
+            "f2": _file(_png_bytes() + b"\x00" * 600_000, "photo.png"),
+        }
+        result = handler.process_files(files)
+
+        assert result["tokens"] == 100

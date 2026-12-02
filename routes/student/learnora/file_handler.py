@@ -88,8 +88,10 @@ class FileHandler:
                     text = f"[Unsupported file type: {filename}]"
                     logger.warning(f"⚠️ Unsupported file type: {filename}")
 
-                token_count = self.estimate_tokens(text)
-                self.total_tokens += token_count
+                # Images travel as base64 data URIs; their length says nothing
+                # about what the model bills, so only text counts here.
+                if ftype != "image":
+                    self.total_tokens += self.estimate_tokens(text)
 
                 if text and not text.startswith("[ERROR"):
                     self.extracted_texts.append({
