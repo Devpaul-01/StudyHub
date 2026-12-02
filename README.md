@@ -170,6 +170,9 @@ The scheduler runs in-process inside `app.py`/`start-all.py` whenever `SCHEDULER
 | `LLM_GATEWAY_TEXT_MODELS` / `LLM_GATEWAY_VISION_MODELS` | Optional comma-separated `provider:model` override for the built-in text/vision fallback chains sent as the request's `fallback_models` |
 | `LLM_GATEWAY_COOLDOWN_SECONDS` | Optional — how long `provider_manager` waits after a failed gateway call before trying again (default `20`) |
 | `LLM_GATEWAY_TIMEOUT_SECONDS` / `LLM_GATEWAY_STREAM_TIMEOUT_SECONDS` | Optional request timeouts for non-streaming / streaming gateway calls (defaults `30` / `60`) |
+| `LLM_GATEWAY_COOLDOWN_THRESHOLD` / `LLM_GATEWAY_FAILURE_WINDOW_SECONDS` | Optional — a gateway enters cooldown only after this many failures (default `3`) inside this window (default `10` s), so one timeout no longer takes it out for every user |
+| `LLM_GATEWAY_STREAM_DEADLINE_SECONDS` | Optional — hard cap on one streamed Learnora reply (default `300`); a longer reply is cut off and offered as "Continue" |
+| `AI_ARCHIVE_RETENTION_DAYS` | Optional — days a deleted Learnora conversation (and its Cloudinary files) is kept before the daily `ai_archive_purge` job removes it (default `30`) |
 | `FLASK_ENV` / `APP_ENV` | Selects the config class (checked in that order); defaults to `production` |
 | `ACCESS_TOKEN_HTTPONLY` | Whether the access-token cookie is JS-readable; governs whether a separate CSRF cookie is issued |
 | `CORS_ALLOWED_ORIGINS` | Comma-separated allowed origins. Defaults to none (no cross-origin access); development uses `*`. **Production refuses to start with `*`** — credentials are enabled |
@@ -232,6 +235,8 @@ Both suites run automatically on every push and pull request to `main` via GitHu
 These prove behavior against constructed inputs and a real Redis, not against live providers or production load. The reports state each experiment's limits, including the reduced concurrency ceiling on the counter test.
 
 ## Deployment
+
+**Learnora streaming and worker capacity.** Each in-flight Learnora reply is a long-lived SSE response that holds one worker slot for up to `LLM_GATEWAY_STREAM_DEADLINE_SECONDS`. With sync Gunicorn workers that makes concurrent chats compete with every other request, so run the API with threaded or async workers (for example `gunicorn -k gthread -w <cores> --threads 16 --timeout 330`, keeping `--timeout` above the stream deadline) and size `workers x threads` for the number of simultaneous chats you expect plus normal traffic. Per-conversation turn locks and the daily quota live in Redis/the database, so they hold across workers.
 
 `Procfile` runs `python start-all.py` — the combined entry point (API + in-thread RQ worker + in-process scheduler) suited to a single-dyno-style deployment. For a topology with independent worker scaling, run `app.py` under Gunicorn and one or more standalone `worker.py` processes separately instead; both entry points share the same application factory and neither modifies the other's behavior.
 
