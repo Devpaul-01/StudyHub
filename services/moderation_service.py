@@ -30,10 +30,18 @@ def post_snapshot(post):
 
 
 def message_snapshot(message):
-    return {
+    """What a message said when it was reported.
+
+    Attachments are included (only when there are any) so the evidence still
+    names the files after the sender "deletes for everyone".
+    """
+    snapshot = {
         "body": (message.body or "")[:SNAPSHOT_CHARS],
         "sender_id": message.sender_id,
     }
+    if message.resources:
+        snapshot["resources"] = message.resources
+    return snapshot
 
 
 def delete_post_with_dependents(post):

@@ -392,3 +392,38 @@ class TestUnexpectedFailuresAreServerErrors:
         resp = client.get("/student/messages/conversations", headers=auth_headers(me))
         assert resp.status_code == 500
         assert resp.get_json()["status"] == "error"
+
+
+class TestReportEvidence:
+    """MSG-17: a report keeps what the message said when it was reported."""
+
+    def _setup(self, make_user, make_connection, make_message, db_session):
+        sender, receiver = make_user(), make_user()
+        make_connection(sender, receiver, status="accepted")
+        msg = make_message(sender, receiver, body="abusive text",
+                           resources=[{"type": "image", "url": "https://res.cloudinary.com/demo/a.png"}])
+        db_session.commit()
+        return sender, receiver, msg
+
+    def test_report_stores_a_snapshot(self, client, make_user, make_connection, make_message, db_session, auth_headers, csrf_headers):
+        from models import MessageReport
+        sender, receiver, msg = self._setup(make_user, make_connection, make_message, db_session)
+        resp = client.post(f"/student/messages/report/{msg.id}", json={"reason": "harassment"},
+                           headers={**auth_headers(receiver), **csrf_headers(client)})
+        assert resp.status_code == 200
+        report = MessageReport.query.one()
+        assert report.content_snapshot["body"] == "abusive text"
+        assert report.content_snapshot["resources"][0]["url"].endswith("a.png")
+
+    def test_missing_json_body_is_a_422_not_a_500(self, client, make_user, make_connection, make_message, db_session, auth_headers, csrf_headers):
+        sender, receiver, msg = self._setup(make_user, make_connection, make_message, db_session)
+        resp = client.post(f"/student/messages/report/{msg.id}", headers={**auth_headers(receiver), **csrf_headers(client)})
+        assert resp.status_code == 400
+
+    def test_cannot_report_a_message_deleted_for_everyone(self, client, make_user, make_connection, make_message, db_session, auth_headers, csrf_headers):
+        sender, receiver, msg = self._setup(make_user, make_connection, make_message, db_session)
+        msg.is_deleted = True
+        db_session.commit()
+        resp = client.post(f"/student/messages/report/{msg.id}", json={"reason": "spam"},
+                           headers={**auth_headers(receiver), **csrf_headers(client)})
+        assert resp.status_code == 404

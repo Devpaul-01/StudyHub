@@ -1353,16 +1353,19 @@ def report_message(current_user, message_id):
     """
     try:
         message = Message.query.get(message_id)
-        
-        if not message:
+
+        # A message the reporter can no longer see (deleted for everyone, or
+        # for them) looks the same as one that doesn't exist.
+        if (not message or message.is_deleted
+                or (message.receiver_id == current_user.id and message.deleted_by_receiver)):
             return error_response("Message not found", 404)
-        
+
         if message.receiver_id != current_user.id:
             return error_response("Can only report messages sent to you", 403)
-        
+
         data = request.get_json(silent=True) or {}
         reason = (data.get("reason") or "").strip()
-        description = (data.get("description") or "").strip()
+        description = (data.get("description") or "").strip()[:2000]
 
         # Matches PostReport's valid_reasons (routes/student/posts/crud.py)
         # so moderators see one consistent set of reasons across both
