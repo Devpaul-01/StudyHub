@@ -597,3 +597,61 @@ class TestCapacityEdits:
             resp = getattr(client, method)(path, json={"max_members": 1},
                                            headers=_hdr(client, auth_headers, csrf_headers, creator))
             assert resp.status_code == 400
+
+
+class _SyncExecutor:
+    def submit(self, fn, *a, **k):
+        fn(*a, **k)
+
+
+class TestAiDispatch:
+    """TH-07: bounded AI backlog, terminal event, shared rate limits."""
+
+    def test_terminal_event_is_sent_even_when_the_job_raises(self, monkeypatch):
+        from services import websocket_threads as wt
+        sent = []
+        monkeypatch.setattr(wt, "_learnora_executor", _SyncExecutor())
+        monkeypatch.setattr(wt.thread_ws_manager, "broadcast_to_thread",
+                            lambda tid, ev, data: sent.append((tid, ev)))
+
+        def boom():
+            raise RuntimeError("provider down")
+
+        assert wt._submit_ai_job(42, boom) is True
+        assert (42, "learnora_done") in sent
+
+    def test_job_is_refused_when_the_backlog_is_full(self, monkeypatch):
+        import threading
+        from services import websocket_threads as wt
+        monkeypatch.setattr(wt, "_ai_slots", threading.BoundedSemaphore(1))
+        monkeypatch.setattr(wt, "_learnora_executor", type("X", (), {"submit": lambda self, fn: None})())
+        assert wt._submit_ai_job(1, lambda: None) is True      # takes the only slot
+        assert wt._submit_ai_job(1, lambda: None) is False     # backlog full
+
+    def test_slot_is_released_after_the_job(self, monkeypatch):
+        import threading
+        from services import websocket_threads as wt
+        monkeypatch.setattr(wt, "_ai_slots", threading.BoundedSemaphore(1))
+        monkeypatch.setattr(wt, "_learnora_executor", _SyncExecutor())
+        monkeypatch.setattr(wt.thread_ws_manager, "broadcast_to_thread", lambda *a, **k: None)
+        assert wt._submit_ai_job(1, lambda: None) is True
+        assert wt._submit_ai_job(1, lambda: None) is True
+
+    def test_dispatch_reports_busy_and_clears_thinking(self, monkeypatch):
+        import threading
+        from services import websocket_threads as wt
+        events, errors = [], []
+        mgr = wt.thread_ws_manager
+        monkeypatch.setattr(wt, "_ai_slots", threading.BoundedSemaphore(1))
+        wt._ai_slots.acquire()                              # backlog already full
+        monkeypatch.setattr(mgr, "broadcast_to_thread", lambda tid, ev, d: events.append(ev))
+        monkeypatch.setattr(mgr, "_emit_error", lambda msg, *a, **k: errors.append(msg))
+        assert mgr._dispatch_ai(7, "Learnora", lambda: None) is False
+        assert events == ["learnora_thinking", "learnora_done"]
+        assert errors and "busy" in errors[0].lower()
+
+    def test_auto_reply_limit_is_shared_state_not_process_local(self, monkeypatch, fakeredis_client):
+        from services import websocket_threads as wt
+        results = [wt._auto_reply_allowed(5, 9) for _ in range(5)]
+        assert results[:3] == [True, True, True]
+        assert results[3:] == [False, False]
