@@ -112,22 +112,14 @@ def create_app(config_class=None):
     from services.error_tracking import init_app as init_sentry
     init_sentry(app)
 
-    # Batch 5: Firebase Cloud Messaging — services/push_notifications.py's
-    # PushNotificationService was a complete, already-working wrapper
-    # (send_notification/send_multicast, already called in several places
-    # such as routes/student/connections/crud.py for connection-request
-    # alerts) whose initialize() was never actually called anywhere in
-    # this file. Every one of those existing send calls has silently been
-    # a no-op all along — send_notification() checks
-    # PushNotificationService._initialized and returns False immediately
-    # if it's not. Like Sentry above, this fails open: with no
-    # firebase-credentials.json present (the common case in dev, and in
-    # any environment without real Firebase project credentials),
-    # initialize() logs a warning and returns, exactly as it already did
-    # before Batch 5 — this call doesn't change that behavior, it just
-    # makes initialize() actually get called so a real deployment with
-    # real credentials in place would have this work for the first time.
-    
+    # Firebase Cloud Messaging (audit NOTIF-04). initialize() was deleted from
+    # here in an earlier commit ("Update app.py"), which left every push a
+    # silent no-op while the UI still offered the toggle. It runs in the web app
+    # and, because worker.py also calls create_app(), in the worker that
+    # actually delivers pushes. Fails open: without credentials it logs a
+    # warning and push stays off (PushNotificationService.is_enabled()).
+    from services.push_notifications import PushNotificationService
+    PushNotificationService.initialize(app)
 
     # ========================================================================
     # CORS (AUDIT ENG-11)
