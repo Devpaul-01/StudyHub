@@ -557,4 +557,12 @@ function _registerThreadHandlers(socket, threadId, token) {
     });
   };
   socket.on(THREAD_WS.LEARNORA_THINKING, _threadHandlers[THREAD_WS.LEARNORA_THINKING]);
+
+  // TH-07: the server always ends an AI job with learnora_done (success,
+  // failure or refusal), so the indicator never has to wait for its timeout.
+  _threadHandlers[THREAD_WS.LEARNORA_DONE] = (data) => {
+    if (data?.thread_id !== threadId) return;
+    document.getElementById('thread-learnora-typing')?.remove();
+  };
+  socket.on(THREAD_WS.LEARNORA_DONE, _threadHandlers[THREAD_WS.LEARNORA_DONE]);
 }

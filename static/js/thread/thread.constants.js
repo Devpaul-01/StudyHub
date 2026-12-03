@@ -101,6 +101,7 @@ export const THREAD_WS = {
   ERROR:             "thread_error",
   MSG_ERROR:         "thread_message_error",
   LEARNORA_THINKING: "learnora_thinking",
+  LEARNORA_DONE:     "learnora_done",
 
   // ── Server → Client (personal room user_{id}) ────────────────────────────
   THREAD_LIST_UPDATE:     "thread_list_update",

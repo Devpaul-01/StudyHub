@@ -232,6 +232,62 @@ _AI_ACTION_RATE_LIMIT_WINDOW = int(os.environ.get("THREAD_AI_ACTION_RATE_WINDOW"
 # same class, same fixed-window algorithm, independent budget.
 _ai_action_rate_limiter = RedisFixedWindowLimiter(key_prefix="sh:1:ws:aiaction")
 
+# TH-07: every AI entry point (@mention, reply-to-AI auto reply, request_ai_response,
+# thread_ai_action) shares the per-user AI budget above and a bounded backlog.
+# The executor used to accept unlimited queued jobs (each holding a DB connection
+# once running); now at most 8 run and _AI_QUEUE_MAX wait, the rest are refused.
+_AI_QUEUE_MAX        = int(os.environ.get("THREAD_AI_QUEUE_MAX", "32"))
+_ai_slots            = threading.BoundedSemaphore(8 + _AI_QUEUE_MAX)
+MAX_AI_QUESTION_LEN  = 1000
+
+# Reply-to-AI auto replies: 3 per 5 minutes per (user, thread). Redis-backed so the
+# limit holds across processes (was the process-local _auto_reply_buckets dict).
+_AUTO_REPLY_MAX      = 3
+_AUTO_REPLY_WINDOW   = 300
+_auto_reply_limiter  = RedisFixedWindowLimiter(key_prefix="sh:1:ws:autoreply")
+
+
+def _auto_reply_allowed(user_id: int, thread_id: int) -> bool:
+    allowed, _remaining = _auto_reply_limiter.check_rate_limit(
+        key=f"{user_id}_{thread_id}", limit=_AUTO_REPLY_MAX, window=_AUTO_REPLY_WINDOW,
+    )
+    return allowed
+
+
+def _submit_ai_job(thread_id: int, fn, *args) -> bool:
+    """
+    Run an AI job on the bounded executor. Returns False (nothing queued) when
+    the backlog is full. Whatever happens inside the job, a terminal
+    `learnora_done` event is broadcast so clients never wait on a job that
+    silently ended (TH-07).
+    """
+    if not _ai_slots.acquire(blocking=False):
+        return False
+
+    def _run():
+        try:
+            fn(*args)
+        except Exception as exc:  # noqa: BLE001
+            logging.getLogger(__name__).error(
+                f"[AI_JOB_FAILED] thread_id={thread_id} fn={getattr(fn, '__name__', fn)} error={exc!r}",
+                exc_info=True,
+            )
+        finally:
+            _ai_slots.release()
+            try:
+                thread_ws_manager.broadcast_to_thread(
+                    thread_id, "learnora_done", {"thread_id": thread_id}
+                )
+            except Exception:  # noqa: BLE001
+                pass
+
+    try:
+        _learnora_executor.submit(_run)
+    except Exception:  # noqa: BLE001 - executor shut down
+        _ai_slots.release()
+        return False
+    return True
+
 
 # ============================================================================
 # LOGGING HELPERS
@@ -470,6 +526,21 @@ class ThreadWebSocketManager:
                 f"payload_keys={list(data.keys())}"
             )
             self.socketio.emit(event, data, room=f"thread_{thread_id}")
+
+    def _dispatch_ai(self, thread_id: int, personality_name: str | None, fn, *args) -> bool:
+        """
+        Rate-limit-checked, bounded dispatch of an AI job (TH-07). Shows the
+        'thinking' indicator only when the job was really accepted.
+        """
+        payload = {"thread_id": thread_id}
+        if personality_name:
+            payload["personality"] = personality_name
+        self.broadcast_to_thread(thread_id, "learnora_thinking", payload)
+        if not _submit_ai_job(thread_id, fn, *args):
+            self.broadcast_to_thread(thread_id, "learnora_done", {"thread_id": thread_id})
+            self._emit_error("The AI assistant is busy right now - please try again in a moment")
+            return False
+        return True
 
     def revoke_thread_access(
         self,
@@ -989,15 +1060,15 @@ class ThreadWebSocketManager:
                     )
 
                 if matched_personality:
-                    self.broadcast_to_thread(thread_id, "learnora_thinking", {
-                        "thread_id": thread_id,
-                        "personality": matched_personality["display_name"]
-                    })
-                    app_ref = current_app._get_current_object()
-                    _learnora_executor.submit(
-                        _call_learnora_for_thread,
-                        app_ref, thread_id, text_content, user_id, matched_personality,
-                    )
+                    if _is_ai_action_rate_limited(user_id):
+                        self._emit_error("AI limit reached - please wait a few minutes")
+                    else:
+                        self._dispatch_ai(
+                            thread_id, matched_personality["display_name"],
+                            _call_learnora_for_thread,
+                            current_app._get_current_object(), thread_id, text_content,
+                            user_id, matched_personality,
+                        )
 
                 # Auto-reply: if the user replied to an AI message without a manual trigger,
                 # let the AI continue the conversation (rate-limited 3 per 5 min per user/thread)
@@ -1006,25 +1077,14 @@ class ThreadWebSocketManager:
                         id=msg.reply_to_id, is_ai_response=True, is_deleted=False
                     ).first()
 
-                    if parent_msg:
-                        key = (user_id, thread_id)
-                        now = time.monotonic()
-                        bucket = [t for t in _auto_reply_buckets.get(key, []) if now - t < 300]
-
-                        if len(bucket) < 3:
-                            bucket.append(now)
-                            _auto_reply_buckets[key] = bucket
-
-                            personality = AI_PERSONALITIES["learnora"]
-                            self.broadcast_to_thread(thread_id, "learnora_thinking", {
-                                "thread_id": thread_id,
-                                "personality": personality["display_name"]
-                            })
-                            _learnora_executor.submit(
-                                _call_learnora_for_thread,
-                                current_app._get_current_object(), thread_id, text_content,
-                                user_id, personality, msg.id,
-                            )
+                    if parent_msg and _auto_reply_allowed(user_id, thread_id):
+                        personality = AI_PERSONALITIES["learnora"]
+                        self._dispatch_ai(
+                            thread_id, personality["display_name"],
+                            _call_learnora_for_thread,
+                            current_app._get_current_object(), thread_id, text_content,
+                            user_id, personality, msg.id,
+                        )
 
             except Exception as e:
                 current_app.logger.error(
@@ -2019,6 +2079,14 @@ class ThreadWebSocketManager:
                     self._emit_error("thread_id and question required")
                     return
 
+                if len(question) > MAX_AI_QUESTION_LEN:
+                    self._emit_error(f"Question too long (max {MAX_AI_QUESTION_LEN} characters)")
+                    return
+
+                if _is_ai_action_rate_limited(user_id):
+                    self._emit_error("AI limit reached - please wait a few minutes")
+                    return
+
                 if not self._is_member(thread_id, user_id):
                     current_app.logger.warning(
                         f"[AI_REQUEST_DENIED] "
@@ -2036,14 +2104,9 @@ class ThreadWebSocketManager:
 
                 trigger_text = f"{prefix}{question}"
 
-                self.broadcast_to_thread(thread_id, "learnora_thinking", {
-                    "thread_id": thread_id
-                })
-
-                app_ref = current_app._get_current_object()
-                future = _learnora_executor.submit(
-                    _call_learnora_for_thread,
-                    app_ref, thread_id, trigger_text, user_id,
+                self._dispatch_ai(
+                    thread_id, None, _call_learnora_for_thread,
+                    current_app._get_current_object(), thread_id, trigger_text, user_id,
                 )
 
                 current_app.logger.info(
@@ -2104,13 +2167,8 @@ class ThreadWebSocketManager:
                 self._emit_error("Message not found")
                 return
 
-            self.broadcast_to_thread(thread_id, "learnora_thinking", {
-                "thread_id": thread_id,
-                "personality": "Learnora"
-            })
-
-            _learnora_executor.submit(
-                _call_learnora_action,
+            self._dispatch_ai(
+                thread_id, "Learnora", _call_learnora_action,
                 current_app._get_current_object(), thread_id, message_id, action,
                 data.get("target_lang"), user_id,
             )
