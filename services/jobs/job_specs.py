@@ -51,3 +51,7 @@ MESSAGE_UPLOAD_SWEEP_RETRY = Retry(max=3, interval=[30, 300])
 # purge_old_notifications_job: daily, idempotent, bounded batches -- same profile
 # as the other cleanup jobs.
 NOTIFICATION_CLEANUP_RETRY = Retry(max=3, interval=[30, 300])
+
+# deliver_push_notification_job: a transient Firebase failure is retried briefly;
+# after that the notification still exists in the app, so giving up is fine.
+PUSH_DELIVERY_RETRY = Retry(max=2, interval=[10, 60])

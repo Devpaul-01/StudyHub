@@ -79,10 +79,36 @@ def test_database_allows_only_one_active_request_per_user(network):
     db.session.rollback()
 
 
-def test_no_notifications_or_push_when_commit_fails(client, network, auth_headers, csrf_headers, monkeypatch):
-    sent = []
-    import services.push_notifications as pn
-    monkeypatch.setattr(pn.PushNotificationService, "send_multicast", lambda *a, **k: sent.append(1))
+@pytest.fixture
+def push_jobs(monkeypatch):
+    """Firebase 'configured' and the push queue captured: pushes are queued by
+    notify() for the worker, never sent inside the request."""
+    import services.job_queue as job_queue
+    from services.push_notifications import PushNotificationService
+    queued = []
+    monkeypatch.setattr(PushNotificationService, "_initialized", True)
+    monkeypatch.setattr(job_queue, "push_queue", type("Q", (), {"enqueue": lambda self, fn, *a, **k: queued.append(a)})())
+    return queued
+
+
+def test_help_request_pushes_are_queued_after_commit_for_each_target(
+    client, network, auth_headers, csrf_headers, push_jobs
+):
+    for u in (network["strong"], network["studying"]):
+        u.fcm_token = "tok-%d" % u.id
+    db.session.commit()
+
+    r = _post(client, auth_headers, csrf_headers, network["me"], {"subject": "Calculus"})
+
+    assert r.status_code == 200
+    notified = {n.user_id for n in Notification.query.filter_by(notification_type="help_request")}
+    assert {args[0] for args in push_jobs} == notified and notified, "one queued push per notified user"
+    # plain values only: never the device token
+    assert all("tok-" not in repr(args) for args in push_jobs)
+
+
+def test_no_notifications_or_push_when_commit_fails(client, network, auth_headers, csrf_headers, monkeypatch, push_jobs):
+    sent = push_jobs
     for u in (network["strong"], network["studying"]):
         u.fcm_token = "tok-%d" % u.id
     db.session.commit()

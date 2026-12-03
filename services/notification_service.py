@@ -209,6 +209,29 @@ def _queue_push(user_id: int, notification: Notification) -> None:
     session.info.setdefault(_PENDING_PUSHES_KEY, []).append((transaction, user_id, payload))
 
 
+def _enqueue_push(user_id: int, payload: dict) -> None:
+    """
+    Hand a committed notification to the push worker. No-op unless Firebase is
+    configured in this process. Carries plain values only (no token), never
+    blocks the request on Firebase and never raises into the caller.
+    """
+    try:
+        from services.push_notifications import PushNotificationService
+        if not PushNotificationService.is_enabled():
+            return
+        from services.job_queue import push_queue
+        from services.jobs.job_specs import PUSH_DELIVERY_RETRY
+        from services.jobs.push_jobs import deliver_push_notification_job
+        push_queue.enqueue(
+            deliver_push_notification_job,
+            user_id, payload["title"], payload["body"], payload["link"],
+            payload["type"], payload["id"],
+            retry=PUSH_DELIVERY_RETRY,
+        )
+    except Exception as exc:
+        logger.warning(f"Push enqueue failed (non-critical): {exc}")
+
+
 @event.listens_for(Session, "after_commit")
 def _send_queued_pushes(session) -> None:
     # SQLAlchemy also fires after_commit when a SAVEPOINT is released; that is
@@ -217,6 +240,7 @@ def _send_queued_pushes(session) -> None:
         return
     for _transaction, user_id, payload in session.info.pop(_PENDING_PUSHES_KEY, ()):
         _emit(user_id, payload)
+        _enqueue_push(user_id, payload)
 
 
 @event.listens_for(Session, "after_soft_rollback")

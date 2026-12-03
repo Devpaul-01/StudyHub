@@ -259,25 +259,11 @@ def broadcast_help_request(current_user):
         if targets:
             notif_title = f"{current_user.name} needs help!"
             notif_body = f"Help needed with {subject}"
-            fcm_tokens = [u.fcm_token for u in targets if u.fcm_token]
             target_ids = [u.id for u in targets]
 
+            # Each notify() queues its own push for the worker after this commit
+            # (notification_service), so nothing here talks to Firebase.
             def _notify_targets():
-                if fcm_tokens:
-                    try:
-                        from services.push_notifications import PushNotificationService
-                        PushNotificationService.send_multicast(
-                            fcm_tokens, notif_title, notif_body,
-                            {
-                                'type': 'help_request',
-                                'help_request_id': str(help_request_id),
-                                'requester_id': str(current_user.id),
-                                'requester_name': current_user.name,
-                                'subject': subject,
-                            }
-                        )
-                    except Exception as push_err:
-                        current_app.logger.warning(f"Push failed (non-critical): {push_err}")
                 for uid in target_ids:
                     notification_service.notify(
                         user_id=uid,
@@ -435,24 +421,7 @@ def volunteer_for_help(current_user, request_id):
         notif_body = f"They volunteered to help with {subject}"
 
         def _after_commit():
-            requester = User.query.get(requester_id)
-            if requester and requester.fcm_token:
-                try:
-                    from services.push_notifications import PushNotificationService
-                    PushNotificationService.send_notification(
-                        requester.fcm_token,
-                        notif_title,
-                        notif_body,
-                        data={
-                            'type': 'help_volunteer',
-                            'help_request_id': str(request_id),
-                            'volunteer_id': str(current_user.id),
-                            'volunteer_name': current_user.name
-                        }
-                    )
-                except Exception as push_err:
-                    current_app.logger.warning(f"Push failed (non-critical): {push_err}")
-
+            # The push for this notification is queued by notify() for the worker.
             notification_service.notify(
                 user_id=requester_id,
                 title=notif_title,

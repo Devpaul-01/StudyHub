@@ -35,6 +35,7 @@ from extensions import redis_client
 # job that queue is expected to run — see BACKGROUND_JOBS.md §3 for why
 # each number was picked.
 EMAIL_JOB_TIMEOUT_SECONDS = 30          # SMTP send, generous vs. realistic send time
+PUSH_JOB_TIMEOUT_SECONDS = 30           # one FCM call
 MAINTENANCE_JOB_TIMEOUT_SECONDS = 600   # batched DB scan/delete, see BACKGROUND_JOBS.md §3.2 batch sizing
 
 # FIX: extensions.redis_client is None whenever Redis is unreachable at
@@ -80,6 +81,12 @@ email_queue = Queue(
     "sh:1:rq:email",
     connection=_queue_connection,
     default_timeout=EMAIL_JOB_TIMEOUT_SECONDS,
+)
+
+push_queue = Queue(
+    "sh:1:rq:push",
+    connection=_queue_connection,
+    default_timeout=PUSH_JOB_TIMEOUT_SECONDS,
 )
 
 maintenance_queue = Queue(
