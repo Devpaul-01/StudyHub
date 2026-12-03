@@ -3,6 +3,7 @@
  * Generates HTML for conversations, messages, and UI components
  */
 
+import { escapeHtml } from '../core/escape.js';
 import { getReactionEmoji, getResourceIcon } from './message.constants.js';
 import { formatFileSize, formatMessageTime, formatConversationTime } from './message.utils.js';
 
@@ -450,17 +451,6 @@ export function conversationHeaderTemplate(partner, isOnline) {
 /**
  * Escape HTML to prevent XSS
  */
-function escapeHtml(text) {
-  // Escapes quotes as well, so the result is safe in text *and* attribute
-  // context (the DOM-based variant left " and ' untouched).
-  return String(text ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
 /**
  * Only allow URLs that are safe to put in src/href: http(s), blob:, image
  * data URIs and same-site paths. Anything else (javascript:, data:text/html,

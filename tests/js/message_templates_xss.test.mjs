@@ -10,14 +10,17 @@ import { pathToFileURL } from 'node:url';
 // The browser modules are plain .js ES modules without a package "type".
 // Copy them to a temp dir as .mjs (rewriting relative imports) so Node can
 // load the *real* templates, not a stub.
-const SRC = path.resolve(import.meta.dirname, '../../static/js/message');
+const JS = path.resolve(import.meta.dirname, '../../static/js');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'msg-tpl-'));
-for (const name of ['message.templates', 'message.constants', 'message.utils']) {
-  const code = fs.readFileSync(path.join(SRC, `${name}.js`), 'utf8')
-    .replace(/(from\s+['"]\.\/message\.[a-z]+)\.js(['"])/g, '$1.mjs$2');
-  fs.writeFileSync(path.join(tmp, `${name}.mjs`), code);
-}
-const { messageTemplate } = await import(pathToFileURL(path.join(tmp, 'message.templates.mjs')).href);
+fs.mkdirSync(path.join(tmp, 'message'));
+fs.mkdirSync(path.join(tmp, 'core'));
+const copy = (rel) => {
+  const code = fs.readFileSync(path.join(JS, `${rel}.js`), 'utf8')
+    .replace(/(from\s+['"][./]+[A-Za-z./]*?)\.js(['"])/g, '$1.mjs$2');
+  fs.writeFileSync(path.join(tmp, `${rel}.mjs`), code);
+};
+['message/message.templates', 'message/message.constants', 'message/message.utils', 'core/escape'].forEach(copy);
+const { messageTemplate } = await import(pathToFileURL(path.join(tmp, 'message/message.templates.mjs')).href);
 
 const evil = {
   id: 5, sender_id: 2, body: '<b>hi</b>', status: 'sent', sent_at: 't',
