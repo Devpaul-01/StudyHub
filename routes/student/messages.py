@@ -25,7 +25,7 @@ was not touched further this phase.
 from __future__ import annotations
 
 from flask import Blueprint, request, jsonify, current_app
-from sqlalchemy import or_, and_, func, desc, case
+from sqlalchemy import or_, and_, func, desc, case, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
 from werkzeug.utils import secure_filename
@@ -1086,8 +1086,13 @@ def get_unread_count(current_user):
 
 
 
+def _escape_like(value: str) -> str:
+    """Escape LIKE wildcards so '%' and '_' in a query match literally."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 @messages_bp.route("/messages/search", methods=["GET"])
-@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=ip_key)
+@limiter.limit(RateLimitTier.BURST_OK, key_func=user_or_ip_key)
 @token_required
 def search_messages(current_user):
     """
@@ -1100,22 +1105,40 @@ def search_messages(current_user):
     try:
         query_str = request.args.get("q", "").strip()
         partner_id = request.args.get("partner_id", type=int)
-        
+
         if not query_str:
-            return error_response("Search query required")
-        
-        # Base query
-        query = Message.query.filter(
+            return error_response("Search query required", 422)
+        if len(query_str) > 100:
+            return error_response("Search query too long (max 100 characters)", 422)
+
+        pattern = f"%{_escape_like(query_str)}%"
+
+        # Only what the searcher can still see: messages they deleted for
+        # themselves, cleared, or that were deleted for everyone must not be
+        # searchable, and neither may messages with people they are no
+        # longer connected to (history is not viewable either).
+        visible = and_(
+            Message.is_deleted.is_(False),
             or_(
-                Message.sender_id == current_user.id,
-                Message.receiver_id == current_user.id
+                and_(Message.sender_id == current_user.id, Message.deleted_by_sender.is_(False)),
+                and_(Message.receiver_id == current_user.id, Message.deleted_by_receiver.is_(False)),
             ),
-            or_(
-                Message.subject.ilike(f"%{query_str}%"),
-                Message.body.ilike(f"%{query_str}%")
-            )
         )
-        
+        partner_case = case(
+            (Message.sender_id == current_user.id, Message.receiver_id),
+            else_=Message.sender_id,
+        )
+        connected_partner_ids = dms._accepted_partner_ids(current_user.id)
+
+        query = Message.query.filter(
+            visible,
+            partner_case.in_(select(connected_partner_ids.c[0])),
+            or_(
+                Message.subject.ilike(pattern, escape="\\"),
+                Message.body.ilike(pattern, escape="\\"),
+            ),
+        )
+
         # Filter by partner if specified
         if partner_id:
             query = query.filter(
@@ -1154,7 +1177,7 @@ def search_messages(current_user):
                     "name": partner.name
                 } if partner else None,
                 "subject": msg.subject,
-                "body": msg.body[:200],
+                "body": (msg.body or "")[:200],
                 "sent_at": _utc_iso(msg.sent_at),
                 "from_me": msg.sender_id == current_user.id
             })
