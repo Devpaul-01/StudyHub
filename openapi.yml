@@ -6257,12 +6257,19 @@ paths:
   /student/profile/notifications/all:
     get:
       tags: [Notifications]
-      summary: List notifications
+      summary: List notifications (cursor-paginated, newest first)
+      description: |
+        One page of the caller's notifications. Pass the previous response's `next_cursor`
+        as `before_id` to get the next page. `unread_count` is the total number of unread
+        notifications (not just this page).
       parameters:
-        - $ref: '#/components/parameters/PageParam'
-        - { name: per_page, in: query, schema: { type: integer, default: 20, maximum: 50 } }
+        - { name: limit, in: query, schema: { type: integer, default: 50, minimum: 1, maximum: 100 } }
+        - { name: before_id, in: query, description: "Cursor: only notifications older than this one (an id of one of the caller's notifications).", schema: { type: integer } }
         - { name: unread_only, in: query, schema: { type: boolean, default: false } }
-        - { name: type, in: query, schema: { type: string } }
+        - name: type
+          in: query
+          description: "A filter chip (engagements, mentions, connections, threads, homework, badges) or an exact notification type. See services/notification_types.py."
+          schema: { type: string }
       responses:
         '200':
           description: OK.
@@ -6276,13 +6283,50 @@ paths:
                     type: object
                     properties:
                       notifications: { type: array, items: { $ref: '#/components/schemas/Notification' } }
-                      pagination: { $ref: '#/components/schemas/Pagination' }
+                      count: { type: integer, description: "Number of notifications in this page." }
+                      has_more: { type: boolean }
+                      next_cursor: { type: integer, nullable: true }
                       unread_count: { type: integer }
+                      enable_notification: { type: boolean }
+                      enable_notification_sound: { type: boolean }
+        '400':
+          description: Malformed `limit` or `before_id`, or a cursor that is not one of the caller's notifications.
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /student/profile/notifications/unread-count:
+    get:
+      tags: [Notifications]
+      summary: Number of unread notifications (for badges)
+      description: A count-only alternative to listing, backed by an indexed COUNT(*).
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, enum: [success] }
+                  data:
+                    type: object
+                    properties:
+                      unread_count: { type: integer }
+                      enable_notification_sound: { type: boolean, description: "Whether live notifications should play a sound." }
 
   /student/profile/notifications/mark-all-read:
     post:
       tags: [Notifications]
-      summary: Mark all notifications as read
+      summary: Mark notifications as read
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                type: { type: string, description: "Only mark this filter chip / type." }
+                before_date: { type: string, format: date-time }
       responses:
         '200':
           description: OK.
@@ -6293,12 +6337,13 @@ paths:
                 properties:
                   status: { type: string, enum: [success] }
                   message: { type: string }
-                  data: { type: object, properties: { updated_count: { type: integer } } }
+                  data: { type: object, properties: { marked_count: { type: integer } } }
 
   /student/profile/notifications/{notification_id}/mark-read:
     post:
       tags: [Notifications]
       summary: Mark one notification as read
+      description: Idempotent. Marking an already-read notification succeeds with a message saying so.
       parameters: [{ name: notification_id, in: path, required: true, schema: { type: integer } }]
       responses:
         '200':
@@ -6326,7 +6371,10 @@ paths:
   /student/profile/notifications/delete-all:
     delete:
       tags: [Notifications]
-      summary: Delete all notifications
+      summary: Delete notifications
+      parameters:
+        - { name: type, in: query, schema: { type: string } }
+        - { name: read_only, in: query, schema: { type: boolean, default: false } }
       responses:
         '200':
           description: OK.
@@ -6340,43 +6388,43 @@ paths:
                   data: { type: object, properties: { deleted_count: { type: integer } } }
 
   /student/profile/notifications/settings:
-    get:
-      tags: [Notifications]
-      summary: Get notification preferences
-      responses:
-        '200':
-          description: OK.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  status: { type: string, enum: [success] }
-                  data:
-                    type: object
-                    properties:
-                      email_notifications: { type: boolean }
-                      push_notifications: { type: boolean }
-                      notification_types:
-                        type: object
-                        additionalProperties: { type: boolean }
     post:
       tags: [Notifications]
-      summary: Toggle a notification setting
+      summary: Change a notification setting
+      description: |
+        Sets `setting` to `value`. This is idempotent: repeating the same request leaves the
+        same state. If `value` is omitted the setting is flipped (kept for older clients).
+        `enable_notification` is enforced when notifications are created: when it is off, nothing
+        new is stored or pushed (existing notifications stay visible).
       requestBody:
+        required: true
         content:
           application/json:
             schema:
               type: object
               required: [setting]
               properties:
-                setting: { type: string, enum: [enable_notification, enable_notification_sound], description: "The named setting is toggled (flipped), not set to a supplied value." }
+                setting: { type: string, enum: [enable_notification, enable_notification_sound] }
+                value: { type: boolean, description: "The state to set. Must be a JSON boolean." }
       responses:
         '200':
           description: Updated.
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/SuccessEnvelope' }
+              schema:
+                type: object
+                properties:
+                  status: { type: string, enum: [success] }
+                  message: { type: string }
+                  data:
+                    type: object
+                    properties:
+                      setting: { type: string }
+                      previous_value: { type: boolean }
+                      new_value: { type: boolean }
+                      all_settings: { type: object, additionalProperties: { type: boolean } }
+        '400':
+          description: Unknown setting name, or `value` is not a boolean.
 
   /student/leaderboard/global:
     get:

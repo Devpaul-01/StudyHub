@@ -1503,25 +1503,34 @@ Your recent search queries — view, save one, or clear all. **Auth:** required.
 
 ## Notifications
 
-### `GET /student/profile/notifications/all?page=1&per_page=20&unread_only=false&type=...`
-**Auth:** required.
+### `GET /student/profile/notifications/all?limit=50&before_id=...&unread_only=false&type=...`
+One page of your notifications, newest first (`limit` 1-100, default 50). The response carries
+`has_more` and `next_cursor`: pass `next_cursor` as `before_id` to fetch the next page. `type` is a
+filter chip (`engagements`, `mentions`, `connections`, `threads`, `homework`, `badges`) or an exact
+notification type. `unread_count` is your total unread count, not just this page's. A malformed
+`limit`/`before_id`, or a cursor that is not one of your notifications, is a **400**. **Auth:** required.
+
+### `GET /student/profile/notifications/unread-count`
+Just `{ "unread_count": n, "enable_notification_sound": bool }`, for badges. **Auth:** required.
 
 ### `POST /student/profile/notifications/mark-all-read`
-**Auth:** required.
+Optional body `{ "type": "...", "before_date": "..." }`. Returns `marked_count`. **Auth:** required.
 
 ### `POST /student/profile/notifications/{notification_id}/mark-read`
-**Auth:** required.
+Idempotent. Unknown or someone else's notification is a **404**. **Auth:** required.
 
 ### `DELETE /student/profile/notifications/{notification_id}`
-**Auth:** required.
+Unknown or someone else's notification is a **404**. **Auth:** required.
 
-### `DELETE /student/profile/notifications/delete-all`
-**Auth:** required.
+### `DELETE /student/profile/notifications/delete-all?type=...&read_only=false`
+Returns `deleted_count`. **Auth:** required.
 
-### `GET /student/profile/notifications/settings` / `POST /student/profile/notifications/settings`
-`GET` returns your settings (`enable_notification`, `notification_category`, ...). `POST` **toggles**
-one named setting rather than assigning a value: `{ "setting": "enable_notification" }` or
-`{ "setting": "enable_notification_sound" }`; any other name is a **400**. **Auth:** required.
+### `POST /student/profile/notifications/settings`
+`{ "setting": "enable_notification" | "enable_notification_sound", "value": true|false }` sets the
+setting; repeating the request is harmless. Omitting `value` flips it (older clients). A non-boolean
+`value` or any other setting name is a **400**. `enable_notification` is applied when notifications are
+*created*: while it is off nothing new is stored or pushed, and existing notifications stay visible.
+(There is no `GET` for settings; `GET .../all` returns the two values.) **Auth:** required.
 
 ---
 
