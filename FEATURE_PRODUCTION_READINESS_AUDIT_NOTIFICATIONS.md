@@ -4,6 +4,8 @@
 
 **Repository:** `Devpaul-01/StudyHub` — audited at commit `d41565a` (2026-11-22, "Merge branch 'main' into fix/auth-onboarding-audit"), cloned 2026-11-23
 **Scope:** The notification feature only — in-app notifications (DB + REST), real-time delivery (Socket.IO), the Redis unread counter, notification settings, filter UI, and the FCM push channel. Other systems were read only where notifications depend on them.
+> **Status: every finding has been addressed on the branch `fix/notifications-production-readiness`. See [§11 Resolution status](#11-resolution-status) at the end of this document for what was done, the decisions taken for the open questions, and what remains.** The rest of this document is the original audit and is left unchanged as the record of what was found.
+
 **Nothing in the repository was modified** except adding this report. All experiments ran in a throw-away copy outside the repo (see §0.2).
 
 ---
@@ -739,3 +741,69 @@ Q1–Q17 above. The ones that block implementation start are **Q1, Q2, Q4, Q6, Q
 ---
 
 *End of report. No application source files were changed during this audit; the only repository change is this file.*
+
+---
+
+## 11. Resolution status
+
+This section was added after the audit. Everything above is the original investigation.
+
+### 11.1 Findings
+
+| ID | Status | What was done |
+|---|---|---|
+| NOTIF-01 | **Fixed** | Card content is escaped; links are validated as same-origin paths on the client (render and navigate) and in `notify()`. Node tests cover hostile payloads, attribute breakout and bad links (5 of 7 fail against the old template). |
+| NOTIF-02 | **Fixed** | One mention implementation, `sync_thread_mentions()`: members only, through `notify()`, body names the thread and never quotes the message. |
+| NOTIF-03 | **Fixed** | The live nav item has a badge; every badge is `[data-notification-badge]`; `utils.js` owns the count; it is fetched at startup and on every socket connect. |
+| NOTIF-04 | **Fixed in code; needs your credentials to deliver** | `initialize()` restored; Firebase web config comes from the environment and is injected into the page and service worker; the toggle is hidden unless configured. Not testable end to end here (no Firebase project). |
+| NOTIF-05 | **Fixed** | The setting is enforced when notifications are created; history stays visible and `unread_count` is truthful. |
+| NOTIF-06 | **Fixed** | Edits diff the `Mention` rows and notify only newly mentioned members. |
+| NOTIF-07 | **Fixed** | `GET /profile/notifications/unread-count`; shell, base template and the API wrapper use it. |
+| NOTIF-08 | **Fixed (Option A)** | The Redis unread counter was removed; the count is an indexed `COUNT(*)`. mark-read is one conditional `UPDATE`, delete one `DELETE` with a row count. |
+| NOTIF-09 | **Resolved by `main`** | The per-user key (token decoded in the key function) already landed on `main` with the profile work, so my copy was dropped in the rebase. |
+| NOTIF-10 | **Fixed** | `notify()` derives a working link from `related_type`/`related_id` (posts, comments, threads, profiles, help requests, app home). Broken hard-coded links removed; a test checks every target is a registered route. |
+| NOTIF-11 | **Fixed** | `services/notification_types.py` is the single registry; tests fail if a producer emits an unregistered type, a type has no producer, or the frontend chips drift. |
+| NOTIF-12 | **Fixed except homework** | `notify(actor_id=...)` skips recipients who blocked the actor; all producers outside homework pass it. See 11.3. |
+| NOTIF-13 | **Fixed** | `actor_id` is stored; comment likes use `dedupe=True`. |
+| NOTIF-14 | **Fixed** | Cursor pagination (`limit`, `before_id`, `has_more`, `next_cursor`) with "Load more" in the UI, and a daily retention job (read > 60 days, unread > 365, per-user cap 1000). |
+| NOTIF-15 | **Fixed** | Latest request wins instead of dropping new ones. |
+| NOTIF-16 | **Fixed** | Pushes are queued on the session and sent only after the outermost commit (savepoint-aware); duplicates ignored; refetch on every (re)connect. |
+| NOTIF-17 | **Fixed** | Token binding and clearing on logout came from `main`. Added: worker-side delivery after commit, dead-token pruning, data-only messages that open the notification's own link, and removal of the in-request multicast. |
+| NOTIF-18 | **Fixed** | Deleting an unread card lowers the badge. |
+| NOTIF-19 | **Fixed** | Settings take an explicit boolean `value` (omitting it still flips); the row is locked; one toast. |
+| NOTIF-20 | **Fixed** | `GET .../settings` and the three unimplemented keys removed; the sound setting now plays a Web Audio chime. |
+| NOTIF-21 | **Fixed** | 404 for missing/foreign rows, 500 for unexpected failures, 400 for validation. |
+| NOTIF-22 | **Fixed in code; verify on real data** | Composite `(user_id, is_read, created_at)` index and `NOT NULL` type via an idempotent Alembic migration. Run `EXPLAIN` on production-sized data to confirm the plan. |
+| NOTIF-23 | **Fixed** | Socket.IO origins follow `CORS_ALLOWED_ORIGINS`. The CSP header came from `main`. |
+| NOTIF-24 | **Fixed** | Followers get `post_follow_comment` / `post_follow_solution` notifications (own flags respected, bounded fan-out). |
+
+Also removed as dead (see §5): the unused `feed.html` template, the duplicate root `notification.css`, the eight unused push helpers, `getUnreadCount`'s old target, and `PostFollow.notify_on_comment` is now used rather than dead.
+
+### 11.2 Decisions taken for the open questions
+
+| Q | Decision |
+|---|---|
+| Q1 | Suppress at creation; existing history stays visible. |
+| Q2 | Option A: remove the Redis counter. |
+| Q3 | Read 60 days, unread 365 days, newest 1000 per user. |
+| Q4 | Finish push (worker delivery, env config), hidden unless configured. |
+| Q5 | Links derived server-side to existing routes; help requests use `main`'s `/student/connections/help/<id>`. |
+| Q6 | Suppress notifications from users the recipient blocked; already-delivered ones are left alone. |
+| Q7 | Members only; body names the thread and never quotes the message. |
+| Q8 | On edit, notify only newly added mentions. |
+| Q9 | Comment likes notify once per (actor, comment); comments always notify. |
+| Q10 | The Messages chip is removed (no producer); a Homework chip is added; `thread_mention` is under Mentions. |
+| Q11 | Sound implemented; category/email/frequency removed. |
+| Q12 | `main`'s CSP kept; the fix is output escaping. |
+| Q13 | Output escaping only; stored values were not rewritten. |
+| Q14 | Not confirmed (needs your deployment config). |
+| Q15 | Implemented follower notifications. |
+| Q16 | Backward compatible: `value` optional. |
+| Q17 | Removed `feed.html` and the root `notification.css` (re-checked against current `main`: unreferenced). |
+
+### 11.3 What remains or needs your attention
+
+1. **Homework notifications do not pass `actor_id`**, so users who blocked someone can still receive homework-related notifications from them. `fix/homework-production-readiness` rewrites that code and the two `notify_homework_*` templates; changing them here would conflict. Add `actor_id` after that branch merges.
+2. **Merging `fix/homework-production-readiness` will need attention**: it edits `notification_service.py` and carries a migration whose parent (`b17c0a9d2e41`) is no longer the head, so it will create a second Alembic head. A test (`test_the_migration_history_has_a_single_head`) will flag it.
+3. **Deploying**: run the migration; make sure the worker listens on the new `push_queue` (it does by default); set the `FIREBASE_*` variables on both the web app and the worker if you want push.
+4. **Not verified here**: a real browser, PostgreSQL, a multi-instance run, and real Firebase/Redis. Behaviour that depends on them is covered by unit and integration tests on SQLite/fakeredis only.
