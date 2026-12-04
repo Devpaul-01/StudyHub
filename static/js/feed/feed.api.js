@@ -160,8 +160,17 @@ export async function setBookmark(postId, on, opts = {}) {
 // Reactions & interactions
 // ---------------------------------------------------------------------------
 
-export async function toggleReactions(postId, reaction) {
-  return await api.post(`/posts/${postId}/react`, { reaction });
+// Idempotent like state: PUT => liked, DELETE => not liked. The response
+// carries the authoritative { liked, count } so a stale UI can never invert it.
+export async function setPostLike(postId, liked) {
+  return liked
+    ? await api.put(`/posts/${postId}/like`, {})
+    : await api.delete(`/posts/${postId}/like`);
+}
+
+// Legacy toggle (kept for callers that cannot know the desired state).
+export async function toggleReactions(postId) {
+  return await api.post(`/posts/${postId}/react`, {});
 }
 
 export async function reactToPost(postId, reactionType) {

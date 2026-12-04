@@ -2192,15 +2192,15 @@ export async function toggleReactions(postId, newType = 'like', event, container
   }
 
   try {
-    const response = await feedApi.toggleReactions(postId, newType);
+    const response = await feedApi.setPostLike(postId, !wasReacted);
 
     if (!response || response.status !== 'success') {
       throw new Error(response?.message || 'Request failed');
     }
 
     const backendCount   = response.data?.count   ?? 0;
-    const backendReacted = typeof response.data?.reacted === 'boolean'
-    ? response.data.reacted
+    const backendReacted = typeof response.data?.liked === 'boolean'
+    ? response.data.liked
     : !wasReacted; // trust the optimistic state if API omits the field
 
     // Settle to backend truth
