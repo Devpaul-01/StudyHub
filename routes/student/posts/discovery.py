@@ -352,7 +352,7 @@ def get_posts_by_tag(current_user, tag):
 
     except Exception as e:
         current_app.logger.error(f"Get posts by tag error: ", exc_info=True)
-        return error_response("Failed to load posts by tag")
+        return error_response("Failed to load posts by tag", 500)
 
 
 
@@ -404,6 +404,6 @@ def popular_tags(current_user):
         return jsonify({"status": "success", "data": dict(sorted_tags[:50])})
     except Exception as e:
         current_app.logger.error("Get tags error", exc_info=True)
-        return error_response("Failed to load trending tags")
+        return error_response("Failed to load trending tags", 500)
             
 
