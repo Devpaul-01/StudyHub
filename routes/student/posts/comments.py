@@ -40,6 +40,9 @@ from routes.student.helpers import (
     save_file, ALLOWED_IMAGE_EXT, ALLOWED_DOCUMENT_EXT
 )
 
+from sqlalchemy.exc import IntegrityError
+from services.counter_service import bump
+from models import Notification
 from services.post_validation import clean_text, clean_resources, COMMENT_TEXT_MAX
 from services.post_service import (
     extract_public_id,
@@ -99,10 +102,13 @@ def unmark_solution(current_user, post_id):  # Changed from mark_solution
         if not comment or comment.post_id != post_id:
             return error_response("Comment not found or doesn't belong to this post", 404)
         
+        if not comment.is_solution:
+            return error_response("This comment is not the solution", 400)
+
         # Unmark solution
         comment.is_solution = False
         post.is_solved = False
-        post.solved_at = None  # Add this
+        post.solved_at = None
         
         db.session.commit()
         return success_response("Comment unmarked as solution successfully")
@@ -142,15 +148,26 @@ def mark_solution(current_user, post_id):
         if not comment or comment.post_id != post_id:
             return error_response("Comment not found or doesn't belong to this post", 404)
         
-        # ✅ UNMARK old solution (if exists)
-        old_solution = Comment.query.filter_by(
-            post_id=post_id,
-            is_solution=True
-        ).first()
-        
-        if old_solution and old_solution.id != comment_id:
-            old_solution.is_solution = False
-            logger.info(f"Unmarked old solution: Comment {old_solution.id}")
+        if comment.is_deleted:
+            return error_response("Cannot mark a deleted comment as the solution")
+
+        # Idempotent: re-marking the current solution changes nothing (and must
+        # not re-notify).
+        if comment.is_solution and post.is_solved:
+            return success_response(
+                "Post marked as solved",
+                data={
+                    "solved_at": post.solved_at.isoformat() if post.solved_at else None,
+                    "solution_comment_id": comment_id
+                }
+            )
+
+        # ✅ UNMARK any other solution (single UPDATE; also repairs duplicates)
+        Comment.query.filter(
+            Comment.post_id == post_id,
+            Comment.is_solution.is_(True),
+            Comment.id != comment_id,
+        ).update({"is_solution": False}, synchronize_session=False)
         
         # Mark new solution
         comment.is_solution = True
@@ -183,7 +200,7 @@ def mark_solution(current_user, post_id):
             # already-committed state each call leaves behind instead of
             # pretending they're still part of one pending transaction.
             from services import badge_service
-            for badge_name in ("Problem Solver", "Genius"):
+            for badge_name in (("Problem Solver", "Genius") if reputation_result is not None else ()):
                 awarded_badge = badge_service.check_and_award_badge(commenter.id, badge_name)
                 if awarded_badge is not None:
                     record_live_activity(
@@ -200,14 +217,15 @@ def mark_solution(current_user, post_id):
             # AUDIT ENG-3 FIX: migrated off a direct Notification(...)
             # construction to notification_service.notify() — same
             # fields, same values, unchanged behavior otherwise.
-            notification_service.notify(
-                user_id=commenter.id,
-                title="Your answer was marked as the solution!",
-                body=f'"{post.title}" (+15 reputation)',
-                notification_type="solution_accepted",
-                related_type="post",
-                related_id=post_id,
-            )
+            if reputation_result is not None:  # first time only
+                notification_service.notify(
+                    user_id=commenter.id,
+                    title="Your answer was marked as the solution!",
+                    body=f'"{post.title}" (+15 reputation)',
+                    notification_type="solution_accepted",
+                    related_type="post",
+                    related_id=post_id,
+                )
         
         db.session.commit()
 
@@ -260,42 +278,53 @@ def like_comment(current_user, comment_id):
         post = Post.query.get(comment.post_id)
         if post and post.is_locked:
             return error_response("Post is locked")
+
+        def _count():
+            return Comment.query.with_entities(Comment.likes_count).filter_by(id=comment_id).scalar() or 0
+
         existing = CommentLike.query.filter_by(student_id=current_user.id, comment_id=comment_id).first()
         if existing:
-            # Unlike
-            db.session.delete(existing)
-            comment.likes_count = max(0, comment.likes_count - 1)
+            # Unlike. Only the request that actually removed the row moves the counter.
+            removed = CommentLike.query.filter_by(id=existing.id).delete(synchronize_session=False)
+            if removed:
+                bump(comment, "likes_count", -1)
             db.session.commit()
-            return success_response("Comment unliked", data={"liked": False, "count": comment.likes_count})
-            
-        else:
-            # Like
-            new_like = CommentLike(
-                comment_id=comment_id,
-                student_id=current_user.id
-            )
-            db.session.add(new_like)
-            comment.likes_count += 1
-            
-            # Notify comment author
-            if comment.student_id != current_user.id:
-                # AUDIT ENG-3 FIX: migrated off a direct Notification(...)
-                # construction to notification_service.notify() — same
-                # fields, same values, unchanged behavior otherwise.
+            return success_response("Comment unliked", data={"liked": False, "count": _count()})
+
+        # Like. The unique constraint decides the winner of concurrent requests.
+        try:
+            db.session.add(CommentLike(comment_id=comment_id, student_id=current_user.id))
+            db.session.flush()
+        except IntegrityError:
+            db.session.rollback()
+            return success_response("Comment liked", data={"liked": True, "count": _count()})
+
+        bump(comment, "likes_count", 1)
+
+        # Notify the comment author once per liker (like -> unlike -> like must
+        # not notify again).
+        if comment.student_id != current_user.id:
+            title = f"{current_user.name} liked your comment"
+            already_notified = Notification.query.filter_by(
+                user_id=comment.student_id, notification_type="like",
+                related_type="comment", related_id=comment_id, title=title,
+            ).first()
+            if not already_notified:
                 notification_service.notify(
                     user_id=comment.student_id,
-                    title=f"{current_user.name} liked your comment",
+                    title=title,
                     body="",
                     notification_type="like",
                     related_type="comment",
                     related_id=comment_id,
                 )
         db.session.commit()
-        return success_response("Comment liked", data={"liked": True, "count": comment.likes_count})
+        return success_response("Comment liked", data={"liked": True, "count": _count()})
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Comment like error: ", exc_info=True)
-        return error_response("Failed to like comment", 500)    
+        return error_response("Failed to like comment", 500)
+
 
 @posts_comments_bp.route("/comments/<int:comment_id>/mark-helpful", methods=["POST"])
 @limiter.limit(RateLimitTier.BURST_OK, key_func=user_or_ip_key)
@@ -323,69 +352,41 @@ def mark_comment_helpful(current_user, comment_id):
             comment_id=comment_id,
             user_id=current_user.id
         ).first()
-        
-        
-    
-  
-        
-        if existing:
-            db.session.delete(existing)
-            if comment.helpful_count > 0:
-                comment.helpful_count -= 1
-
-            # AUDIT §5 FIX (helpful-count behavior): decrement the comment
-            # AUTHOR's total_helpful/total_helps_received to stay consistent
-            # with the underlying CommentHelpfulMark record being removed
-            # here. Symmetric with comment.helpful_count's own floor-at-0
-            # guard above — this is a persisted, per-user aggregate (same
-            # category as comment.helpful_count, post.comments_count
-            # elsewhere in this file), not an ephemeral cache-style counter,
-            # so it's mutated via a normal ORM attribute assignment inside
-            # this same commit rather than a separate Redis counter — this
-            # matches the codebase's existing convention for persisted
-            # counters throughout this file, and requires no additional
-            # shared-state coordination to be correct across instances: the
-            # database's own row-level write serialization on the `users`
-            # row is what makes concurrent (un)marks land correctly, exactly
-            # as it already does for comment.helpful_count above.
-            author = User.query.get(comment.student_id)
-            if author:
-                if author.total_helpful > 0:
-                    author.total_helpful -= 1
-                if author.total_helps_received > 0:
-                    author.total_helps_received -= 1
-
-            db.session.commit()  # ← this line is missing!
-            return success_response("Comment unmarked helpful", data={"is_helpful": False, "count": comment.helpful_count})
-        
-        # Create mark
-        helpful_mark = CommentHelpfulMark(
-            comment_id=comment_id,
-            user_id=current_user.id,
-            marked_at=datetime.datetime.utcnow()
-        )
-        db.session.add(helpful_mark)
-        
-        # Increment count
-        comment.helpful_count += 1
-
-        # AUDIT §5 FIX (helpful-count behavior): increment the comment
-        # AUTHOR's (not the marker's) total_helpful/total_helps_received.
-        # The CommentHelpfulMark unique constraint on (comment_id, user_id)
-        # (models.py) is what already guarantees this branch can only be
-        # reached once per marker per comment — a second attempt by the
-        # same user hits the `existing` branch above instead — so this
-        # increment can never double-count for a single comment/marker
-        # pair, matching the "duplicate helpful actions cannot incorrectly
-        # increment it" requirement without any extra locking beyond what
-        # already protects comment.helpful_count on the line above.
         author = User.query.get(comment.student_id)
+
+        def _count():
+            return Comment.query.with_entities(Comment.helpful_count).filter_by(id=comment_id).scalar() or 0
+
+        if existing:
+            removed = CommentHelpfulMark.query.filter_by(id=existing.id).delete(synchronize_session=False)
+            if removed:
+                # Counters move atomically (clamped at 0) and only for the
+                # request that actually removed the mark.
+                bump(comment, "helpful_count", -1)
+                if author:
+                    bump(author, "total_helpful", -1)
+                    bump(author, "total_helps_received", -1)
+            db.session.commit()
+            return success_response("Comment unmarked helpful", data={"is_helpful": False, "count": _count()})
+
+        # Create mark. The (comment_id, user_id) unique constraint decides the
+        # winner of concurrent requests.
+        try:
+            db.session.add(CommentHelpfulMark(
+                comment_id=comment_id,
+                user_id=current_user.id,
+                marked_at=datetime.datetime.utcnow()
+            ))
+            db.session.flush()
+        except IntegrityError:
+            db.session.rollback()
+            return success_response("Comment marked as helpful", data={"is_helpful": True, "count": _count()})
+
+        bump(comment, "helpful_count", 1)
         if author:
-            author.total_helpful += 1
-            author.total_helps_received += 1
-        
-        db.session.commit()
-        
+            bump(author, "total_helpful", 1)
+            bump(author, "total_helps_received", 1)
+
         # ✅ Award reputation to commenter
         from routes.student.reputation import award_reputation
         # One payout per (comment, marker): mark/unmark/mark must not pay again.
@@ -393,19 +394,11 @@ def mark_comment_helpful(current_user, comment_id):
             comment.student_id, "comment_marked_helpful", "comment", comment_id,
             idempotency_key=f"helpful:{comment_id}:{current_user.id}",
         )
-
-        # Document 2 §5 fix: award_reputation() no longer commits internally
-        # (moved to services/reputation_service.py, which follows the
-        # "services don't commit" convention). This call site previously
-        # relied entirely on that internal commit — added explicitly here so
-        # the reputation change is actually persisted (this was a real,
-        # silent bug: without this, the point award and any level-up
-        # notification were computed in memory and never saved).
         db.session.commit()
-        
+
         return success_response(
             "Comment marked as helpful",
-            data={"is_helpful": True, "count": comment.helpful_count}
+            data={"is_helpful": True, "count": _count()}
         ), 201
         
     except Exception as e:
