@@ -42,6 +42,10 @@ from routes.student.helpers import (
     save_file, ALLOWED_IMAGE_EXT, ALLOWED_DOCUMENT_EXT
 )
 
+from services.post_validation import (
+    clean_title, clean_text, clean_post_type, clean_department,
+    clean_tags, clean_resources, clean_thread_settings, clean_bool,
+)
 from services.post_service import (
     extract_public_id,
     detect_and_create_mentions,
@@ -1076,72 +1080,32 @@ def create_post(current_user):
             return error_response(f"Rate limit exceeded: {spam_reason}", 429)
         
         # Get JSON data
-        data = request.get_json()
-        
+        data = request.get_json(silent=True)
+
         if not data:
             return error_response("No data provided")
-        
-        # Validation
-        title = data.get("title", "").strip()
-        
-        if not title:
-            return error_response("Title is required")
-        
-        if len(title) < 5:
-            return error_response("Title too short (minimum 5 characters)")
-        
-        if len(title) > 200:
-            return error_response("Title too long (maximum 200 characters)")
-        
-        text_content = data.get("text_content", "").strip()
-        post_type = data.get("post_type", "discussion")
-        
-        # Validate post type
-        valid_types = ["question", "discussion", "announcement", "resource", "problem"]
-        if post_type not in valid_types:
-            return error_response(f"Invalid post type. Must be one of: {', '.join(valid_types)}")
-        
-        # Get department from profile
-        profile = StudentProfile.query.filter_by(user_id=current_user.id).first()
-        department = data.get("department", profile.department if profile else None)
-        
-        # Parse tags
-        tags = data.get("tags", [])
-        if not isinstance(tags, list):
-            tags = []
-        
-        # Limit tags
-        tags = tags[:5]
-        
-        # Get resources (file URLs)
-        resources = data.get("resources", [])
-        if not isinstance(resources, list):
-            resources = []
-        
-        # ✅ VALIDATE resource structure
-        validated_resources = []
-        for resource in resources:
-            if isinstance(resource, dict) and "url" in resource:
-                # Ensure all required fields exist
-                validated_resources.append({
-                    "url": resource.get("url"),
-                    "type": resource.get("type", "document"),
-                    "filename": resource.get("filename", "file")
-                })
-            elif isinstance(resource, str):
-                # Legacy support: if just URL, convert to object
-                validated_resources.append({
-                    "url": resource,
-                    "type": "document",
-                    "filename": "file"
-                })
-        
-       
-        
+        if not isinstance(data, dict):
+            return error_response("Request body must be a JSON object")
+
+        # Validation (shared rules live in services/post_validation.py)
+        title = clean_title(data.get("title"))
+        text_content = clean_text(data.get("text_content"))
+        post_type = clean_post_type(data.get("post_type"))
+
+        # Department defaults to the profile's department
+        if "department" in data:
+            department = clean_department(data.get("department"))
+        else:
+            profile = StudentProfile.query.filter_by(user_id=current_user.id).first()
+            department = profile.department if profile else None
+
+        tags = clean_tags(data.get("tags", []))
+        validated_resources = clean_resources(data.get("resources", []))
+
         # Thread settings
-        thread_enabled = data.get("thread_enabled", False)
-        
-        
+        thread_enabled = clean_bool(data.get("thread_enabled", False), "thread_enabled")
+        thread_settings = clean_thread_settings(data) if thread_enabled else None
+
         # Create post
         new_post = Post(
             student_id=current_user.id,
@@ -1160,18 +1124,13 @@ def create_post(current_user):
         
         # Create thread if enabled
         if thread_enabled:
-            thread_title = data.get("thread_title", title)
-            thread_description = data.get("thread_description", "Study Discussion")
-            max_members = data.get("max_members")
-            requires_approval = data.get("requires_approval", False)
-            
             thread = Thread(
                 creator_id=current_user.id,
                 post_id=new_post.id,
-                title=thread_title,
-                description=thread_description,
-                max_members=max_members,
-                requires_approval=requires_approval
+                title=thread_settings["title"] or title,
+                description=thread_settings["description"] or "Study Discussion",
+                max_members=thread_settings["max_members"],
+                requires_approval=thread_settings["requires_approval"]
             )
             db.session.add(thread)
         
@@ -1407,21 +1366,21 @@ def edit_post(current_user, post_id):
         if post.student_id != current_user.id:
             return error_response("You can only edit your own posts", 403)
         
-        data = request.get_json()
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return error_response("Request body must be a JSON object")
         changes = []
         
         # Update title
         if "title" in data:
-            new_title = data["title"].strip()
-            if len(new_title) < 5:
-                return error_response("Title too short")
+            new_title = clean_title(data["title"])
             if new_title != post.title:
                 post.title = new_title
                 changes.append("title")
         
         # Update content
         if "text_content" in data:
-            new_content = data["text_content"].strip()
+            new_content = clean_text(data["text_content"])
             if new_content != post.text_content:
                 post.text_content = new_content
                 changes.append("content")
@@ -1441,10 +1400,8 @@ def edit_post(current_user, post_id):
         
         # Update tags
         if "tags" in data:
-            new_tags = data["tags"]
-            if isinstance(new_tags, list):
-                post.tags = new_tags[:5]
-                changes.append("tags")
+            post.tags = clean_tags(data["tags"])
+            changes.append("tags")
         
         # Update thread enabled (only if no threads exist yet)
         if "thread_enabled" in data:
@@ -1466,6 +1423,9 @@ def edit_post(current_user, post_id):
         else:
             return success_response("No changes made")
         
+    except ValueError as e:  # includes ValidationError from the validators
+        db.session.rollback()
+        return error_response(str(e))
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Edit post error: ", exc_info=True)
