@@ -74,20 +74,32 @@ def get_thread_messages(current_user, thread_id):
 
         before_id = request.args.get("before_id", type=int)
         after_id  = request.args.get("after_id",  type=int)
-        limit     = min(request.args.get("limit", 30, type=int), 50)
+        # TH-08/TH-29: a missing, non-numeric, zero or negative limit falls back
+        # to the default instead of reaching SQL (negative LIMIT is an error).
+        limit     = request.args.get("limit", 30, type=int)
+        limit     = 30 if (limit is None or limit < 1) else min(limit, 50)
 
         query = ThreadMessage.query.filter_by(thread_id=thread_id, is_deleted=False)
         if before_id:
             query = query.filter(ThreadMessage.id < before_id)
-        elif after_id:
-            query = query.filter(ThreadMessage.id > after_id)
-
-        raw_messages = query.order_by(ThreadMessage.id.desc()).limit(limit + 1).all()
-
-        has_more = len(raw_messages) > limit
-        if has_more:
+            raw_messages = query.order_by(ThreadMessage.id.desc()).limit(limit + 1).all()
+            has_more = len(raw_messages) > limit
             raw_messages = raw_messages[:limit]
-        raw_messages.reverse()
+            raw_messages.reverse()
+        elif after_id:
+            # TH-08: forward paging. The OLDEST messages after the cursor, in
+            # order, so a client that missed more than `limit` messages can walk
+            # forward page by page. (It used to return the newest page, leaving
+            # an unreachable gap.) has_more == more newer messages exist.
+            query = query.filter(ThreadMessage.id > after_id)
+            raw_messages = query.order_by(ThreadMessage.id.asc()).limit(limit + 1).all()
+            has_more = len(raw_messages) > limit
+            raw_messages = raw_messages[:limit]
+        else:
+            raw_messages = query.order_by(ThreadMessage.id.desc()).limit(limit + 1).all()
+            has_more = len(raw_messages) > limit
+            raw_messages = raw_messages[:limit]
+            raw_messages.reverse()
 
         sender_ids     = {m.sender_id for m in raw_messages}
         senders        = {u.id: u for u in User.query.filter(User.id.in_(sender_ids)).all()}
@@ -162,6 +174,10 @@ def get_thread_messages(current_user, thread_id):
                 "attachment_size": msg.attachment_size,
                 "reactions":       rxn_map.get(msg.id, {}),
                 "status":          getattr(msg, "status", "sent"),  # FIX: fallback for pre-migration rows
+                "thread_id":       msg.thread_id,
+                # Lets a client reconcile its own pending bubble with the stored
+                # message when it catches up after a reconnect (TH-08/TH-12).
+                "client_temp_id":  msg.client_msg_id if msg.sender_id == current_user.id else None,
                 "sent_at":         msg.sent_at.isoformat() + "Z",
                 "edited_at":       msg.edited_at.isoformat() + "Z" if msg.edited_at else None,
             }
@@ -183,7 +199,11 @@ def get_thread_messages(current_user, thread_id):
             m.sent_at > cutoff and m.sender_id != current_user.id
             for m in raw_messages
         )
-        if unread_in_page:
+        # Only a page that reaches the newest message counts as "read up to the
+        # latest": older-history pages and forward pages with more to come must
+        # not clear unread messages the user has not seen yet (TH-08/TH-18).
+        reaches_newest = (not before_id) and not (after_id and has_more)
+        if unread_in_page and reaches_newest:
             ThreadMember.query.filter_by(
                 thread_id=thread_id, student_id=current_user.id
             ).update(
@@ -198,6 +218,7 @@ def get_thread_messages(current_user, thread_id):
                 "messages":        messages_data,
                 "has_more":        has_more,
                 "oldest_id":       raw_messages[0].id if raw_messages else None,
+                "newest_id":       raw_messages[-1].id if raw_messages else None,
                 "pinned_messages": pinned_data
             }
         })

@@ -763,3 +763,64 @@ class TestIdempotentSends:
                             lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
         result = tms.create_thread_message(user_id=u.id, thread_id=t.id, text_content="stored")
         assert result.message.id and result.payload["id"] == result.message.id
+
+
+class TestHistoryPaging:
+    """TH-08: forward paging, limit handling and read side effects."""
+
+    def _seed(self, make_user, make_thread, make_thread_member, make_thread_message, n=6):
+        u, other = make_user(), make_user()
+        t = _thread(make_thread, make_thread_member, u, member_count=2)
+        make_thread_member(t, other)
+        ids = [make_thread_message(t, other, text_content=f"m{i}").id for i in range(1, n + 1)]
+        return u, t, ids
+
+    def test_after_id_returns_the_next_page_in_order(
+        self, client, db_session, make_user, make_thread, make_thread_member,
+        make_thread_message, auth_headers,
+    ):
+        u, t, ids = self._seed(make_user, make_thread, make_thread_member, make_thread_message)
+        r = client.get(f"{B}/{t.id}/messages?after_id={ids[0]}&limit=2", headers=auth_headers(u))
+        data = r.get_json()["data"]
+        assert [m["id"] for m in data["messages"]] == ids[1:3]       # not the newest page
+        assert data["has_more"] is True and data["newest_id"] == ids[2]
+        # walking forward reaches everything with no gap
+        seen, cursor = [], ids[0]
+        while True:
+            d = client.get(f"{B}/{t.id}/messages?after_id={cursor}&limit=2",
+                           headers=auth_headers(u)).get_json()["data"]
+            seen += [m["id"] for m in d["messages"]]
+            if not d["has_more"]:
+                break
+            cursor = d["messages"][-1]["id"]
+        assert seen == ids[1:]
+
+    def test_bad_limits_fall_back_to_the_default(
+        self, client, db_session, make_user, make_thread, make_thread_member,
+        make_thread_message, auth_headers,
+    ):
+        u, t, ids = self._seed(make_user, make_thread, make_thread_member, make_thread_message)
+        for bad in ("0", "-5", "abc"):
+            r = client.get(f"{B}/{t.id}/messages?limit={bad}", headers=auth_headers(u))
+            assert r.status_code == 200 and len(r.get_json()["data"]["messages"]) == len(ids)
+
+    def test_forward_page_with_more_to_come_does_not_mark_everything_read(
+        self, client, db_session, make_user, make_thread, make_thread_member,
+        make_thread_message, auth_headers,
+    ):
+        from models import ThreadMember
+        u, t, ids = self._seed(make_user, make_thread, make_thread_member, make_thread_message)
+        client.get(f"{B}/{t.id}/messages?after_id={ids[0]}&limit=2", headers=auth_headers(u))
+        assert ThreadMember.query.filter_by(thread_id=t.id, student_id=u.id).first().last_read_at is None
+        client.get(f"{B}/{t.id}/messages", headers=auth_headers(u))     # newest page
+        assert ThreadMember.query.filter_by(thread_id=t.id, student_id=u.id).first().last_read_at is not None
+
+    def test_own_messages_carry_the_client_id_for_reconciliation(
+        self, client, db_session, make_user, make_thread, make_thread_member, auth_headers,
+    ):
+        from services import thread_message_service as tms
+        u = make_user()
+        t = _thread(make_thread, make_thread_member, u)
+        tms.create_thread_message(user_id=u.id, thread_id=t.id, text_content="mine", client_msg_id="tmp_x")
+        m = client.get(f"{B}/{t.id}/messages", headers=auth_headers(u)).get_json()["data"]["messages"][0]
+        assert m["client_temp_id"] == "tmp_x" and m["thread_id"] == t.id

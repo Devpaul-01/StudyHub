@@ -25,6 +25,7 @@ import {
   removeThreadFromList,
   addPendingMessage,
   failPendingMessage,
+  addMessage,
   setMember,
 } from './thread.state.js';
 
@@ -63,6 +64,7 @@ import {
   initThreadWebSocket,
   disconnectThreadWebSocket,
   sendMessage as wsSendMessage,
+  resendMessage as wsResendMessage,
   emitTypingStart,
   emitTypingStop,
   emitMarkRead,
@@ -560,27 +562,61 @@ export async function handleRetryMessage(clientTempId) {
     const msg = threadState.messages.find((m) => m.client_temp_id === clientTempId);
     if (!msg || msg.status !== 'failed') return;
 
-    msg.status = 'pending';
+    // TH-08/TH-12: re-send under the SAME client_temp_id (no second bubble).
+    // If the first attempt actually reached the server, it answers with the
+    // original message instead of creating a duplicate.
     const { renderRetryPending } = await import('./thread.render.js');
+    if (!wsResendMessage(msg)) {
+      if (typeof window.showToast === 'function') {
+        window.showToast('Still offline - message not sent yet.', 'error');
+      }
+      return;
+    }
+    msg.status = 'pending';
     renderRetryPending(clientTempId);
-
-    wsSendMessage({
-      text_content:    msg.text_content,
-      reply_to_id:     msg.reply_to_id,
-      attachments:     msg.attachments     ?? [],
-      attachment_url:  msg.attachment_url  ?? null,
-      attachment_name: msg.attachment_name ?? null,
-      attachment_type: msg.attachment_type ?? null,
-      attachment_size: msg.attachment_size ?? null,
-    });
-
-    const idx = threadState.messages.findIndex((m) => m.client_temp_id === clientTempId);
-    if (idx !== -1) threadState.messages.splice(idx, 1);
-
-    const { removeMessageFromDOM } = await import('./thread.render.js');
-    removeMessageFromDOM(null, clientTempId);
   } finally {
     setTimeout(() => _retryInFlight.delete(clientTempId), 2000);
+  }
+}
+
+
+// ─── Catch up after a reconnect / room resync ────────────────────────────────
+
+/**
+ * TH-08: fetch everything newer than the last message we know about and add
+ * it to the open thread. Walks forward page by page (server returns the
+ * OLDEST messages after the cursor), de-duplicates, and reconciles our own
+ * pending bubbles by client_temp_id.
+ */
+export async function handleCatchUpMessages(threadId) {
+  if (!threadId || threadId !== threadState.activeThreadId) return;
+
+  const known = threadState.messages
+    .filter((m) => Number.isInteger(m.id))
+    .map((m) => m.id);
+  let afterId = known.length ? Math.max(...known) : 0;
+  if (!afterId) return;
+
+  try {
+    const render = await import('./thread.render.js');
+    for (let page = 0; page < 20; page += 1) {
+      const res  = await fetchMessages(threadId, { afterId, limit: 50 });
+      const msgs = res?.messages ?? [];
+      if (threadId !== threadState.activeThreadId) return;   // user navigated away
+
+      for (const raw of msgs) {
+        const m = { ...raw, thread_id: raw.thread_id ?? threadId };
+        if (addMessage(m)) {
+          render.renderNewMessage(m);
+        } else if (m.client_temp_id) {
+          render.confirmOptimisticMessage?.(m.client_temp_id, m);   // own message, now confirmed
+        }
+      }
+      if (!res?.has_more || !msgs.length) break;
+      afterId = msgs[msgs.length - 1].id;
+    }
+  } catch (err) {
+    console.warn('[thread] catch-up failed', err);
   }
 }
 
