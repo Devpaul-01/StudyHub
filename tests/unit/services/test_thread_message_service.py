@@ -181,7 +181,7 @@ def test_create_message_active_viewer_priority_over_online_non_viewer(
     assert result.message.status == "read"
 
 
-def test_create_message_html_sanitized(db_session, make_user, make_thread, make_thread_member):
+def test_create_message_text_is_stored_as_typed(db_session, make_user, make_thread, make_thread_member):
     creator = make_user()
     thread = make_thread(creator)
     make_thread_member(thread, creator)
@@ -192,8 +192,45 @@ def test_create_message_html_sanitized(db_session, make_user, make_thread, make_
             user_id=creator.id, thread_id=thread.id, text_content="<script>alert(1)</script>hello"
         )
 
-    assert "<script>" not in result.message.text_content
-    assert "hello" in result.message.text_content
+    # TH-09: stored as typed; the renderer escapes it. Escaping on write
+    # double-encoded '&', '<' and '>' for every reader.
+    assert result.message.text_content == "<script>alert(1)</script>hello"
+
+
+def test_create_message_does_not_html_escape_ampersands(db_session, make_user, make_thread, make_thread_member):
+    creator = make_user()
+    thread = make_thread(creator)
+    make_thread_member(thread, creator)
+    with patch("services.thread_message_service.presence_service.get_active_threads_batch", return_value={}), \
+         patch("services.thread_message_service.presence_service.get_online_user_ids", return_value=set()):
+        result = tms.create_thread_message(
+            user_id=creator.id, thread_id=thread.id, text_content="if a < b && c > d: print('Tom & Jerry')"
+        )
+    assert result.message.text_content == "if a < b && c > d: print('Tom & Jerry')"
+
+
+def test_markup_only_message_is_not_turned_into_an_empty_one(db_session, make_user, make_thread, make_thread_member):
+    creator = make_user()
+    thread = make_thread(creator)
+    make_thread_member(thread, creator)
+    with patch("services.thread_message_service.presence_service.get_active_threads_batch", return_value={}), \
+         patch("services.thread_message_service.presence_service.get_online_user_ids", return_value=set()):
+        result = tms.create_thread_message(
+            user_id=creator.id, thread_id=thread.id, text_content="<b></b>"
+        )
+    assert result.message.text_content == "<b></b>"
+
+
+def test_control_characters_are_stripped_and_empty_after_cleaning_is_rejected(
+    db_session, make_user, make_thread, make_thread_member,
+):
+    creator = make_user()
+    thread = make_thread(creator)
+    make_thread_member(thread, creator)
+    with pytest.raises(tms.ValidationFailedError):
+        tms.create_thread_message(
+            user_id=creator.id, thread_id=thread.id, text_content="\x00\x07  \x1f"
+        )
 
 
 # ============================================================================

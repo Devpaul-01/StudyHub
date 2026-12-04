@@ -70,7 +70,7 @@ import datetime
 import re as _re
 from dataclasses import dataclass, field
 
-import bleach
+import re as _re_ctl
 from flask import current_app
 from sqlalchemy import func as _sa_func
 
@@ -168,13 +168,20 @@ class DeleteMessageResult:
 # callers see identical behavior — not reimplemented)
 # ============================================================================
 
+_CONTROL_CHARS_RE = _re_ctl.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
 def _sanitize(text: str) -> str:
-    """Strip all HTML — plain text only in thread messages. Identical to
-    ThreadWebSocketManager._sanitize; centralized here so both callers use
-    the exact same sanitization, not two copies that could drift."""
+    """
+    Normalise message text: remove control characters and trim. The text is
+    stored AS TYPED - HTML escaping is the renderer's job (the client already
+    escapes every message). Escaping on write double-encoded '&', '<' and '>'
+    ('&amp;' shown literally, code snippets unreadable) and could turn a
+    message such as '<b></b>' into an empty one (TH-09).
+    """
     if not text:
-        return text
-    return bleach.clean(text, tags=[], strip=True).strip()
+        return ""
+    return _CONTROL_CHARS_RE.sub("", text).strip()
 
 
 def _is_member(thread_id: int, user_id: int) -> "ThreadMember | None":
@@ -457,7 +464,7 @@ def create_thread_message(
     if not thread.is_open:
         raise ThreadClosedError("This thread is closed")
 
-    text_content = (text_content or "").strip()
+    text_content = _sanitize(text_content or "")
     attachments_data = list(attachments_data or [])
 
     if len(attachments_data) > MAX_ATTACHMENTS:
@@ -487,8 +494,6 @@ def create_thread_message(
                 f"reply_to_id={reply_to_id} — silently cleared"
             )
             reply_to_id = None
-
-    text_content = _sanitize(text_content) if text_content else ""
 
     # ── Presence-based initial status (identical to the WS handler's
     # logic — see websocket_threads.py's own comment on why this uses the
@@ -602,7 +607,7 @@ def edit_thread_message(*, user_id: int, message_id: int, new_text: str) -> Edit
     Raises ValidationFailedError, MessageNotFoundError, or
     EditWindowExpiredError.
     """
-    new_text = (new_text or "").strip()
+    new_text = _sanitize(new_text or "")
     if not new_text:
         raise ValidationFailedError("text_content required")
     if len(new_text) > MAX_MESSAGE_LENGTH:
@@ -633,7 +638,7 @@ def edit_thread_message(*, user_id: int, message_id: int, new_text: str) -> Edit
     updated = ThreadMessage.query.filter_by(
         id=msg.id, sender_id=user_id, is_deleted=False
     ).update({
-        "text_content": _sanitize(new_text),
+        "text_content": new_text,
         "is_edited": True,
         "edited_at": datetime.datetime.utcnow(),
     }, synchronize_session="fetch")
