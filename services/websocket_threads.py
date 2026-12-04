@@ -916,6 +916,7 @@ class ThreadWebSocketManager:
                         text_content=text_content_raw,
                         reply_to_id=reply_to_id,
                         attachments_data=attachments_data,
+                        client_msg_id=client_temp_id if isinstance(client_temp_id, str) else None,
                     )
                 except _tms.NotAMemberError as e:
                     current_app.logger.warning(
@@ -968,6 +969,19 @@ class ThreadWebSocketManager:
                         f"msg_id={msg.id} mentioned_user_ids={mentioned_ids} "
                         f"notification_count={len(mentioned_ids)}"
                     )
+
+                # TH-12: a retry of an already stored message (lost ack,
+                # reconnect): re-ack the ORIGINAL message to this socket only.
+                # Nothing is broadcast, notified or sent to the AI again.
+                if result.duplicate:
+                    emit("thread_message_sent", {
+                        "id":             msg.id,
+                        "client_temp_id": client_temp_id,
+                        "sent_at":        msg.sent_at.isoformat() + "Z",
+                        "status":         getattr(msg.status, "value", msg.status),
+                        "duplicate":      True,
+                    })
+                    return
 
                 # ── Build and broadcast — payload comes straight from the
                 # service's result; only client_temp_id (WS-only, see

@@ -1000,6 +1000,11 @@ class ThreadMessage(db.Model):
     sent_at   = db.Column(db.DateTime, default=datetime.datetime.utcnow, index=True, nullable=False)
     edited_at = db.Column(db.DateTime, nullable=True)
 
+    # Idempotency key supplied by the sending client (optimistic-UI temp id).
+    # A retry of the same send carries the same value and must not create a
+    # second row (TH-12). NULL for AI messages and legacy rows.
+    client_msg_id = db.Column(db.String(64), nullable=True)
+
     reactions = db.relationship(
         "ThreadMessageReaction",
         backref="message",
@@ -1028,6 +1033,13 @@ class ThreadMessage(db.Model):
         # Partial index: only index messages with a non-null AI personality
         db.Index("idx_tm_ai_personality", "ai_personality",
                  postgresql_where=db.text("ai_personality IS NOT NULL")),
+        # Idempotent sends (TH-12): one row per (thread, sender, client id).
+        db.Index(
+            "uq_thread_msg_client_id", "thread_id", "sender_id", "client_msg_id",
+            unique=True,
+            postgresql_where=db.text("client_msg_id IS NOT NULL"),
+            sqlite_where=db.text("client_msg_id IS NOT NULL"),
+        ),
     )
 
     def __repr__(self):
