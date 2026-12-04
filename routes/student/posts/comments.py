@@ -39,6 +39,7 @@ from routes.student.helpers import (
     save_file, ALLOWED_IMAGE_EXT, ALLOWED_DOCUMENT_EXT
 )
 
+from services.post_validation import clean_text, clean_resources, COMMENT_TEXT_MAX
 from services.post_service import (
     extract_public_id,
     detect_and_create_mentions,
@@ -462,11 +463,16 @@ def edit_comment(current_user, comment_id):
         if comment.student_id != current_user.id:
             return error_response("You can only edit your own comments", 403)
         
-        data = request.get_json()
-        new_text = data.get("text_content", "").strip()
-        
-        if not new_text:
-            return error_response("Comment text is required")
+        if comment.is_deleted:
+            return error_response("Cannot edit a deleted comment", 400)
+        if post.is_locked:
+            return error_response("This post is locked", 403)
+
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return error_response("Request body must be a JSON object")
+        new_text = clean_text(
+            data.get("text_content"), field="Comment", max_len=COMMENT_TEXT_MAX, required=True)
         
         if new_text == comment.text_content:
             return success_response("No changes made")
@@ -494,6 +500,9 @@ def edit_comment(current_user, comment_id):
             data={"edited_at": comment.edited_at.isoformat()}
         )
         
+    except ValueError as e:  # includes ValidationError from the validators
+        db.session.rollback()
+        return error_response(str(e))
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Edit comment error: ", exc_info=True)
@@ -558,41 +567,21 @@ def create_comment(current_user):
             return error_response(f"Rate limit exceeded: {spam_reason}", 429)
         
         # Get form data
-        data = request.get_json()
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return error_response("Request body must be a JSON object", 400)
+
         post_id = data.get("post_id")
-        text_content = data.get("text_content", "").strip()
         parent_id = data.get("parent_id")
-        resources = data.get("resources", [])
-        
-        if not isinstance(resources, list):
-            resources = []
-        
-        # ✅ VALIDATE resource structure
-        validated_resources = []
-        for resource in resources:
-            if isinstance(resource, dict) and "url" in resource:
-                validated_resources.append({
-                    "url": resource.get("url"),
-                    "type": resource.get("type", "document"),
-                    "filename": resource.get("filename", "file")
-                })
-            elif isinstance(resource, str):
-                validated_resources.append({
-                    "url": resource,
-                    "type": "document",
-                    "filename": "file"
-                })
-        
-        # Validation
-        if not post_id:
+        if isinstance(post_id, bool) or not isinstance(post_id, int):
             return error_response("Post ID is required", 400)
-        
-        if not text_content:
-            return error_response("Comment text cannot be empty", 400)
-        
-        if len(text_content) > 5000:
-            return error_response("Comment too long (max 5000 characters)", 400)
-        
+        if parent_id is not None and (isinstance(parent_id, bool) or not isinstance(parent_id, int)):
+            return error_response("Invalid parent comment ID", 400)
+
+        text_content = clean_text(
+            data.get("text_content"), field="Comment", max_len=COMMENT_TEXT_MAX, required=True)
+        validated_resources = clean_resources(data.get("resources", []))
+
         # Verify post exists
         post = Post.query.get(post_id)
         if not post:
@@ -610,6 +599,12 @@ def create_comment(current_user):
             if not parent_comment:
                 return error_response("Parent comment not found", 404)
             
+            # The parent must live on the post being commented on; otherwise a
+            # reply could be injected into another post's thread (bypassing
+            # that post's lock and corrupting both posts' counters).
+            if parent_comment.post_id != post.id:
+                return error_response("Parent comment does not belong to this post", 400)
+
             if parent_comment.is_deleted:
                 return error_response("Cannot reply to deleted comment", 400)
             
@@ -717,6 +712,9 @@ def create_comment(current_user):
             }
         }), 201
     
+    except ValueError as e:  # includes ValidationError from the validators
+        db.session.rollback()
+        return error_response(str(e), 400)
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Comment creation error: ", exc_info=True)
