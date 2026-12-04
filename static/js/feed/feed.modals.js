@@ -10,7 +10,7 @@ import { feedState } from './feed.state.js';
 import { MAX_TAGS } from './feed.constants.js';
 import * as feedApi from './feed.api.js';
 import {syncPostUI} from './feed.events.js';
-import { getLoadingSkeleton, openModal, closeModal } from './feed.utils.js';
+import { getLoadingSkeleton, openModal, closeModal, escapeHtml } from './feed.utils.js';
 import { 
   renderPostComments, 
   appendCommentToUI, 
@@ -145,7 +145,7 @@ export async function openCommentModal(postId, event) {
     }
     commentsContainer.innerHTML = `
       <div class="error-state" style="text-align: center; padding: 3rem 1rem;">
-        <p style="color: var(--danger); margin-bottom: 1rem;">Error loading comments: ${error.message}</p>
+        <p style="color: var(--danger); margin-bottom: 1rem;">Error loading comments: ${escapeHtml(error.message)}</p>
         <button class="btn btn-primary" onclick="openCommentModal(${postId})">Try again</button>
       </div>
     `;
@@ -585,8 +585,8 @@ export async function refineBeforePost(context = 'create', event) {
       <div class="refine-content">
         <div class="original-content">
           <h4>📝 Original</h4>
-          <div class="content-preview">${title}</div>
-          <div class="content-preview">${content}</div>
+          <div class="content-preview">${escapeHtml(title)}</div>
+          <div class="content-preview">${escapeHtml(content)}</div>
         </div>
         
         <div class="refined-content">
@@ -921,7 +921,7 @@ export async function startRefinement(postId) {
           } catch (e) {
             if (e.message !== 'Unexpected end of JSON input') {
               console.error('Parse error:', e);
-              if (statusEl) statusEl.innerHTML = `<div class="error-indicator" style="color: var(--danger);">❌ ${e.message}</div>`;
+              if (statusEl) statusEl.innerHTML = `<div class="error-indicator" style="color: var(--danger);">❌ ${escapeHtml(e.message)}</div>`;
             }
           }
         }
@@ -932,7 +932,7 @@ export async function startRefinement(postId) {
     console.error("Refinement stream error:", error);
     const statusEl = document.getElementById("refine-status");
     if (statusEl) statusEl.innerHTML = 
-      `<div class="error-indicator" style="color: var(--danger);">❌ Error: ${error.message}</div>`;
+      `<div class="error-indicator" style="color: var(--danger);">❌ Error: ${escapeHtml(error.message)}</div>`;
   } finally {
     const refineBtn = document.querySelector('[data-action="start-refinement"]');
     if (refineBtn) refineBtn.disabled = false;

@@ -10,7 +10,7 @@ import { feedState } from './feed.state.js';
 import { LONG_PRESS_TIME, AVAILABLE_TAGS, MAX_TAGS } from './feed.constants.js';
 import * as feedApi from './feed.api.js';
 import { applyBookmarkUI } from './feed.bookmark-ui.js';
-import { closeModal, createEmptyState, getLoadingSkeleton } from './feed.utils.js';
+import { closeModal, createEmptyState, getLoadingSkeleton, escapeHtml, safeUrlAttr } from './feed.utils.js';
 import { initVideoAutoplay, notifySlideChange } from './feed.video_autoplay.js';
 
 import { 
@@ -203,7 +203,7 @@ export async function togglePostOptions(postId, event, containerType = 'smart-fe
     
     if (response.status !== 'success') {
       showToast(response.message, "error");
-      contentModal.innerHTML = `<div class="error-state" style="padding:2rem;text-align:center;"><p>${response.message || 'Failed to load options'}</p></div>`;
+      contentModal.innerHTML = `<div class="error-state" style="padding:2rem;text-align:center;"><p>${escapeHtml(response.message || 'Failed to load options')}</p></div>`;
       return;  // ← was missing; prevented crash on undefined data
     }
     
@@ -243,9 +243,9 @@ export function showCommentResource(url, type) {
   
   let media;
   if (type === 'image') {
-    media = `<img src="${url}" class='comment-resource' alt="Resource">`;
+    media = `<img src="${safeUrlAttr(url)}" class='comment-resource' alt="Resource">`;
   } else if (type === 'video') {
-    media = `<video src="${url}" class='comment-resource' controls></video>`;
+    media = `<video src="${safeUrlAttr(url)}" class='comment-resource' controls></video>`;
   } else {
     media = `<p>Resource type not supported for preview</p>`;
   }
@@ -370,8 +370,8 @@ export function showCommentResourceLinks(target) {
   
   const linkHTML = resources.map(resource => `
     <div class='resource-link-container'>
-      <span class="resource-link-name">${resource.filename || 'Resource'}</span>
-      <button class="download-btn" data-action='download-resource' data-url='${resource.url}' data-filename='${resource.filename}'>
+      <span class="resource-link-name">${escapeHtml(resource.filename || 'Resource')}</span>
+      <button class="download-btn" data-action='download-resource' data-url='${safeUrlAttr(resource.url)}' data-filename='${escapeHtml(resource.filename)}'>
         Download
       </button>
     </div>
@@ -658,7 +658,7 @@ export async function handleViewTagPosts(tag) {
   openModal("tag-posts-modal");
   
 
-  if (title) title.textContent = `Posts tagged #${tag}`;
+  if (title) title.textContent = `Posts tagged #${escapeHtml(tag)}`;
   
   container.innerHTML = getLoadingSkeleton();
   
@@ -669,7 +669,7 @@ export async function handleViewTagPosts(tag) {
       container.innerHTML = createEmptyState({
         icon: '🏷️',
         title: 'No posts found',
-        message: `No posts tagged with #${tag}`
+        message: `No posts tagged with #${escapeHtml(tag)}`
       });
       return;
     }
@@ -681,7 +681,7 @@ export async function handleViewTagPosts(tag) {
     
   } catch (error) {
     showToast('Failed to load tagged posts: ' + error.message, 'error');
-    container.innerHTML = `<div class="error-state"><p>${error.message}</p></div>`;
+    container.innerHTML = `<div class="error-state"><p>${escapeHtml(error.message)}</p></div>`;
   }
 }
 
@@ -837,7 +837,7 @@ export function setupThreadTagsListeners() {
     
     if (relatedTags.length > 0) {
       threadTagsDropdown.innerHTML = relatedTags.slice(0, 10).map(tag => 
-        `<div data-value="${tag}" class="tag-option" data-action="add-thread-tag">${tag}</div>`
+        `<div data-value="${escapeHtml(tag)}" class="tag-option" data-action="add-thread-tag">${escapeHtml(tag)}</div>`
       ).join('');
       threadTagsDropdown.classList.remove('hidden');
     } else {
@@ -886,7 +886,7 @@ export function setupPostTagsListeners() {
     
     if (relatedTags.length > 0) {
       postTagsDropdown.innerHTML = relatedTags.slice(0, 10).map(tag => 
-        `<div data-value="${tag}" class="tag-option" data-action="add-post-tag">${tag}</div>`
+        `<div data-value="${escapeHtml(tag)}" class="tag-option" data-action="add-post-tag">${escapeHtml(tag)}</div>`
       ).join('');
       postTagsDropdown.classList.remove('hidden');
     } else {
@@ -936,8 +936,8 @@ function renderThreadTags() {
   const tags = feedState.getThreadTags();
   container.innerHTML = tags.map(tag => 
     `<span class="tag-badge">
-      ${tag}
-      <button type="button" class="tag-remove" data-action="remove-thread-tag" data-value="${tag}">×</button>
+      ${escapeHtml(tag)}
+      <button type="button" class="tag-remove" data-action="remove-thread-tag" data-value="${escapeHtml(tag)}">×</button>
     </span>`
   ).join('');
 }
@@ -972,8 +972,8 @@ export function renderPostTags() {
   const tags = feedState.getPostTags();
   container.innerHTML = tags.map(tag => 
     `<span class="tag-badge">
-      ${tag}
-      <button type="button" class="tag-remove" data-action="remove-post-tag" data-value="${tag}">×</button>
+      ${escapeHtml(tag)}
+      <button type="button" class="tag-remove" data-action="remove-post-tag" data-value="${escapeHtml(tag)}">×</button>
     </span>`
   ).join('');
 }
@@ -1703,7 +1703,7 @@ function setupForkTagsListeners() {
     
     if (relatedTags.length > 0) {
       forkTagsDropdown.innerHTML = relatedTags.slice(0, 10).map(tag => 
-        `<div class="tag-option" data-action="add-fork-tag" data-value="${tag}">${tag}</div>`
+        `<div class="tag-option" data-action="add-fork-tag" data-value="${escapeHtml(tag)}">${escapeHtml(tag)}</div>`
       ).join('');
       forkTagsDropdown.classList.remove('hidden');
     } else {

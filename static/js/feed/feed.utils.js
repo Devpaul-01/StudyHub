@@ -217,13 +217,54 @@ export function hasWidgetData(widgetData) {
   return false;
 }
 
+// Shared escaper (escapes & < > " ' — safe in text and quoted attributes).
+import { escapeHtml } from '../core/escape.js';
+export { escapeHtml };
+
 /**
- * Escape HTML to prevent XSS
+ * Return `url` only if it is a same-origin path or an http(s) URL, else ''.
+ * Blocks javascript:, data:, vbscript: etc. (stored resource URLs are user
+ * supplied). The result is NOT escaped — use safeUrlAttr() when
+ * interpolating into markup.
  */
-export function escapeHtml(text) {
-  const div = document.createElement('div');
-  div.textContent = text;
-  return div.innerHTML;
+export function safeUrl(url) {
+  const raw = String(url ?? '').trim();
+  if (!raw) return '';
+  if (raw.startsWith('/') && !raw.startsWith('//')) return raw;
+  try {
+    const parsed = new URL(raw, window.location.origin);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return raw;
+  } catch (_) { /* fall through */ }
+  return '';
+}
+
+/** safeUrl() + escapeHtml(): ready to drop into src="" / href="" / data-url="". */
+export function safeUrlAttr(url) {
+  return escapeHtml(safeUrl(url));
+}
+
+/**
+ * Copy of a resources array with url/thumbnail passed through safeUrl and
+ * filename coerced to a string. Non-arrays are returned unchanged.
+ */
+export function sanitizeResources(resources) {
+  if (!Array.isArray(resources)) return resources;
+  return resources.map((r) => {
+    const item = (r && typeof r === 'object') ? { ...r } : {};
+    item.url = safeUrl(item.url);
+    if (item.thumbnail !== undefined && item.thumbnail !== null) {
+      item.thumbnail = safeUrl(item.thumbnail);
+    }
+    if (item.filename !== undefined && item.filename !== null) {
+      item.filename = String(item.filename);
+    }
+    return item;
+  });
+}
+
+/** JSON-serialise a value for a quoted data-* attribute (escaped for both quote styles). */
+export function jsonAttr(value) {
+  return escapeHtml(JSON.stringify(value === undefined ? null : value));
 }
 
 /**

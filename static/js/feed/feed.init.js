@@ -22,7 +22,7 @@ import {
   appendPostsToFeed,
 } from './feed.render.js';
 import { setupAllEventListeners } from './feed.events.js';
-import { getLoadingSkeleton, navigateTo } from './feed.utils.js';
+import { getLoadingSkeleton, navigateTo, escapeHtml } from './feed.utils.js';
 
 // ---------------------------------------------------------------------------
 // Logging helper — prefixes every message so it's easy to filter in DevTools
@@ -499,7 +499,7 @@ async function initFeed() {
     log('✅ renderFeed("all") completed');
   } catch (error) {
     err('initFeed failed:', error);
-    if (container) container.innerHTML = `<p class="feed-error">Failed to load posts. Please refresh.<br><small>${error.message}</small></p>`;
+    if (container) container.innerHTML = `<p class="feed-error">Failed to load posts. Please refresh.<br><small>${escapeHtml(error.message)}</small></p>`;
     if (typeof showToast === 'function') showToast('Failed to load feed: ' + error.message, 'error');
     throw error;   // propagate so DOMContentLoaded reports it too
   } finally {
