@@ -123,7 +123,7 @@ def unmark_solution(current_user, post_id):  # Changed from mark_solution
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Unmark solution error: ", exc_info=True)
-        return error_response("Failed to unmark comment as solution")
+        return error_response("Failed to unmark comment as solution", 500)
    
 
 @posts_comments_bp.route("/posts/<int:post_id>/mark-solution", methods=["POST"])
@@ -276,7 +276,7 @@ def mark_solution(current_user, post_id):
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Mark solved error: ", exc_info=True)
-        return error_response("Failed to mark as solved")
+        return error_response("Failed to mark as solved", 500)
 
 @posts_comments_bp.route("/comments/<int:comment_id>/like", methods=["POST"])
 @limiter.limit(RateLimitTier.BURST_OK, key_func=user_or_ip_key)
@@ -331,7 +331,7 @@ def like_comment(current_user, comment_id):
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Comment like error: ", exc_info=True)
-        return error_response("Failed to like comment")    
+        return error_response("Failed to like comment", 500)    
 
 @posts_comments_bp.route("/comments/<int:comment_id>/mark-helpful", methods=["POST"])
 @limiter.limit(RateLimitTier.BURST_OK, key_func=user_or_ip_key)
@@ -438,7 +438,7 @@ def mark_comment_helpful(current_user, comment_id):
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Mark helpful error: ", exc_info=True)
-        return error_response("Failed to mark as helpful")
+        return error_response("Failed to mark as helpful", 500)
 
     
 
@@ -506,7 +506,7 @@ def edit_comment(current_user, comment_id):
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Edit comment error: ", exc_info=True)
-        return error_response("Failed to edit comment")
+        return error_response("Failed to edit comment", 500)
 
 
 @posts_comments_bp.route("/comments/<int:comment_id>", methods=["DELETE"])
@@ -541,7 +541,7 @@ def delete_comment(current_user, comment_id):
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Delete comment error: ", exc_info=True)
-        return error_response("Failed to delete comment")
+        return error_response("Failed to delete comment", 500)
 
 
 # ============================================================================
@@ -735,7 +735,7 @@ def post_comments(current_user, post_id):
     try:
         post = Post.query.get(post_id)
         if not post:
-            return error_response("Post not found"), 404
+            return error_response("Post not found", 404)
         
         post_is_solved = post.is_solved
 

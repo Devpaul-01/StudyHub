@@ -227,7 +227,9 @@ def get_feed(current_user):
         })
 
     except Exception as e:
-        return error_response("Failed to load feed")
+        db.session.rollback()
+        current_app.logger.error("Get feed error: ", exc_info=True)
+        return error_response("Failed to load feed", 500)
 # ─────────────────────────────────────────────────────────────────────────────
 # ENDPOINT 2: Like-only toggle  (replaces the multi-reaction endpoint)
 # ─────────────────────────────────────────────────────────────────────────────
@@ -321,7 +323,7 @@ def react_to_post(current_user, post_id):
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Like toggle error: ", exc_info=True)
-        return error_response("Failed to toggle like")
+        return error_response("Failed to toggle like", 500)
 
 @posts_crud_bp.route("/posts/resource/upload", methods=["POST"])
 @limiter.limit(RateLimitTier.WRITE_HEAVY, key_func=user_or_ip_key)
@@ -449,7 +451,7 @@ def upload_post_resource(current_user):
             f"[{request_id}] Unhandled exception during upload | user_id={current_user.id} | error={e}",
             exc_info=True
         )
-        return error_response("Failed to upload file")
+        return error_response("Failed to upload file", 500)
 
 # ============================================================================
 # HELPER FUNCTIONS
@@ -632,7 +634,7 @@ def get_posts_by_type(current_user):
         
     except Exception as e:
         current_app.logger.error(f"Get posts by type error: ", exc_info=True)
-        return error_response("Failed to load posts")
+        return error_response("Failed to load posts", 500)
 
 @posts_crud_bp.route("/posts/<int:post_id>/options-menu", methods=["GET"])
 @limiter.limit(RateLimitTier.BURST_OK, key_func=user_or_ip_key)
@@ -731,7 +733,7 @@ def get_post_options_menu(current_user, post_id):
         
     except Exception as e:
         current_app.logger.error(f"Get post options menu error: ", exc_info=True)
-        return error_response("Failed to load post options")
+        return error_response("Failed to load post options", 500)
 
 
 @posts_crud_bp.route("/posts/by-status", methods=["GET"])
@@ -934,7 +936,7 @@ def get_posts_by_status(current_user):
         
     except Exception as e:
         current_app.logger.error(f"Get posts by status error: ", exc_info=True)
-        return error_response("Failed to load posts")
+        return error_response("Failed to load posts", 500)
         
         
 
@@ -960,7 +962,7 @@ def view_post(current_user, post_id):
         return success_response("Post viewed")
     except Exception as e:
         current_app.logger.error(f"View post error: ", exc_info=True)
-        return error_response("Failed to view posts")
+        return error_response("Failed to view posts", 500)
         
 
 @posts_crud_bp.route("/posts/<int:post_id>/metrics", methods=["GET"])
@@ -1016,7 +1018,7 @@ def get_post_metrics(current_user, post_id):
         
     except Exception as e:
         current_app.logger.error(f"Get metrics error: ", exc_info=True)
-        return error_response("Failed to load metrics")
+        return error_response("Failed to load metrics", 500)
         
 
 @posts_crud_bp.route("/posts/<int:post_id>/report", methods=["POST"])
@@ -1071,7 +1073,7 @@ def report_post(current_user, post_id):
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Report error: ", exc_info=True)
-        return error_response("Failed to submit report")
+        return error_response("Failed to submit report", 500)
 
 @posts_crud_bp.route("/posts/create", methods=["POST"])
 @limiter.limit(RateLimitTier.WRITE_HEAVY, key_func=user_or_ip_key)
@@ -1217,7 +1219,7 @@ def create_post(current_user):
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Create post error: ", exc_info=True)
-        return error_response("Failed to create post")
+        return error_response("Failed to create post", 500)
 
 @posts_crud_bp.route("/posts/<int:post_id>/quick-view", methods=["GET"])
 @limiter.limit(RateLimitTier.BURST_OK, key_func=user_or_ip_key)
@@ -1242,7 +1244,7 @@ def quick_view_post(current_user, post_id):
     except Exception as e:  # ✅ FIXED: This was incorrectly indented
         db.session.rollback()
         current_app.logger.error(f"Get post error: ", exc_info=True)
-        return error_response("Failed to get post")
+        return error_response("Failed to get post", 500)
 
 @posts_crud_bp.route("/posts/view/<int:post_id>", methods=["GET"])
 @token_required
@@ -1384,7 +1386,7 @@ def get_post(current_user, post_id):
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Get post error: ", exc_info=True)
-        return error_response("Failed to load post")
+        return error_response("Failed to load post", 500)
 
 @posts_crud_bp.route("/posts/<int:post_id>/edit", methods=["PATCH"])
 @limiter.limit(RateLimitTier.WRITE_HEAVY, key_func=user_or_ip_key)
@@ -1469,7 +1471,7 @@ def edit_post(current_user, post_id):
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Edit post error: ", exc_info=True)
-        return error_response("Failed to update post")
+        return error_response("Failed to update post", 500)
 
 
 @posts_crud_bp.route("/posts/<int:post_id>", methods=["DELETE"])
@@ -1504,7 +1506,7 @@ def delete_post(current_user, post_id):
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Delete post error: ", exc_info=True)
-        return error_response("Failed to delete post")
+        return error_response("Failed to delete post", 500)
 
 
 # ============================================================================
@@ -1537,7 +1539,7 @@ def mark_solved(current_user, post_id):
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Mark solved error: ", exc_info=True)
-        return error_response("Failed to mark post as solved")
+        return error_response("Failed to mark post as solved", 500)
         
 
 @posts_crud_bp.route("/posts/<int:post_id>/unmark-solved", methods=["POST"])
@@ -1565,7 +1567,7 @@ def unmark_solved(current_user, post_id):
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"UnMark solved error: ", exc_info=True)
-        return error_response("Failed to unmark post as solved")
+        return error_response("Failed to unmark post as solved", 500)
 
 @posts_crud_bp.route("/posts/<int:post_id>/follow", methods=["POST"])
 @limiter.limit(RateLimitTier.BURST_OK, key_func=user_or_ip_key)
@@ -1599,7 +1601,7 @@ def follow_post(current_user, post_id):
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Follow post error: ", exc_info=True)
-        return error_response("Failed to follow post")
+        return error_response("Failed to follow post", 500)
 
 @posts_crud_bp.route("/posts/<int:post_id>/unfollow", methods=["DELETE"])
 @limiter.limit(RateLimitTier.BURST_OK, key_func=user_or_ip_key)
@@ -1625,7 +1627,7 @@ def unfollow_post(current_user, post_id):
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Unfollow post error: ", exc_info=True)
-        return error_response("Failed to unfollow post")
+        return error_response("Failed to unfollow post", 500)
 
 
 # ============================================================================
@@ -1677,6 +1679,6 @@ def get_my_posts(current_user):
         
     except Exception as e:
         current_app.logger.error(f"Get my posts error: ", exc_info=True)
-        return error_response("Failed to load your posts")
+        return error_response("Failed to load your posts", 500)
 
 

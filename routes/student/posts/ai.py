@@ -137,7 +137,7 @@ def ask_learnora_about_post(current_user, post_id):
  
     except Exception as e:
         current_app.logger.error("Ask Learnora about post error: ", exc_info=True)
-        return error_response("Failed to get AI response about this post")
+        return error_response("Failed to get AI response about this post", 500)
  
 # ─────────────────────────────────────────────────────────────────────────────
 # AI REFINE (Batch 1, item: refinePostStream 404 fix)
@@ -372,6 +372,6 @@ def apply_refinement(current_user, post_id):
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Apply refinement error: ", exc_info=True)
-        return error_response("Failed to apply refinement")
+        return error_response("Failed to apply refinement", 500)
         
 
