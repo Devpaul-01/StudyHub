@@ -5,7 +5,7 @@
  * ============================================================================
  */
 import { POST_TYPE_ICONS, REACTION_TYPES, CAN_SOLVE_TYPES, MAX_DISPLAY_RESOURCES, MAX_COMMENT_PREVIEW_RESOURCES } from './feed.constants.js';
-import { formatTime } from './feed.utils.js';
+import { formatTime, escapeHtml, safeUrlAttr, sanitizeResources, jsonAttr } from './feed.utils.js';
 
 /**
  * Get post type icon
@@ -133,7 +133,7 @@ export function buildPostResourcesContainer(resources, postId) {
 
   // Pre-serialise once; each item gets the full array so the viewer knows
   // how many items there are and can navigate between them.
-  const resourcesJSON = JSON.stringify(resources).replace(/'/g, '&#39;');
+  const resourcesJSON = jsonAttr(sanitizeResources(resources));
 
   const resourceItems = resources.map((resource, index) => {
 
@@ -148,8 +148,8 @@ export function buildPostResourcesContainer(resources, postId) {
              style="cursor:pointer;"
              role="button"
              aria-label="View image ${index + 1} of ${length}">
-          <img src="${resource.url}"
-               alt="${resource.filename || 'Image'}"
+          <img src="${safeUrlAttr(resource.url)}"
+               alt="${escapeHtml(resource.filename || 'Image')}"
                class="post-resource-media"
                loading="lazy"
                draggable="false">
@@ -169,8 +169,8 @@ export function buildPostResourcesContainer(resources, postId) {
              role="button"
              aria-label="View video ${index + 1} of ${length}">
           <video class="post-resource-media post-resource-media--video"
-                 src="${resource.url}"
-                 ${resource.thumbnail ? `poster="${resource.thumbnail}"` : ''}
+                 src="${safeUrlAttr(resource.url)}"
+                 ${resource.thumbnail ? `poster="${safeUrlAttr(resource.thumbnail)}"` : ''}
                  playsinline
                  preload="metadata">
           </video>
@@ -195,7 +195,7 @@ export function buildPostResourcesContainer(resources, postId) {
           <div class="document-icon" style="background:${doc.bg};">
             ${doc.svg}
           </div>
-          <span class="document-name">${resource.filename || 'Document'}</span>
+          <span class="document-name">${escapeHtml(resource.filename || 'Document')}</span>
           ${ext ? `<span class="document-ext-badge" style="color:${doc.color};border-color:${doc.color};">${ext.toUpperCase()}</span>` : ''}
           
           
@@ -262,14 +262,14 @@ export function buildCommentResourceHTML(resources, commentId, postId) {
       return `
         <div class="comment-resource media-resource" 
              data-type="image"
-             data-resources='${JSON.stringify(resources).replace(/"/g, '&quot;')}'
+             data-resources='${jsonAttr(sanitizeResources(resources))}'
              data-action="view-comment-resource"
-             data-url="${resource.url}"
+             data-url="${safeUrlAttr(resource.url)}"
              data-resource-type="image"
              data-comment-id="${commentId}"
              data-index="${index}">
-          <img src="${resource.url}" 
-               alt="${resource.filename || 'Image'}"
+          <img src="${safeUrlAttr(resource.url)}" 
+               alt="${escapeHtml(resource.filename || 'Image')}"
                class="comment-resource-img"
                loading="lazy">
         </div>
@@ -279,12 +279,12 @@ export function buildCommentResourceHTML(resources, commentId, postId) {
         <div class="comment-resource media-resource" 
              data-type="video"
              data-action="view-comment-resource"
-             data-url="${resource.url}"
-             data-resources='${JSON.stringify(resources).replace(/"/g, '&quot;')}'
+             data-url="${safeUrlAttr(resource.url)}"
+             data-resources='${jsonAttr(sanitizeResources(resources))}'
              data-resource-type="video"
              data-comment-id="${commentId}"
              data-index="${index}">
-          <video src="${resource.url}" 
+          <video src="${safeUrlAttr(resource.url)}" 
                  class="comment-resource-video"
                  playsinline
                  preload="metadata">
@@ -304,12 +304,12 @@ export function buildCommentResourceHTML(resources, commentId, postId) {
               <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
               <polyline points="14 2 14 8 20 8"></polyline>
             </svg>
-            <span class="comment-document-name">${resource.filename || 'Document'}</span>
+            <span class="comment-document-name">${escapeHtml(resource.filename || 'Document')}</span>
             <button class="comment-download-btn" 
                     data-action="download-resource"
-                    data-resources='${JSON.stringify(resources).replace(/"/g, '&quot;')}'
-                    data-url="${resource.url}"
-                    data-filename="${resource.filename}">
+                    data-resources='${jsonAttr(sanitizeResources(resources))}'
+                    data-url="${safeUrlAttr(resource.url)}"
+                    data-filename="${escapeHtml(resource.filename)}">
               Download
             </button>
           </div>
@@ -333,12 +333,12 @@ export function buildResourceLinks(resources) {
   if (!resources || resources.length === 0) return '';
   
   const linkHTML = resources.map(resource => `
-    <div class='resource-link-container' data-url='${resource.url}' style="padding: 0.75rem; background: var(--bg-secondary); border-radius: 8px; display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.5rem;">
-      <span class="resource-link-name" style="flex: 1;">${resource.filename || 'Resource'}</span>
+    <div class='resource-link-container' data-url='${safeUrlAttr(resource.url)}' style="padding: 0.75rem; background: var(--bg-secondary); border-radius: 8px; display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.5rem;">
+      <span class="resource-link-name" style="flex: 1;">${escapeHtml(resource.filename || 'Resource')}</span>
       <button class="download-btn" 
               data-action='download-resource' 
-              data-url='${resource.url}' 
-              data-filename='${resource.filename}' 
+              data-url='${safeUrlAttr(resource.url)}' 
+              data-filename='${escapeHtml(resource.filename)}' 
               aria-label="Download"
               style="padding: 0.5rem; background: var(--primary); color: white; border: none; border-radius: 4px; cursor: pointer;">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -364,14 +364,14 @@ export function buildCommentsPreviewHTML(comments, postId) {
          data-post-id="${postId}"
          style="padding: 0.75rem; background: var(--bg-secondary); border-radius: 8px; margin-top: 0.5rem; cursor: pointer;">
       <div style="display: flex; gap: 0.75rem;">
-        <img src="${comment.avatar || '/static/default-avatar.png'}" 
-             alt="${comment.name}" 
+        <img src="${safeUrlAttr(comment.avatar || '/static/default-avatar.png')}" 
+             alt="${escapeHtml(comment.name)}" 
              class="comment-avatar" 
              onerror="this.src='/static/default-avatar.png'"
              style="width: 32px; height: 32px; border-radius: 50%;">
         <div style="flex: 1;">
-          <div class="comment-preview-author" style="font-weight: 500; font-size: 0.875rem;">${comment.name || 'Anonymous'}</div>
-          <div class="comment-preview-text" style="font-size: 0.875rem; color: var(--text-secondary); margin-top: 0.25rem;">${comment.text_content}</div>
+          <div class="comment-preview-author" style="font-weight: 500; font-size: 0.875rem;">${escapeHtml(comment.name || 'Anonymous')}</div>
+          <div class="comment-preview-text" style="font-size: 0.875rem; color: var(--text-secondary); margin-top: 0.25rem;">${escapeHtml(comment.text_content)}</div>
         </div>
         <div class="comment-preview-stats" style="display: flex; gap: 0.5rem; align-items: flex-start;">
           ${comment.likes_count > 0 ? `<span style="font-size: 0.75rem;">👍 ${comment.likes_count}</span>` : ''}
@@ -399,7 +399,7 @@ export function createRepliesCard(replies, parentId, context = 'modal') {
 
     return `
       <div 
-        data-resources='${JSON.stringify(comment.resources || {}).replace(/'/g, "&apos;")}'
+        data-resources='${jsonAttr(sanitizeResources(comment.resources || {}))}'
         data-post-id="${comment.post_id}"
         data-comment-id="${comment.id}"
         data-depth="${comment.depth_level}"
@@ -410,10 +410,10 @@ export function createRepliesCard(replies, parentId, context = 'modal') {
       >
         <div class="comment-header" style="display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem;">
           <img 
-            src="${author.avatar || '/static/default-avatar.png'}"
+            src="${safeUrlAttr(author.avatar || '/static/default-avatar.png')}"
             data-action="view-profile"
-            data-username="${author.username || ''}"
-            alt="${author.name || 'User'}"
+            data-username="${escapeHtml(author.username || '')}"
+            alt="${escapeHtml(author.name || 'User')}"
             class="avatar"
             onerror="this.src='/static/default-avatar.png'"
             style="width: 32px; height: 32px; border-radius: 50%; cursor: pointer;"
@@ -422,11 +422,11 @@ export function createRepliesCard(replies, parentId, context = 'modal') {
           <div class="comment-author" style="flex: 1;">
             <div 
               data-action="view-profile"
-              data-username="${author.username || ''}"
+              data-username="${escapeHtml(author.username || '')}"
               class="comment-author-name"
               style="font-weight: 500; font-size: 0.875rem; cursor: pointer;"
             >
-              ${author.name || 'Anonymous'}
+              ${escapeHtml(author.name || 'Anonymous')}
             </div>
             <div class="comment-time" style="font-size: 0.75rem; color: var(--text-secondary);">${formatTime(comment.posted_at)}</div>
           </div>
@@ -434,7 +434,7 @@ export function createRepliesCard(replies, parentId, context = 'modal') {
           ${comment.is_solution ? '<span class="solution-badge" style="padding: 0.25rem 0.5rem; background: var(--success); color: white; border-radius: 4px; font-size: 0.75rem;">✓ Solution</span>' : ''}
         </div>
 
-        <div class="comment-content" style="font-size: 0.9rem; line-height: 1.5;">${comment.text_content}</div>
+        <div class="comment-content" style="font-size: 0.9rem; line-height: 1.5;">${escapeHtml(comment.text_content)}</div>
 
         ${resourcesHTML}
 
@@ -892,7 +892,7 @@ export function buildBookmarkButton(post) {
 
 export function createPostCard(post) {
   const tags = post.tags?.map(tag => `
-    <span class="tag" data-action="view-tag-posts" data-tag="${tag}" style="display: inline-block; padding: 0.25rem 0.75rem; background: var(--bg-tertiary); border-radius: 9999px; font-size: 0.875rem; margin-right: 0.5rem; cursor: pointer;">#${tag}</span>
+    <span class="tag" data-action="view-tag-posts" data-tag="${escapeHtml(tag)}" style="display: inline-block; padding: 0.25rem 0.75rem; background: var(--bg-tertiary); border-radius: 9999px; font-size: 0.875rem; margin-right: 0.5rem; cursor: pointer;">#${escapeHtml(tag)}</span>
   `).join('') || '';
   
   const postTypeIcon = getPostTypeIcon(post.post_type);
@@ -908,7 +908,7 @@ export function createPostCard(post) {
   
   return `
     <div data-resource-length="${length}" 
-         data-resources='${JSON.stringify(post.resources || []).replace(/'/g, "&apos;").replace(/"/g, "&quot;")}' 
+         data-resources='${jsonAttr(sanitizeResources(post.resources || []))}' 
          id="post-${post.id}" 
          data-post-id="${post.id}" 
          class="post-card"
@@ -916,8 +916,8 @@ export function createPostCard(post) {
       
       <div class="post-header" style="display: flex; align-items: flex-start; gap: 1rem;">
         <img data-action='view-avatar' 
-             data-username="${post.author.username}"
-             src="${post.author?.avatar || '/static/default-avatar.png'}" 
+             data-username="${escapeHtml(post.author?.username)}"
+             src="${safeUrlAttr(post.author?.avatar || '/static/default-avatar.png')}" 
             
              class="avatar" 
              onerror="this.src='/static/default-avatar.png'"
@@ -926,10 +926,10 @@ export function createPostCard(post) {
         <div class="post-author" style="flex: 1;">
          <div class="post-author-info" style="display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.25rem;">
             <div data-action="view-profile" 
-                 data-username="${post.author.username}"
+                 data-username="${escapeHtml(post.author?.username)}"
                  class="post-author-name"
                  style="font-weight: 600; cursor: pointer;">
-              ${post.author?.name || 'Anonymous'}
+              ${escapeHtml(post.author?.name || 'Anonymous')}
             </div>
           </div>
           <div class="post-time" style="font-size: 0.875rem; color: var(--text-secondary);">${formatTime(post.posted_at)}</div>
@@ -954,11 +954,11 @@ export function createPostCard(post) {
       
       <div class="post-type-indicator" style="display: flex; align-items: center; gap: 0.5rem; margin-top: 1rem;">
         <span style="display: flex; align-items: center;">${postTypeIcon}</span>
-        <span class="post-type-label" style="text-transform: capitalize; font-size: 0.875rem; color: var(--text-secondary);">${post.post_type}</span>
+        <span class="post-type-label" style="text-transform: capitalize; font-size: 0.875rem; color: var(--text-secondary);">${escapeHtml(post.post_type)}</span>
       </div>
       
-      ${post.title ? `<div class="post-title" style="font-size: 1.25rem; font-weight: 600; margin-top: 1rem;">${post.title}</div>` : ''}
-      <div class="post-content" style="margin-top: 0.75rem; line-height: 1.6;">${post.excerpt || post.text_content || ''}</div>
+      ${post.title ? `<div class="post-title" style="font-size: 1.25rem; font-weight: 600; margin-top: 1rem;">${escapeHtml(post.title)}</div>` : ''}
+      <div class="post-content" style="margin-top: 0.75rem; line-height: 1.6;">${escapeHtml(post.excerpt || post.text_content || '')}</div>
       
       ${resourcesHTML}
       
@@ -1039,7 +1039,7 @@ export function createCommentCard(comment, context = 'modal') {
   const repliesHTML = createRepliesCard(replies, comment.id, context);
   
   return `
-    <div data-resources='${JSON.stringify(comment.resources || []).replace(/'/g, "&apos;")}' 
+    <div data-resources='${jsonAttr(sanitizeResources(comment.resources || []))}' 
          data-post-id="${comment.post_id}"
          data-comment-id="${comment.id}"
          data-depth="${comment.depth_level}" 
@@ -1049,19 +1049,19 @@ export function createCommentCard(comment, context = 'modal') {
       
       <!-- Comment Header -->
       <div class="comment-header" style="display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem;">
-        <img data-action='view-avatar' src="${author.avatar || '/static/default-avatar.png'}" 
+        <img data-action='view-avatar' src="${safeUrlAttr(author.avatar || '/static/default-avatar.png')}" 
              data-action="view-profile"
-             data-username="${author.username || ''}"
-             alt="${author.name || 'User'}"
+             data-username="${escapeHtml(author.username || '')}"
+             alt="${escapeHtml(author.name || 'User')}"
              class="avatar"
              onerror="this.src='/static/default-avatar.png'"
              style="width: 40px; height: 40px; border-radius: 50%; cursor: pointer;">
         
         <div class="comment-author" style="flex: 1;">
           <div data-action="view-profile" 
-               data-username="${author.username || ''}"
+               data-username="${escapeHtml(author.username || '')}"
                class="comment-author-name"
-               style="font-weight: 500; cursor: pointer;">${author.name || 'Anonymous'}</div>
+               style="font-weight: 500; cursor: pointer;">${escapeHtml(author.name || 'Anonymous')}</div>
           <div class="comment-time" style="font-size: 0.875rem; color: var(--text-secondary);">${formatTime(comment.posted_at)}</div>
         </div>
 
@@ -1069,7 +1069,7 @@ export function createCommentCard(comment, context = 'modal') {
       </div>
 
       <!-- Comment Content -->
-      <div class="comment-content" style="font-size: 0.9rem; line-height: 1.5; margin-bottom: 0.5rem;">${comment.text_content}</div>
+      <div class="comment-content" style="font-size: 0.9rem; line-height: 1.5; margin-bottom: 0.5rem;">${escapeHtml(comment.text_content)}</div>
 
       <!-- Comment Resources -->
       ${resourcesHTML}
@@ -1129,7 +1129,7 @@ export function createCommentCard(comment, context = 'modal') {
         ${comment.depth_level < 1 ? `
           <button class="comment-action-btn" 
                   data-action="open-reply"
-                  data-username="${author.username || ''}"
+                  data-username="${escapeHtml(author.username || '')}"
                   data-comment-id="${comment.id}"
                   data-post-id="${comment.post_id}">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -1215,7 +1215,7 @@ export function createLocalCommentCard(comment, context = 'modal') {
   const repliesHTML = createRepliesCard(comment.replies || [], comment.id, context);
   
   return `
-    <div data-resources='${JSON.stringify(comment.resources || []).replace(/'/g, "&apos;")}' 
+    <div data-resources='${jsonAttr(sanitizeResources(comment.resources || []))}' 
          data-post-id="${comment.post_id}"
          data-comment-id="${comment.id}"
          data-depth="${comment.depth_level}" 
@@ -1224,26 +1224,26 @@ export function createLocalCommentCard(comment, context = 'modal') {
          style="padding: 1rem; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 1rem; position: relative;">
       
       <div class="comment-header" style="display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem;">
-        <img data-action='view-avatar' src="${author.avatar || '/static/default-avatar.png'}" 
+        <img data-action='view-avatar' src="${safeUrlAttr(author.avatar || '/static/default-avatar.png')}" 
              data-action="view-profile"
-             data-username="${author.username || ''}"
-             alt="${author.name || 'User'}"
+             data-username="${escapeHtml(author.username || '')}"
+             alt="${escapeHtml(author.name || 'User')}"
              class="avatar"
              onerror="this.src='/static/default-avatar.png'"
              style="width: 40px; height: 40px; border-radius: 50%; cursor: pointer;">
         
         <div class="comment-author" style="flex: 1;">
           <div data-action="view-profile"
-               data-username="${author.username || ''}"
+               data-username="${escapeHtml(author.username || '')}"
                class="comment-author-name"
-               style="font-weight: 500; cursor: pointer;">${author.name || 'Anonymous'}</div>
+               style="font-weight: 500; cursor: pointer;">${escapeHtml(author.name || 'Anonymous')}</div>
           <div class="comment-time" style="font-size: 0.875rem; color: var(--text-secondary);">${formatTime(comment.posted_at)}</div>
         </div>
 
         ${comment.is_solution ? '<span class="solution-badge" style="padding: 0.25rem 0.5rem; background: var(--success); color: white; border-radius: 4px; font-size: 0.75rem;">✓ Solution</span>' : ''}
       </div>
 
-      <div class="comment-content" style="font-size: 0.9rem; line-height: 1.5; margin-bottom: 0.5rem;">${comment.text_content}</div>
+      <div class="comment-content" style="font-size: 0.9rem; line-height: 1.5; margin-bottom: 0.5rem;">${escapeHtml(comment.text_content)}</div>
 
       ${resourcesHTML}
 
@@ -1335,22 +1335,22 @@ export function createLocalCommentCard(comment, context = 'modal') {
 export function renderThreadDetailsHTML(thread) {
   return `
     <div class="thread-header" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
-      <h3 class="thread-title" style="font-size: 1.25rem; font-weight: 600;">${thread.title}</h3>
+      <h3 class="thread-title" style="font-size: 1.25rem; font-weight: 600;">${escapeHtml(thread.title)}</h3>
       <span style="padding: 0.25rem 0.75rem; background: ${thread.requires_approval ? 'var(--warning)' : 'var(--success)'}; color: white; border-radius: 9999px; font-size: 0.75rem;">
         ${thread.requires_approval ? "🔒 Private" : "🌎 Public"}
       </span>
     </div>
 
-    <p style="margin-bottom: 1rem; color: var(--text-secondary);">${thread.description || 'No description'}</p>
+    <p style="margin-bottom: 1rem; color: var(--text-secondary);">${escapeHtml(thread.description || 'No description')}</p>
 
     ${thread.tags && thread.tags.length > 0 ? `
     <div style="margin-bottom: 1rem;">
       <strong>Tags:</strong> 
-      ${thread.tags.map(tag => `<span class="tag" style="display: inline-block; padding: 0.25rem 0.75rem; background: var(--bg-tertiary); border-radius: 9999px; font-size: 0.875rem; margin-right: 0.5rem;">#${tag}</span>`).join('')}
+      ${thread.tags.map(tag => `<span class="tag" style="display: inline-block; padding: 0.25rem 0.75rem; background: var(--bg-tertiary); border-radius: 9999px; font-size: 0.875rem; margin-right: 0.5rem;">#${escapeHtml(tag)}</span>`).join('')}
     </div>
     ` : ''}
 
-    <p style="margin-bottom: 0.5rem;"><strong>Department:</strong> ${thread.department || "None"}</p>
+    <p style="margin-bottom: 0.5rem;"><strong>Department:</strong> ${escapeHtml(thread.department || "None")}</p>
     <p style="margin-bottom: 1rem;"><strong>Members:</strong> ${thread.total_users} / ${thread.max_members || '∞'}</p>
     <p style="margin-bottom: 1rem;"><strong>Last Activity:</strong> ${new Date(thread.last_activity).toLocaleString()}</p>
 
@@ -1359,9 +1359,9 @@ export function renderThreadDetailsHTML(thread) {
     <div class="member-list" style="display: flex; gap: 1rem; flex-wrap: wrap; margin-bottom: 1.5rem;">
       ${thread.members_data.slice(0, 5).map(member => `
         <div class="member" style="text-align: center;">
-          <img data-action='view-avatar' src="${member.avatar || '/static/default-avatar.png'}" style="width: 48px; height: 48px; border-radius: 50%; margin-bottom: 0.25rem;">
-          <div class="member-name" style="font-size: 0.75rem; font-weight: 500;">${member.name.substring(0, 10)}</div>
-          <div class="member-reputation-level" style="font-size: 0.625rem; color: var(--text-secondary);">${member.reputation_level || ''}</div>
+          <img data-action='view-avatar' src="${safeUrlAttr(member.avatar || '/static/default-avatar.png')}" style="width: 48px; height: 48px; border-radius: 50%; margin-bottom: 0.25rem;">
+          <div class="member-name" style="font-size: 0.75rem; font-weight: 500;">${escapeHtml(String(member.name || '').substring(0, 10))}</div>
+          <div class="member-reputation-level" style="font-size: 0.625rem; color: var(--text-secondary);">${escapeHtml(member.reputation_level || '')}</div>
         </div>
       `).join('')}
       ${thread.members_data.length > 5 ? `<div style="font-size: 0.875rem; color: var(--text-secondary); align-self: center;">+${thread.members_data.length - 5} more</div>` : ""}

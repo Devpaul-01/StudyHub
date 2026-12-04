@@ -9,7 +9,7 @@
 
 import { feedState } from './feed.state.js';
 import { WIDGET_ORDER } from './feed.constants.js';
-import { getLoadingSkeleton, hasWidgetData } from './feed.utils.js';
+import { getLoadingSkeleton, hasWidgetData, escapeHtml } from './feed.utils.js';
 import { createPostCard, createCommentCard, createLocalCommentCard, renderThreadDetailsHTML } from './feed.templates.js';
 import { createWidget } from './feed.widgets.js';
 
@@ -219,9 +219,9 @@ export function renderSelectedForkTags() {
   const container = document.getElementById('selected-fork-tags');
   if (!container) return;
   container.innerHTML = feedState.getForkTags().map(tag =>
-    `<span data-value="${tag}" class="tag-badge">
-      ${tag}
-      <button type="button" class="tag-remove" data-action="remove-fork-tag" data-value="${tag}">×</button>
+    `<span data-value="${escapeHtml(tag)}" class="tag-badge">
+      ${escapeHtml(tag)}
+      <button type="button" class="tag-remove" data-action="remove-fork-tag" data-value="${escapeHtml(tag)}">×</button>
     </span>`
   ).join('');
 }
@@ -230,9 +230,9 @@ export function renderSelectedPostTags() {
   const container = document.getElementById('selected-post-tags');
   if (!container) return;
   container.innerHTML = feedState.getPostTags().map(tag =>
-    `<span data-value="${tag}" class="tag-badge">
-      ${tag}
-      <button type="button" class="tag-remove" data-action="remove-post-tag" data-value="${tag}">×</button>
+    `<span data-value="${escapeHtml(tag)}" class="tag-badge">
+      ${escapeHtml(tag)}
+      <button type="button" class="tag-remove" data-action="remove-post-tag" data-value="${escapeHtml(tag)}">×</button>
     </span>`
   ).join('');
 }
@@ -241,9 +241,9 @@ export function renderSelectedThreadTags() {
   const container = document.getElementById('thread-selected-tags');
   if (!container) return;
   container.innerHTML = feedState.getThreadTags().map(tag =>
-    `<span data-value="${tag}" class="tag-badge">
-      ${tag}
-      <button type="button" class="tag-remove" data-action="remove-thread-tag" data-value="${tag}">×</button>
+    `<span data-value="${escapeHtml(tag)}" class="tag-badge">
+      ${escapeHtml(tag)}
+      <button type="button" class="tag-remove" data-action="remove-thread-tag" data-value="${escapeHtml(tag)}">×</button>
     </span>`
   ).join('');
 }
