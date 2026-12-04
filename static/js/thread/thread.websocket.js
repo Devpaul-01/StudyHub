@@ -131,6 +131,7 @@ export function sendMessage(payload) {
     renderNewMessage(optimistic);
   });
 
+  _armAckTimeout(clientTempId);
   _socket.emit(THREAD_WS.SEND, {
     token,
     thread_id:       activeThreadId,
@@ -145,6 +146,46 @@ export function sendMessage(payload) {
   });
 
   return clientTempId;
+}
+
+// TH-08: an emitted message that is never acknowledged (the connection dropped
+// after the emit) must not stay "sending" forever. After the timeout it is
+// marked failed; Retry re-sends it with the SAME client_temp_id, and the server
+// de-duplicates (TH-12), so a message that did arrive is never doubled.
+const ACK_TIMEOUT_MS = 10000;
+
+function _armAckTimeout(clientTempId) {
+  setTimeout(() => {
+    if (!threadState.pendingMessages.has(clientTempId)) return;   // acknowledged
+    failPendingMessage(clientTempId);
+    import('./thread.render.js').then(({ markMessageFailed }) => {
+      markMessageFailed?.(clientTempId);
+    });
+  }, ACK_TIMEOUT_MS);
+}
+
+/**
+ * Re-send an unacknowledged/failed message under its original client_temp_id.
+ * No new optimistic bubble is created: the existing one is reused.
+ * @returns {boolean} false when the socket is not connected
+ */
+export function resendMessage(msg) {
+  if (!_socket || !_socket.connected || !msg?.client_temp_id) return false;
+  threadState.pendingMessages.set?.(msg.client_temp_id, msg);
+  _armAckTimeout(msg.client_temp_id);
+  _socket.emit(THREAD_WS.SEND, {
+    token:           api.getToken(),
+    thread_id:       msg.thread_id ?? threadState.activeThreadId,
+    text_content:    msg.text_content ?? '',
+    client_temp_id:  msg.client_temp_id,
+    reply_to_id:     msg.reply_to_id ?? null,
+    attachments:     msg.attachments ?? [],
+    attachment_url:  msg.attachments?.[0]?.attachment_url  ?? msg.attachment_url  ?? null,
+    attachment_name: msg.attachments?.[0]?.attachment_name ?? msg.attachment_name ?? null,
+    attachment_type: msg.attachments?.[0]?.attachment_type ?? msg.attachment_type ?? null,
+    attachment_size: msg.attachments?.[0]?.attachment_size ?? msg.attachment_size ?? null,
+  });
+  return true;
 }
 
 export function emitTypingStart(threadId) {

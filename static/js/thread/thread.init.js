@@ -15,7 +15,7 @@
 
 import { threadState, resetThreadSession }               from './thread.state.js';
 import { initThreadDelegation, destroyThreadDelegation }  from './thread.delegation.js';
-import { handleLoadThreadList, handleOpenThread }          from './thread.events.js';
+import { handleLoadThreadList, handleOpenThread, handleCatchUpMessages } from './thread.events.js';
 import { fetchCurrentUser }                               from './thread.api.js';
 import { renderThreadList }                               from './thread.render.js';
 import { attachThreadLongPress }                          from './thread.longpress.js';
@@ -202,13 +202,25 @@ function _listen(sock, event, handler) {
 }
 
 function _unbindSocketLifecycle(sock) {
+  document.removeEventListener('visibilitychange', _onVisible);
   for (const [event, handler] of Object.entries(_lifecycle)) {
     sock?.off(event, handler);
     delete _lifecycle[event];
   }
 }
 
+// TH-08: a phone that was backgrounded may have lost the socket silently;
+// when the page becomes visible again, fetch anything newer than what we show.
+function _onVisible() {
+  if (document.visibilityState !== 'visible') return;
+  const threadId = threadState.activeThreadId;
+  if (threadId) handleCatchUpMessages(threadId).catch(() => {});
+}
+
 function _bindSocketLifecycle(sock) {
+  document.removeEventListener('visibilitychange', _onVisible);
+  document.addEventListener('visibilitychange', _onVisible);
+
   // The shared socket is usually already connected by the time we bind, so
   // its first 'connect' has fired and will not fire again.
   _hasConnectedOnce = sock.connected;
@@ -232,6 +244,9 @@ function _bindSocketLifecycle(sock) {
     if (threadId) {
       disconnectThreadWebSocket(threadId);
       initThreadWebSocket(sock, threadId);
+      // TH-08: messages sent while we were offline were never delivered to
+      // this socket - fetch what we missed for the open thread.
+      handleCatchUpMessages(threadId).catch(() => {});
     }
   });
 
