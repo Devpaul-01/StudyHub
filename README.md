@@ -94,7 +94,7 @@ Learnora is one AI infrastructure layer surfaced through five product moments (s
 
 **Real horizontal scaling, not a single-process app pretending to scale.** WebSocket presence (multi-device aware, self-healing on read), the scheduler (Redis distributed lock, fail-closed by design), and per-user WebSocket rate limits all moved from process-local memory to Redis-coordinated state. `gunicorn -w N` with `N > 1` is a genuinely safe deployment shape now, not just an untested one.
 
-**Atomic, race-safe counters.** Member counts, unread-notification counts, and similar aggregates are updated via SQL-level atomic expressions or Redis `INCR`/`DECR` — never a Python-side read-modify-write that would lose updates under concurrent requests.
+**Atomic, race-safe counters.** Member counts and similar aggregates are updated via SQL-level atomic expressions — never a Python-side read-modify-write that would lose updates under concurrent requests.
 
 **Delivery status computed from live presence, never downgraded.** A thread message's `sent → delivered → read` status is computed at send-time from whether recipients are actively viewing the thread, merely online, or offline — and enforced to only move forward, even under concurrent race conditions.
 
@@ -104,7 +104,7 @@ Learnora is one AI infrastructure layer surfaced through five product moments (s
 
 **A typed exception hierarchy with one centralized error handler.** Services raise typed errors (`ValidationError`, `NotFoundError`, `ConflictError`, `RateLimitedError`, and others); one Flask error handler turns all of them into the same response envelope, so no API consumer can tell which code path actually failed — and errors ≥500 route to Sentry along the way, with a PII scrubber stripping auth cookies and password fields by name before any event leaves the process.
 
-**Notification delivery that never blocks the operation it's reporting on.** Every notification write attempts a best-effort real-time WebSocket push, wrapped in its own try/except — a push failure is logged but never propagates, because the underlying row and unread-counter increment already succeeded regardless of whether the live push landed.
+**Notification delivery that never blocks the operation it's reporting on.** Every notification is a durable row written in the caller's transaction; the live WebSocket push and the phone push are queued and sent only after that transaction commits (dropped if it rolls back), wrapped so a failure is logged but never propagates, and phone pushes are delivered by a worker rather than in the request. The unread count is an indexed `COUNT(*)`, so it cannot drift from the rows.
 
 **Three background-processing mechanisms, chosen deliberately, not interchangeably.** APScheduler with a Redis distributed lock for scheduled work where duplicate execution is a real correctness bug; RQ for durable, retryable work that needs to survive a process restart (email delivery); a bounded `ThreadPoolExecutor` for AI dispatch that needs to not block a WebSocket event loop but doesn't need queue durability.
 
@@ -230,7 +230,7 @@ Both suites run automatically on every push and pull request to `main` via GitHu
 | Distributed lock mutual exclusion | 0 overlapping holders across 90 trials at up to 25 processes; the naive GET-then-SET control produced up to 4,750 |
 | Lock fail-closed under Redis outage | 30/30 correctly refused the lock across 3 failure shapes (dead port, `ConnectionError`, `TimeoutError`) |
 | AI error-classifier boundaries | 37/37 constructed cases pass. The first run found 36/37 (an underscore-joined `model_not_found` code misclassified as non-retryable); the regex was fixed and regression tests added |
-| Atomic unread counter | 0 lost updates across 15 trials at up to 100 processes; the naive read-modify-write control lost a median 63% at N=100 |
+| Atomic Redis `INCR` counter (a since-retired unread counter's increment; see `benchmarks/reports/M7_atomic_counter.md`) | 0 lost updates across 15 trials at up to 100 processes; the naive read-modify-write control lost a median 63% at N=100 |
 
 These prove behavior against constructed inputs and a real Redis, not against live providers or production load. The reports state each experiment's limits, including the reduced concurrency ceiling on the counter test.
 

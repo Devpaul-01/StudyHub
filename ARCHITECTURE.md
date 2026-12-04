@@ -480,28 +480,43 @@ High-compatibility connection requests (`compatibility_score >= 70`, computed by
 
 ## 10. Notification architecture
 
-![Notification fan-out — single funnel point, three synchronized writes, self-healing unread counter](assets/architecture/notification-fanout.png)
-
 ```mermaid
 flowchart TB
-    CALLER["15+ call sites across the codebase<br/>(mentions, badges, connections, threads, homework...)"]
+    CALLER["~35 call sites across the codebase<br/>(mentions, badges, connections, threads, homework...)"]
     NOTIFY["notification_service.notify()<br/>single funnel point"]
     CALLER --> NOTIFY
-    NOTIFY --> ROW["Notification row inserted<br/>Postgres — source of truth"]
-    NOTIFY --> COUNTER["Redis unread-counter INCR<br/>atomic, never read-modify-write"]
-    NOTIFY --> PUSH["Best-effort WebSocket push<br/>wrapped in try/except"]
-    ROW --> DONE1[Persisted regardless of push outcome]
-    COUNTER -.->|TTL + self-healing read| HEAL["On read: if key missing/expired,<br/>recompute from real COUNT and reseed"]
-    PUSH -.->|failure| LOG["Logged, never raised —<br/>the row and counter are already durable"]
+    NOTIFY --> RULES{"Recipient setting off?<br/>Recipient blocked the actor?<br/>Repeat of a deduped event?"}
+    RULES -->|yes| NONE["Nothing created, returns None"]
+    RULES -->|no| ROW["Notification row inserted<br/>Postgres, source of truth"]
+    ROW --> COMMIT{"Caller's transaction<br/>commits?"}
+    COMMIT -->|rolls back| DROP["Queued pushes dropped"]
+    COMMIT -->|commits| WS["WebSocket event to the user's room<br/>(best-effort, Redis message queue)"]
+    COMMIT -->|commits| JOB["Push job on the push queue<br/>(only if Firebase is configured)"]
+    JOB --> WORKER["Worker: FCM push, prune dead tokens"]
+    ROW --> COUNT["Unread count = indexed COUNT(*)<br/>GET /profile/notifications/unread-count"]
 ```
 
-`notification_service.notify()` is the one funnel every notification-producing call site goes through, which is what makes the three side effects below consistent instead of independently reimplemented per call site:
+`notification_service.notify()` is the one funnel every notification-producing call site goes through, which keeps the rules below consistent instead of reimplemented per call site. It does not commit: the caller's transaction owns that, like every other service function.
 
-1. **A `Notification` row is inserted into Postgres** — the durable source of truth. This is what a client sees on the next poll/fetch regardless of whether the real-time push below succeeded.
-2. **The Redis unread-counter is incremented atomically** (`counter_cache_service.increment_unread_notification_count`), via a native `INCR`, never a read-then-write. Two concurrent `notify()` calls for the same user racing on a read-modify-write would lose an increment; `INCR` can't.
-3. **A WebSocket push is attempted, best-effort.** It's wrapped in its own `try/except` — a push failure is logged but never propagates, because the row already exists and the counter is already incremented regardless of whether the live push landed.
+**Before anything is written**, `notify()` returns `None` and creates nothing when:
 
-The unread counter itself carries a TTL specifically so it can **self-heal**: on any read, if the Redis key is missing, expired, or otherwise unreadable, the counter is silently recomputed from a real `COUNT(*)` query and reseeded rather than trusted blindly or left broken. This bounds the lifetime of any invalidation bug — a missed decrement, a bad deploy that skipped an update path — to at most one TTL window, regardless of what actually caused the drift.
+- the recipient turned notifications off (`notification_settings["enable_notification"] is False`). The setting is enforced at *creation*, so opted-out users cost no rows, pushes or counters, and existing history stays visible;
+- the recipient has **blocked the actor** (`actor_id`, passed by every producer that has a human actor). Blocking used to stop only connection requests;
+- `dedupe=True` and the same actor already caused a notification of that type about that object for this recipient (comment likes use this, so like/unlike/like does not re-notify).
+
+**Then**, in the caller's transaction:
+
+1. **A `Notification` row is inserted** — the durable source of truth, with the `actor_id` and a `link`. Links are validated as same-origin app paths and, when a producer passes none, derived from `related_type`/`related_id` (post, comment → its post, thread, user profile, help request, the app home for homework).
+2. **A live push is queued on the session**, not sent. After the outermost transaction **commits**, the WebSocket event is emitted and, if Firebase is configured, one push job is enqueued on the push queue. If the transaction rolls back the queued pushes are dropped; each push remembers the (sub)transaction it was created in, so rolling back a `SAVEPOINT` drops only its own. Previously the push went out before the commit, so a rolled-back request left clients holding a card for a row that never existed.
+3. **Failures never propagate.** A failed WebSocket emit or push enqueue is logged; the row already exists and shows up on the next fetch. Clients also refetch on every Socket.IO (re)connect, so events missed during an outage are recovered from the database.
+
+**There is no Redis unread counter.** The unread count is an indexed `COUNT(*)` over `ix_notifications_user_read_created (user_id, is_read, created_at)`, so it cannot drift from the rows. An earlier Redis counter was removed: nothing read it, a missing key made `INCR`/`DECR` create a wrong value that readers would have trusted, every write refreshed its TTL so drift never healed for an active user, and it was bumped before the transaction committed. Badges use the count-only `GET /profile/notifications/unread-count`; `GET /profile/notifications/all` is a cursor-paginated list (`limit`, `before_id`, `has_more`, `next_cursor`).
+
+**Types and filters** are declared once in `services/notification_types.py` (chip → types, links that don't apply); the route filter, the frontend chip list and the producers are checked against it by tests.
+
+**Retention.** `purge_old_notifications_job` runs daily (distributed lock, maintenance queue, bounded batches): read notifications are deleted after 60 days, unread after 365, and no user keeps more than their newest 1,000.
+
+**Push** is delivered by the worker, not in a request: `services/jobs/push_jobs.py` reads the user's current FCM token, sends a data-only message (so the service worker opens the notification's own link), removes a dead token, and raises on a transient failure so RQ retries. It is off unless the `FIREBASE_*` variables and credentials are set (`services/push_config.py`, `services/push_notifications.py`), and the settings toggle is not rendered when it is off.
 
 ---
 
@@ -745,7 +760,7 @@ Covered in §3. The short summary: a typed exception hierarchy (`errors.py`) wit
 ![Distributed scheduler locking and denormalized-counter reconciliation — assume failure, detect drift, recover without duplicating work](assets/architecture/reliability-locking-reconciliation.png)
 
 - **Idempotent batch deletes.** `cleanup_expired_activity_feed_job` (§ Background Jobs) deletes expired rows in bounded batches of IDs rather than one unbounded `DELETE ... WHERE`, with one commit per batch. Re-running after a partial failure or a duplicate enqueue simply matches fewer or zero rows on the next batch-select — a correctness no-op, not a special retry path.
-- **Atomic counters instead of read-modify-write.** Member counts, message counts, and the unread-notification counter are all updated via SQL-level atomic expressions or Redis `INCR`/`DECR`, never a Python-side read-then-write that would lose updates under concurrent requests.
+- **Atomic counters instead of read-modify-write.** Member counts and similar aggregates are updated via SQL-level atomic expressions, never a Python-side read-then-write that would lose updates under concurrent requests. (Unread counts are not stored counters at all: the unread-notification count is an indexed `COUNT(*)`, §10.)
 - **A reconciliation safety net**, not a primary consistency mechanism (§8), running weekly against real `COUNT(*)` queries.
 - **Batched queries where N+1 would otherwise creep in.** The connections/leaderboard services batch-load profile data, connection status, and mutual-connection counts via `IN`-clause and `GROUP BY` queries across a whole page of results, rather than querying per-row.
 - **Retry policies scoped per job**, not one blanket retry count (§ Background Jobs) — a low-stakes, read-only weekly alert job gets 2 attempts with a fixed 60s backoff; a genuinely important email send gets 3 attempts with escalating backoff.

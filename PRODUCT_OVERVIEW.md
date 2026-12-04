@@ -167,9 +167,9 @@ Every reputation change behind these numbers is individually auditable, not just
 
 ## 12. Notifications — synchronous UI, asynchronous reality
 
-Nearly everything on the platform that happens to *you* — a connection request, a badge earned, a homework help offer, a thread `@mention`, a level-up — funnels through one notification service (`ARCHITECTURE.md` §10) that does three things every time, in the same call: writes a durable database row, atomically increments a Redis-backed unread counter, and attempts a best-effort real-time WebSocket push.
+Nearly everything on the platform that happens to *you* — a connection request, a badge earned, a homework help offer, a thread `@mention`, a comment on a post you follow, a level-up — funnels through one notification service (`ARCHITECTURE.md` §10). It writes a durable database row and, once the surrounding change has actually been saved, attempts a best-effort real-time push (and a phone push if you enabled it).
 
-The product-facing guarantee this produces: **a notification is never lost because a real-time push failed.** If you're offline when something happens, the row and the counter both already exist by the time you're back — the live push is a nice-to-have on top of a durable write, never a requirement for the notification to exist at all. The unread counter itself is self-healing (`ARCHITECTURE.md` §10) — if it's ever wrong for any reason, the next read silently recomputes and repairs it, bounding how long any drift can persist.
+The product-facing guarantees this produces: **a notification is never lost because a real-time push failed** — if you're offline when something happens, the row already exists, and your device re-checks for anything it missed whenever it reconnects. **You only hear about things that really happened**: nothing is announced for a change that was rolled back. **You stay in control**: turning notifications off stops them being created, people you have blocked cannot notify you, repeats like like/unlike/like collapse into one, and every notification opens the thing it is about. The unread badge is always the true number of unread rows, and old notifications are cleaned up automatically (read ones after 60 days, unread after a year).
 
 ---
 
@@ -192,7 +192,7 @@ Most of what makes these features feel fast and reliable isn't visible in the pr
 - Every domain above that shows a **live status indicator** (thread delivery ticks, "who's online," typing indicators) is backed by Redis-coordinated presence tracking that's correct across multiple app server instances, not a single process's best guess (`ARCHITECTURE.md` §14).
 - Every domain with a **denormalized count** (comments, bookmarks, thread members) has a weekly reconciliation job checking it against ground truth, with the auto-correct-vs-alert decision made per counter based on what the count actually gates (`ARCHITECTURE.md` §8, `BACKGROUND_JOBS.md` §2.2).
 - Every **AI-touching surface** — posts, threads, standalone chat — shares one failure-classified retry engine rather than five independent implementations (`ARCHITECTURE.md` §11).
-- Every **notification-producing action** across every domain funnels through the same durable-write-plus-best-effort-push pattern (`ARCHITECTURE.md` §10).
+- Every **notification-producing action** across every domain funnels through the same durable-write-then-push-after-commit pattern (`ARCHITECTURE.md` §10).
 
 The product surface is intentionally broad — social, content, homework, gamification, AI, real-time — but it's built on a comparatively small number of shared mechanisms reused consistently across domains, rather than each feature reinventing its own version of caching, notification delivery, or failure handling.
 
