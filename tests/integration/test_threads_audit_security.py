@@ -824,3 +824,55 @@ class TestHistoryPaging:
         tms.create_thread_message(user_id=u.id, thread_id=t.id, text_content="mine", client_msg_id="tmp_x")
         m = client.get(f"{B}/{t.id}/messages", headers=auth_headers(u)).get_json()["data"]["messages"][0]
         assert m["client_temp_id"] == "tmp_x" and m["thread_id"] == t.id
+
+
+class TestHandlerGuard:
+    """TH-21 / TH-31: malformed payloads, silent failures and cheap-event limits."""
+
+    def test_emoji_validation(self):
+        from services.websocket_threads import _valid_emoji
+        for ok in ("👍", "🔥", "❤️", "1️⃣", "👨‍👩‍👧"):
+            assert _valid_emoji(ok), ok
+        for bad in ("", "  ", "hello", "<b>", "x" * 11, "a", "&lt;", None, 5, "\x00", "'", "😀" * 11):
+            assert not _valid_emoji(bad), repr(bad)
+
+    def test_non_dict_payload_becomes_empty_dict(self):
+        from services.websocket_threads import _guard
+        seen = {}
+
+        class M:
+            def _get_current_user(self): return 1
+            def _emit_error(self, msg, *a, **k): seen["err"] = msg
+
+        wrapped = _guard(lambda data: seen.setdefault("data", data), "some_event", M())
+        wrapped(None)
+        assert seen["data"] == {}
+        seen.clear()
+        wrapped("not a dict")
+        assert seen["data"] == {}
+
+    def test_unexpected_exception_is_reported_to_the_client(self, app, db_session, monkeypatch):
+        from services import websocket_threads as wt
+        sent = []
+
+        class M:
+            def _get_current_user(self): return 1
+            def _emit_error(self, msg, *a, **k): sent.append(("error", msg))
+
+        monkeypatch.setattr(wt, "emit", lambda ev, payload=None, **k: sent.append((ev, payload)))
+
+        def boom(data):
+            raise RuntimeError("kaput")
+
+        with app.test_request_context():
+            wt._guard(boom, "pin_thread_message", M())({"message_id": 1})
+            wt._guard(boom, "send_thread_message", M())({"client_temp_id": "tmp_1"})
+        assert ("error", "Something went wrong - please try again") in sent
+        assert ("thread_message_error", {"client_temp_id": "tmp_1", "message": "Failed to send message"}) in sent
+
+    def test_cheap_events_are_throttled_per_user(self, fakeredis_client):
+        from services.websocket_threads import _event_allowed
+        results = [_event_allowed(77, "thread_typing") for _ in range(25)]
+        assert results[:20] == [True] * 20 and results[20:] == [False] * 5
+        assert _event_allowed(78, "thread_typing") is True          # other user unaffected
+        assert _event_allowed(77, "request_ai_response") is True    # unlisted events untouched

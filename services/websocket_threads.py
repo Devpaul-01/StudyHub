@@ -412,6 +412,113 @@ class ThreadTypingManager(TypingStatusManager):
 # THREAD WEBSOCKET MANAGER
 # ============================================================================
 
+# ============================================================================
+# Handler guard, per-event throttles and emoji validation (TH-21, TH-31)
+# ============================================================================
+
+# Cheap events (typing, reactions, read/delivered receipts) each run DB queries
+# and fan out to a room, so they get their own Redis-backed per-user windows.
+# (limit, window seconds). Throttled events are dropped silently: they are
+# cosmetic and the client re-sends state naturally.
+_EVENT_LIMITS = {
+    "thread_typing":          (20, 10),
+    "thread_typing_stop":     (20, 10),
+    "add_thread_reaction":    (20, 10),
+    "remove_thread_reaction": (20, 10),
+    "mark_thread_read":       (30, 10),
+    "message_delivered":      (60, 10),
+}
+_event_rate_limiter = RedisFixedWindowLimiter(key_prefix="sh:1:ws:evt")
+
+
+def _event_allowed(user_id: int, event: str) -> bool:
+    limit = _EVENT_LIMITS.get(event)
+    if not limit:
+        return True
+    allowed, _remaining = _event_rate_limiter.check_rate_limit(
+        key=f"{event}:{user_id}", limit=limit[0], window=limit[1],
+    )
+    return allowed
+
+
+_EMOJI_FORBIDDEN = set('<>&"\'/\\`')
+
+
+def _valid_emoji(value) -> bool:
+    """
+    An emoji reaction is 1-10 characters, not text and not markup. (The column
+    is String(10); anything longer failed at the DB with no feedback, and any
+    string was accepted before.) Digits/#/* stay allowed for keycap emoji.
+    """
+    if not isinstance(value, str):
+        return False
+    value = value.strip()
+    if not 1 <= len(value) <= 10:
+        return False
+    for ch in value:
+        if ch in _EMOJI_FORBIDDEN or ch.isalpha() or ord(ch) < 32:
+            return False
+    return True
+
+
+def _guard(fn, event: str, manager):
+    """
+    Wrap a socket handler so that:
+      - a non-dict payload becomes {} (the handler's own validation then
+        answers "... required" instead of crashing on data.get),
+      - an unexpected exception is logged, rolled back and REPORTED to the
+        client (thread_error, plus thread_message_error with the
+        client_temp_id for sends) instead of vanishing,
+      - cosmetic high-frequency events are throttled per user.
+    """
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(data=None, *args, **kwargs):
+        if not isinstance(data, dict):
+            data = {}
+        try:
+            if event in _EVENT_LIMITS:
+                uid = manager._get_current_user()
+                if uid and not _event_allowed(uid, event):
+                    return None
+            return fn(data, *args, **kwargs)
+        except Exception as exc:  # noqa: BLE001
+            try:
+                db.session.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+            current_app.logger.error(
+                f"[THREAD_HANDLER_ERROR] event={event} error={exc!r}", exc_info=True
+            )
+            try:
+                if event == "send_thread_message" and data.get("client_temp_id"):
+                    emit("thread_message_error", {
+                        "client_temp_id": data.get("client_temp_id"),
+                        "message": "Failed to send message",
+                    })
+                else:
+                    manager._emit_error("Something went wrong - please try again")
+            except Exception:  # noqa: BLE001
+                pass
+            return None
+
+    return wrapper
+
+
+class _GuardedSocketIO:
+    """Proxy whose .on() decorator wraps every handler with _guard."""
+
+    def __init__(self, sio, manager):
+        self._sio = sio
+        self._manager = manager
+
+    def on(self, event, *args, **kwargs):
+        def decorator(fn):
+            return self._sio.on(event, *args, **kwargs)(_guard(fn, event, self._manager))
+        return decorator
+
+
 class ThreadWebSocketManager:
     """
     Production WebSocket manager for the Thread group chat system.
@@ -658,7 +765,7 @@ class ThreadWebSocketManager:
 
     def register_handlers(self) -> None:
 
-        sio = self.socketio
+        sio = _GuardedSocketIO(self.socketio, self)
 
         # ================================================================
         # JOIN / LEAVE ROOM
@@ -832,7 +939,7 @@ class ThreadWebSocketManager:
             # Extract fields early so they're available in the except block
             thread_id      = data.get("thread_id")
             client_temp_id = data.get("client_temp_id")
-            text_content_raw = data.get("text_content", "").strip()
+            text_content_raw = str(data.get("text_content") or "").strip()
             has_attachment = bool(data.get("attachments") or data.get("attachment_url"))
 
             current_app.logger.info(
@@ -1176,6 +1283,9 @@ class ThreadWebSocketManager:
                 if not thread_id:
                     return
 
+                if not self._is_member(thread_id, user_id):
+                    return
+
                 self.typing_mgr.stop_typing(thread_id, user_id)
 
                 self.socketio.emit(
@@ -1211,7 +1321,11 @@ class ThreadWebSocketManager:
 
             try:
                 message_id = data.get("message_id")
-                emoji      = data.get("emoji", "").strip()
+                emoji      = data.get("emoji")
+                if emoji is not None and not _valid_emoji(emoji):
+                    self._emit_error("Invalid reaction")
+                    return
+                emoji = (emoji or "").strip()
 
                 current_app.logger.info(
                     f"[REACTION_RECEIVED] "
@@ -1299,6 +1413,7 @@ class ThreadWebSocketManager:
                     exc_info=True
                 )
                 db.session.rollback()
+                self._emit_error("Something went wrong - please try again")
 
         # ----------------------------------------------------------------
 
@@ -1332,6 +1447,11 @@ class ThreadWebSocketManager:
                         f"user_id={user_id} message_id={message_id} "
                         f"reason=message_not_found"
                     )
+                    return
+
+                # TH-31: only members of the message's thread may touch (and
+                # trigger a broadcast for) its reactions.
+                if not self._is_member(msg.thread_id, user_id):
                     return
 
                 reaction = ThreadMessageReaction.query.filter_by(
@@ -1369,6 +1489,7 @@ class ThreadWebSocketManager:
                     exc_info=True
                 )
                 db.session.rollback()
+                self._emit_error("Something went wrong - please try again")
 
         # ================================================================
         # EDIT MESSAGE
@@ -1484,6 +1605,7 @@ class ThreadWebSocketManager:
                     exc_info=True
                 )
                 db.session.rollback()
+                self._emit_error("Something went wrong - please try again")
 
         # ================================================================
         # DELETE MESSAGE
@@ -1584,6 +1706,7 @@ class ThreadWebSocketManager:
                     exc_info=True
                 )
                 db.session.rollback()
+                self._emit_error("Something went wrong - please try again")
 
         # ================================================================
         # PIN / UNPIN MESSAGE
@@ -1717,6 +1840,7 @@ class ThreadWebSocketManager:
                     exc_info=True
                 )
                 db.session.rollback()
+                self._emit_error("Something went wrong - please try again")
 
         # ----------------------------------------------------------------
 
@@ -1792,6 +1916,7 @@ class ThreadWebSocketManager:
                     exc_info=True
                 )
                 db.session.rollback()
+                self._emit_error("Something went wrong - please try again")
 
         # ================================================================
         # MARK THREAD AS READ
@@ -2136,6 +2261,7 @@ class ThreadWebSocketManager:
                     f"sid={sid} error={e!r}",
                     exc_info=True
                 )
+                self._emit_error("Something went wrong - please try again")
 
         @sio.on("thread_ai_action")
         def handle_thread_ai_action(data):
