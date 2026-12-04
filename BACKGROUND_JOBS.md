@@ -78,7 +78,7 @@ Every process that loses the lock race logs the skip. For the weekly/monthly sna
 
 **Last-run records.** When a locked job finishes, `_run_locked` writes its outcome (`ok`/`error`, finish time, duration, instance) to `sh:1:sched:lastresult:{job_id}` (30-day TTL, fail-open). This is separate from `sh:1:sched:lastrun:{job_id}`, the plain last-success timestamp the overdue check reads. `GET /admin/scheduler` lists every job in `scheduler.SCHEDULED_JOBS` with that record, so the card is the same on every instance and shows when a job last ran and whether it failed; a skipped tick does not overwrite it. Only `running`/`next_run_time` describe the answering instance's own APScheduler.
 
-### 2.2 The nine jobs
+### 2.2 The scheduled jobs
 
 #### `weekly_leaderboard_snapshot`
 - **Purpose:** Writes weekly `LeaderboardSnapshot` rows (global rank, department rank, score) used for "you moved up 3 places this week" trend indicators.
@@ -131,6 +131,12 @@ Every process that loses the lock race logs the skip. For the weekly/monthly sna
 - **Processing:** Fires the locked tick, which enqueues `alert_stale_ai_conversations_job` onto `maintenance_queue` — full detail in §3.2.
 - **Design note:** This job deliberately mirrors `reconciliation_service.py`'s own "alert vs. auto-correct" split for capacity-gating counters (§2.2 above), applied to a new situation of the same shape — surfacing a number worth knowing about without the job unilaterally deciding a retention or deletion policy on the application's behalf.
 
+#### `notification_cleanup`
+- **Purpose:** Retention for the `notifications` table, which nothing used to prune.
+- **Trigger:** Cron — daily at 04:10 UTC.
+- **Processing:** Enqueues `purge_old_notifications_job` on the maintenance queue (§3.3d); the scheduler tick itself only enqueues, under the same distributed lock as the other jobs.
+- **Idempotency:** A second run finds nothing past the cutoffs.
+
 ---
 
 ## 3. RQ queues
@@ -151,7 +157,7 @@ flowchart LR
     WK -->|exhausted retries| FAILED["RQ FailedJobRegistry<br/>(inspectable, not silently dropped)"]
 ```
 
-Two named queues, both consumed by the same `worker.py` process (or several, for horizontal scale): `email_queue` and `maintenance_queue`. Separating them by name — rather than one generic queue — means a burst of email sends can't starve maintenance jobs behind it in the same FIFO line, and vice versa.
+Three named queues, all consumed by the same `worker.py` process (or several, for horizontal scale): `email_queue`, `push_queue` (phone push notifications, §3.3e) and `maintenance_queue`. Separating them by name — rather than one generic queue — means a burst of email sends can't starve maintenance jobs behind it in the same FIFO line, and vice versa.
 
 ### 3.1 `send_email_job`
 
@@ -204,6 +210,20 @@ Two named queues, both consumed by the same `worker.py` process (or several, for
 - **Returns:** `{purged, assets_deleted, assets_failed, stamped}`.
 - **Idempotency:** A second run finds nothing past the cutoff.
 
+### 3.3d `purge_old_notifications_job`
+
+- **Purpose:** Bounded retention for notifications. Deletes **read** notifications older than `NOTIFICATION_READ_RETENTION_DAYS` (60), **unread** ones older than `NOTIFICATION_UNREAD_RETENTION_DAYS` (365), and anything beyond a user's newest `NOTIFICATION_PER_USER_CAP` (1000).
+- **Bounds:** 1000 rows per batch with one commit each, at most 200 batches per criterion, and at most 200 over-cap users per run; a backlog drains over successive daily runs.
+- **Returns:** `{read_deleted, unread_deleted, over_cap_users, over_cap_deleted}`.
+- **Idempotency:** A second run finds nothing past the cutoffs. The thresholds are constants at the top of the notification section of `maintenance_jobs.py`.
+
+### 3.3e `deliver_push_notification_job`
+
+- **Purpose:** Sends one Firebase Cloud Messaging push for one committed notification. Enqueued by `notification_service.notify()` **after** the caller's transaction commits (never for a rolled-back one), and only in processes where Firebase is configured, so the web request never waits on Firebase.
+- **Arguments:** plain values only (`user_id`, title, body, link, type, notification id). The device token is **not** put on the queue: the job reads the user's *current* token, so a token cleared at logout or replaced by a newer registration is respected.
+- **Outcomes:** `sent`; `no_token`; `unregistered` (the token is dead, so it is removed unless the user registered a newer one while the job ran); a transient failure **raises** so RQ retries it (`PUSH_DELIVERY_RETRY`). After the retries the notification still exists in the app, so giving up is fine.
+- **Needs:** the worker must have `FIREBASE_CREDENTIALS_PATH` (see README); without it the job is never enqueued.
+
 ### 3.4 Retry configuration (`job_specs.py`)
 
 Retry policy is scoped per job, not a single blanket setting applied to every queue. A low-stakes, easily-repeated job and a user-facing email send don't warrant the same number of attempts or the same backoff curve, and `job_specs.py` exists specifically so that distinction is visible in one place rather than buried at each individual `enqueue()` call:
@@ -216,6 +236,8 @@ Retry policy is scoped per job, not a single blanket setting applied to every qu
 | `purge_stale_auth_data_job` | 3 | `[30, 300]` — escalating (`AUTH_CLEANUP_RETRY`) |
 | `purge_archived_ai_conversations_job` | 3 | `[30, 300]` — escalating (`AI_ARCHIVE_PURGE_RETRY`) |
 | `purge_orphan_message_uploads_job` | 3 | `[30, 300]` — escalating (`MESSAGE_UPLOAD_SWEEP_RETRY`) |
+| `purge_old_notifications_job` | 3 | `[30, 300]` — escalating (`NOTIFICATION_CLEANUP_RETRY`) |
+| `deliver_push_notification_job` | 2 | `[10, 60]` — escalating (`PUSH_DELIVERY_RETRY`) |
 
 The email job's tighter initial backoff (10s) reflects that a transient SMTP hiccup is often gone within seconds; the cleanup job's wider spread (30s → 300s) gives more room for whatever caused a batch delete to fail — a lock contention, a transient connection drop — to clear before retrying a heavier operation.
 
@@ -236,7 +258,7 @@ sequenceDiagram
         WP->>Op: Log error, exit(1)
         Note over WP: Prevents this process from also<br/>becoming a scheduler-lock participant
     else SCHEDULER_ENABLED is false/unset
-        WP->>RQ: Instantiate Worker([email_queue, maintenance_queue])
+        WP->>RQ: Instantiate Worker([email_queue, push_queue, maintenance_queue])
         RQ->>RQ: work(burst=False) — block, process jobs as they arrive
     end
 ```

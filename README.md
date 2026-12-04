@@ -185,7 +185,9 @@ The scheduler runs in-process inside `app.py`/`start-all.py` whenever `SCHEDULER
 | `PUBLIC_BASE_URL` | **Required in production, must be `https://`.** Origin used to build emailed verification/reset links — never taken from request headers, so a forged `Host`/`X-Forwarded-Host` cannot redirect those links. Falls back to `CURRENT_URL` when only that is set; in development it falls back to the request host |
 | `CURRENT_URL` / `PORT` | Base URL used by other features (default `http://127.0.0.1:5001/`) and the listen port (default 5001) |
 | `SENTRY_DSN` | Optional — error tracking is fully fail-open if unset |
-| Cloudinary / Flask-Mail / Firebase credentials | Media storage, email, and push notification integrations |
+| `FIREBASE_CREDENTIALS_PATH` | Path to the Firebase service-account JSON (default `firebase-credentials.json`). Needed by the web app **and the worker** to send push notifications; without it push is simply off |
+| `FIREBASE_WEB_API_KEY`, `FIREBASE_PROJECT_ID`, `FIREBASE_MESSAGING_SENDER_ID`, `FIREBASE_APP_ID`, `FIREBASE_VAPID_KEY` | Web push client config (all required; `FIREBASE_AUTH_DOMAIN` and `FIREBASE_STORAGE_BUCKET` optional). Injected into the page and the service worker by the server; the Push Notifications toggle is not shown unless these are set |
+| Cloudinary / Flask-Mail credentials | Media storage and email integrations |
 
 ## Testing
 
