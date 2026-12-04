@@ -294,44 +294,47 @@ def like_comment(current_user, comment_id):
         post = Post.query.get(comment.post_id)
         if post and post.is_locked:
             return error_response("Post is locked")
+
         existing = CommentLike.query.filter_by(student_id=current_user.id, comment_id=comment_id).first()
         if existing:
-            # Unlike
-            db.session.delete(existing)
-            comment.likes_count = max(0, comment.likes_count - 1)
+            # Unlike. Only the request that actually removed the row moves the counter.
+            removed = CommentLike.query.filter_by(id=existing.id).delete(synchronize_session=False)
+            if removed:
+                adjust_counter(Comment, comment_id, "likes_count", -1)
             db.session.commit()
             return success_response("Comment unliked", data={"liked": False, "count": comment.likes_count})
-            
-        else:
-            # Like
-            new_like = CommentLike(
-                comment_id=comment_id,
-                student_id=current_user.id
+
+        # Like. The unique constraint decides the winner of concurrent requests.
+        try:
+            with db.session.begin_nested():
+                db.session.add(CommentLike(comment_id=comment_id, student_id=current_user.id))
+        except IntegrityError:
+            db.session.rollback()
+            comment = Comment.query.get(comment_id)
+            return success_response("Comment liked", data={"liked": True, "count": comment.likes_count})
+
+        adjust_counter(Comment, comment_id, "likes_count", 1)
+
+        # Notify the comment author once per liker (dedupe=True: like -> unlike
+        # -> like must not notify again).
+        if comment.student_id != current_user.id:
+            notification_service.notify(
+                user_id=comment.student_id,
+                title=f"{current_user.name} liked your comment",
+                body="",
+                notification_type="like",
+                related_type="comment",
+                related_id=comment_id,
+                actor_id=current_user.id,
+                dedupe=True,
             )
-            db.session.add(new_like)
-            comment.likes_count += 1
-            
-            # Notify comment author
-            if comment.student_id != current_user.id:
-                # AUDIT ENG-3 FIX: migrated off a direct Notification(...)
-                # construction to notification_service.notify() — same
-                # fields, same values, unchanged behavior otherwise.
-                notification_service.notify(
-                    user_id=comment.student_id,
-                    title=f"{current_user.name} liked your comment",
-                    body="",
-                    notification_type="like",
-                    related_type="comment",
-                    related_id=comment_id,
-                    actor_id=current_user.id,
-                    dedupe=True,  # like -> unlike -> like must not re-notify
-                )
         db.session.commit()
         return success_response("Comment liked", data={"liked": True, "count": comment.likes_count})
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Comment like error: ", exc_info=True)
-        return error_response("Failed to like comment", 500)    
+        return error_response("Failed to like comment", 500)
+
 
 @posts_comments_bp.route("/comments/<int:comment_id>/mark-helpful", methods=["POST"])
 @limiter.limit(RateLimitTier.BURST_OK, key_func=user_or_ip_key)
