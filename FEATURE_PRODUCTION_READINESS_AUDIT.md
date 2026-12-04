@@ -1,45 +1,60 @@
-# Feature Production-Readiness Audit — Authentication & Onboarding
+# Feature Production-Readiness Audit — Posts
 
-- **Repository:** `Devpaul-01/StudyHub` (Flask / SQLAlchemy / Redis-RQ / Flask-SocketIO)
-- **Audit date:** 2026-11-19
-- **Scope:** Registration, email verification, login/logout, token refresh, password reset, Google OAuth, onboarding wizard, onboarding suggestions/connect, complete-registration.
-- **Method:** Static trace of frontend → API → services → models; existing tests run (121 passed); 17 scratch characterization tests written **in a throw-away copy of the repo** (`/home/claude/scratch`, outside the audited tree). No application source, config, dependency, test or DB state in the audited repo was changed. This file is the only addition.
+| | |
+|---|---|
+| **Feature audited** | Posts (create / edit / delete, feed & discovery, reactions, views, comments, solved state, tags, resources, reporting, post-attached threads, post AI helpers) |
+| **Repository / commit** | `Devpaul-01/StudyHub` @ `7fbdaf36d336f478fd15c2c0e388a5bf7142568c` |
+| **Audit date** | 2026-11-20 |
+| **Mode** | Read-only investigation. No application source, config, dependency or DB state was modified. Verification scripts live outside the repo (`/tmp/audit_verify/`, copy delivered alongside this report). |
 
-**Evidence labels used below**
-- **[Reproduced]** — demonstrated by running a scratch test against the real `create_app()` (SQLite + fakeredis). Test IDs `V1…V15` refer to the scratch file (summarised in Appendix A).
-- **[Code]** — confirmed by reading the cited code; not executed.
-- **[Unverified risk]** — plausible, depends on deployment or behaviour I could not observe.
+---
+
+## 0. Scope, method and limits of this audit
+
+**In scope:** `routes/student/posts/{crud,comments,discovery,ai,bookmarks}.py`, `services/{post_service,post_hydration_service,reputation_service,reconciliation_service}.py`, the post/comment models in `models.py`, the feed SPA (`templates/post/feed2.html`, `static/js/feed/*`), the post page (`static/js/post-view/*`), and the dependencies they touch (rate limiting, threads creation, notifications, search tags endpoint).
+
+**How findings were verified.** 103 existing posts-related integration tests were run (all pass). I then wrote 39 throwaway tests (`audit_verification_tests.py`) that each assert the *defective* behaviour — a pass means the problem was reproduced. Every finding below carries one of these evidence labels:
+
+| Label | Meaning |
+|---|---|
+| **REPRODUCED** | Reproduced by an executed test in the repo's SQLite + fakeredis test harness. |
+| **REPRODUCED (FK-on SQLite)** | Reproduced with SQLite `PRAGMA foreign_keys=ON` as a stand-in for Postgres FK enforcement. Not run on Postgres itself. |
+| **CODE EVIDENCE** | Established by reading the code path; not executed. |
+| **UNVERIFIED RISK** | Plausible from the code; I could not confirm it. |
+
+**What I did *not* do (be aware when using this as a spec):**
+- Never ran against PostgreSQL. Postgres-specific behaviours (string-length errors, row-lock contention, `JSONB` operators) are inferred.
+- Race conditions were **not reproduced under real concurrency**; the in-memory SQLite harness serialises requests. For the counter races I verified the *emitted SQL shape* (F-09), which makes the lost-update deterministic under READ COMMITTED when two transactions interleave.
+- XSS (F-01) was not executed in a browser. I verified (a) the server stores and returns raw HTML and (b) the feed template interpolates it into `innerHTML` unescaped.
+- Alembic migrations were not inspected; index information is taken from `models.py` only.
+- `routes/student/posts/bookmarks.py` / `bookmark_service.py` were reviewed for patterns only (they are the best-written part of this feature and serve as the reference implementation, see F-09). The `/posts/resource/upload` endpoint, `post-view.js` beyond its escaping behaviour, `feed.modals`, Cloudinary configuration, and admin/moderation tooling (if any exists outside this repo) were not audited in depth.
+- Production data volumes, deployment topology (worker count, proxies/CDN) and monitoring setup are unknown to me.
 
 ---
 
 ## 1. Executive Summary
 
-**Feature audited:** Authentication & Onboarding.
-
 **Assessment: Critical issues found. Not production-ready in its current state.**
 
-| Severity | Count |
-|---|---|
-| Critical | 1 |
-| High | 6 |
-| Medium | 10 |
-| Low | 5 |
-| **Total** | **22** |
+31 findings: **1 Critical, 6 High, 15 Medium, 9 Low** (distribution counted from §3).
 
 **Most important findings**
+1. **F-01 Stored XSS (Critical).** The server never sanitises post or comment content, and the main feed card template writes `title`, `excerpt`, tags, author name, comment text, resource URL and filename into `innerHTML` unescaped. There is no CSP. `post-view.js` escapes correctly, so the vulnerability is specific to the feed.
+2. **F-02 / F-03 / F-21 Post deletion is unsafe.** Deleting a post fails outright if it has been reported or if any comment has a "helpful" mark (FK violation), and when it succeeds it silently destroys the attached group thread with every member's messages, leaves orphaned Cloudinary files, dangling notifications and stale bookmark-folder counters.
+3. **F-04 Reputation can be farmed without limit** by toggling likes at the 10-like milestone, and by mark/unmark of solutions (+15 each) and helpful marks (+3 each).
+4. **F-05 The "per-user" rate limits are actually per-IP.** One noisy client (or one campus NAT) throttles everyone sharing the IP — confirmed: user B received a 429 immediately after user A exhausted the bucket.
+5. **F-06 Trending feed pagination is broken** (duplicates and skipped posts).
+6. **F-07 Threads created with a post are inconsistent**: the author is not a member of their own thread, `max_members` is unvalidated (`-5` accepted), and the weekly reconciliation job reports drift for every such thread.
 
-1. **AUD-01 (Critical)** — The onboarding endpoints the live frontend actually calls (`/student/connections/suggestions-by-email/<email>`, `/onboard-connect/<email>/<id>`, `/onboard-connect-all/<email>`) have **no authentication**. Anyone who knows an email can create *already-accepted* connections for that user with arbitrary users, **overwrite an existing block**, and trigger notifications. [Reproduced V1, V2, V2b, V3]
-2. **AUD-02 (High)** — `POST /complete-registration` has no state check and no current-password check. Any holder of a valid access cookie can overwrite an *approved* account's username and password. The route is CSRF-exempt and also accepts `text/plain` bodies. [Reproduced V4, V15]
-3. **AUD-03 (High)** — A user who verifies email but doesn't finish `complete-registration` in the same browser session is **permanently stuck**: login, verify-link replay, onboarding and password reset all dead-end. [Reproduced V7, V7b]
-4. **AUD-04 (High)** — `role_required` ignores `User.status`; half-registered users (no username, no password) hold a fully working API session. [Reproduced V6]
-5. **AUD-05 (High)** — `POST /onboard/<email>` unconditionally sets `status="pending_verification"`, demoting approved users. [Reproduced V5]
-6. **AUD-07 (High)** — Password reset does not revoke refresh tokens. [Reproduced V9]
+**Major reliability / scalability concerns**
+- All post counters (likes, comments, replies, views, `total_posts`, reputation) are updated with Python-side read-modify-write, not atomic SQL. Under multiple workers they will lose updates (F-09). Bookmarks already use the correct atomic pattern, so the fix is local and low-risk.
+- Check-then-insert patterns (reactions, follows, comment likes) turn concurrent duplicates into HTTP 400 "Failed to …" instead of idempotent success.
+- Unexpected exceptions are returned as **HTTP 400**, not 5xx (`error_response()` defaults to 400), and `get_feed` swallows exceptions without logging. 5xx-based alerting will not see feature failures (F-12).
+- Three independent, uncached full-table tag scans; one is public and unauthenticated; one poisoned tag breaks them all (F-16).
 
-**Major scalability concerns** (details in §4): non-atomic single-use token consumption and refresh rotation (AUD-08); rate limiter defaults to `memory://` (AUD-13); logout does not disconnect WebSockets on other instances (AUD-15); per-request O(N) scan of all approved users in the unauthenticated suggestions endpoints (AUD-16). The Flask `session` is a client-side cookie, so it works across instances **provided `SECRET_KEY` is identical everywhere**.
+**Is it safe to consider production-ready?** No. F-01 alone blocks release. F-02–F-07 are user-visible data-loss or correctness bugs in core flows.
 
-**Safe to consider production-ready?** No. AUD-01 alone is a release blocker. AUD-02 to AUD-07 should be fixed in the same release.
-
-**Strengths worth keeping** (not findings): DB-backed refresh tokens with hashing, rotation, family revocation and reuse detection; opaque single-use email/reset tokens; CSRF double-submit on authenticated routes; fail-open rate limiter; email sent through a retryable RQ job; Google-account-takeover guard via `google_id`.
+**What is good:** counter reconciliation + distributed-locked scheduler exist; bookmarks are idempotent and use atomic SQL; hydration service batches queries for the feed; the existing test suite is green and reasonably broad for happy paths.
 
 ---
 
@@ -47,487 +62,544 @@
 
 ### 2.1 Components
 
-| Layer | Files |
+| Layer | Components |
 |---|---|
-| Frontend | `templates/auth/{register,login,verify-email,complete-registration,reset_request,verify_reset,set_password}.html`, `templates/onboard.html` (live), `templates/onboarding.html` (orphan), `static/js/core/api.js` |
-| Auth routes | `routes/student/auth.py` (`register`, `login`, `validate_user`, `reset_password_api`, `set_password`, `verify_email_api`, `check_username`, `complete_registration`, `refresh_token`, `verify_auth`, `logout`, `onboard`, `google_callback`, legacy `/onboard/suggestions*`, `/onboard/request-all*`) |
-| **Live** onboarding connect routes | `routes/student/connections/crud.py:66, :205, :301` |
-| Helpers | `routes/student/helpers.py` (`_build_access_token`, `role_required`, `verify_token`, `set_auth_cookies`) |
-| Services | `services/auth_service.py` (`finalize_password`, reset/verify token issue+consume, refresh issue/rotate/revoke), `services/rate_limit_service.py`, `services/job_queue.py`, `services/jobs/email_jobs.py` |
-| CSRF | `routes/student/__init__.py` (`enforce_csrf`, `CSRF_EXEMPT_*`) |
-| Models | `User`, `StudentProfile`, `OnboardingDetails`, `PasswordResetToken`, `EmailVerificationToken`, `RefreshToken` (`models.py`) |
-| Infra | Redis (rate limits, RQ email queue, presence), SMTP via Flask-Mail, Google OAuth via Flask-Dance, client-side Flask `session` cookie |
+| Frontend (active) | `templates/post/feed2.html` (only post template rendered, via `routes/student/profile.py`), `static/js/feed/{feed.api,feed.state,feed.init,feed.events,feed.render,feed.templates,feed.utils}.js`; post page `templates/post-view.html` + `static/js/post-view/post-view.js` |
+| API | `posts_crud_bp` (`crud.py`), `posts_comments_bp` (`comments.py`), `posts_discovery_bp` (`discovery.py`), `posts_ai_bp` (`ai.py`), `posts_bookmarks_bp` (`bookmarks.py`) aggregated in `routes/student/posts/__init__.py`, mounted under `/student` |
+| Services | `post_service.py` (spam check, mentions, activity, tag helpers), `post_hydration_service.py` (feed card batching), `reputation_service.py`, `reconciliation_service.py`, `notification_service`, `bookmark_service.py` |
+| Models | `Post`, `Comment`, `CommentLike`, `CommentHelpfulMark`, `PostReaction`, `PostView`, `PostFollow`, `PostReport`, `PostEvent`, `Mention`, `Bookmark`/`BookmarkFolder`, `Thread` (+ `ThreadMember`, `ThreadMessage`), `ReputationHistory`, `Notification`, `UserActivity` |
+| Infrastructure | PostgreSQL (prod), Redis (rate limiting storage, cache, scheduler lock), APScheduler (weekly reconciliation, distributed Redis lock), Cloudinary (resource files), external AI provider (AI endpoints) |
 
-### 2.2 Account state machine (as implemented)
+### 2.2 Key endpoints (all under `/student`)
 
-```mermaid
-stateDiagram-v2
-    [*] --> pending_verification: POST /register (email flow, pin=PENDING_VERIFICATION, email_verified=False)
-    [*] --> pending_onboarding: Google callback (new user, email_verified=True)
-    pending_verification --> pending_verification: POST /verify-email/<token> (email_verified=True, JWT cookies issued)
-    pending_onboarding --> pending_verification: POST /onboard/<email> (JWT cookies issued)
-    pending_verification --> approved: POST /complete-registration (sets username+password)
-    approved --> pending_verification: POST /onboard/<email>  (AUD-05 bug)
-    approved --> approved: POST /complete-registration (AUD-02 bug: overwrites credentials)
-    pending_verification --> STUCK: tab closed / 30-min JWT expires (AUD-03)
-```
+`GET /posts/feed` (crud.py:96) · `POST /posts/create` (:1043) · `GET /posts/<id>` (:1262) · `PATCH /posts/<id>/edit` (:1378) · `DELETE /posts/<id>` (:1463) · `POST /posts/<id>/react` (:226) · `POST /posts/<id>/view` (:912) · `GET /posts/<id>/metrics` (:937) · `POST /posts/<id>/report` (:996) · `POST|DELETE /posts/<id>/follow` · `POST /posts/<id>/mark-solved|unmark-solved` (:1536/:1564) · `GET /posts/<id>/options-menu` (:608) · `GET /posts/<id>/quick-view` (:1208) · `GET /posts/by-type` (:443) · `GET /posts/by-status` (:708) · `GET /posts/my-posts` · `POST /posts/resource/upload` (:297); comments: `POST /comments/create` (:512), `GET /posts/<id>/comments` (:691), edit/delete/like/mark-helpful, `mark-solution|unmark-solution` (:117/:75); discovery: `GET /posts/tags` (:359), `GET /posts/tags/<tag>` (:108), `GET /posts/<id>/resources`, `GET /comments/<id>/resources`; AI: `ask-learnora`, `refine`, `apply-refinement`; bookmarks: PUT/DELETE/POST variants.
 
-### 2.3 Happy-path sequence (email signup)
+### 2.3 End-to-end flow
 
 ```mermaid
-sequenceDiagram
-    participant U as Browser
-    participant A as Flask /student
-    participant DB as DB
-    participant Q as Redis/RQ
-    U->>A: POST /register {full_name,email}
-    A->>DB: INSERT user (sentinel pin) + token; COMMIT
-    A->>Q: enqueue verification email
-    Q-->>U: email with /verify-email/<token>
-    U->>A: POST /verify-email/<token>
-    A->>DB: mark token used, email_verified=True
-    A-->>U: Set-Cookie access/refresh/csrf (status still unapproved)
-    U->>A: POST /onboard/<email> (JWT cookie)
-    A->>DB: upsert OnboardingDetails; status=pending_verification
-    U->>A: GET /connections/suggestions-by-email/<email>   (NO AUTH)
-    U->>A: POST /connections/onboard-connect-all/<email>   (NO AUTH)
-    U->>A: POST /complete-registration {email,username,password}
-    A->>DB: username, pin, status=approved
+flowchart TD
+  U[User action in feed2.html] --> S[feed.state / feed.events.js]
+  S -->|fetch + CSRF header| RL{Flask-Limiter<br/>key = user_or_ip_key}
+  RL -->|key evaluated BEFORE token_required → falls back to IP| TR[token_required]
+  TR --> V[Route validation in crud.py / comments.py]
+  V --> BL[Business logic<br/>post_service / reputation_service]
+  BL --> DB[(PostgreSQL)]
+  BL -->|counters: ORM read-modify-write| DB
+  BL --> N[notification_service]
+  BL -.->|weekly| REC[reconciliation job<br/>Redis distributed lock]
+  REC -->|blind overwrite of counters| DB
+  DB --> H[post_hydration_service<br/>batched feed cards]
+  H --> R[JSON response]
+  R --> T[feed.templates.js createPostCard]
+  T -->|template literal, no escaping| IH[container.innerHTML]
+  U2[Post page] --> PV[post-view.js<br/>escapes output]
+  PV -->|GET /posts/id → views_count++| DB
 ```
 
-Google signup: `/google/start → /google/callback` creates the user (`pending_onboarding`), stores `session["google_email"]` as proof, redirects to `/student/onboard/<email>`; the rest is identical.
-
-### 2.4 Auth proofs in play
-
-| Proof | Lifetime | Used by |
-|---|---|---|
-| `access_token` JWT cookie (claims: user_id, username, name, email, role) | 30 min | everything via `role_required` |
-| `refresh_token` (DB-backed, hashed, rotating) | 7 days | `/refresh-token` (rejects non-approved users) |
-| `csrf_token` cookie | with tokens | double-submit check on non-exempt POSTs |
-| Flask `session["google_email"]` (client-side signed cookie) | ≤ 1 h (`PERMANENT_SESSION_LIFETIME=3600`) | `_is_request_authorized_for_email` |
-| "verification token" JWT | 5 h | `verify_token()` — **no code issues these any more** (AUD-09) |
+**Creation:** `check_spam` → validate title/text/tags → insert `Post` → optional `Thread` (no creator member) → `detect_and_create_mentions` → `update_user_activity`, `total_posts += 1` → commit.
+**Feed:** cursor on `posted_at` for all filters (including trending) → `hydrate_post_cards` (batched likes/bookmarks/follows/threads/comment previews).
+**Interactions:** like = toggle (`PostReaction` row + `positive_reactions_count` ORM increment + milestone reputation check); view = `POST /view` (dedupe in Python) plus separate unconditional increment on `GET /posts/<id>`.
+**Delete:** `db.session.delete(post)` relying on ORM cascades (comments, reactions, bookmarks, **threads**).
 
 ---
 
 ## 3. Findings and Issues
 
-### AUD-01 — Live onboarding connect/suggestion endpoints are unauthenticated
-- **Severity:** Critical  **Category:** Security / Data Integrity  **Status:** Confirmed bug [Reproduced V1, V2, V2b, V3]
-- **Location:** `routes/student/connections/crud.py` — `connections_suggestions_by_email` (:66), `onboard_connect_single` (:205), `onboard_connect_all` (:301). Called by `templates/onboard.html:859, 946, 977`.
-- **Evidence:** No `@token_required` and no `_is_request_authorized_for_email`; the docstrings state "No token required - uses email from URL path". CSRF is enforced for these paths, but double-submit only checks that a cookie and header match each other, so any API caller can supply both (V1 passes with a self-made matching pair and **no access token**). Only limit: 5/min per IP.
-- **Problem:**
-  1. Identity is an email address from the URL.
-  2. Connections are created directly as `accepted` (no consent from either side).
-  3. For an existing row, `status` is set to `accepted` regardless of its current value, including `blocked` (V2) and `rejected`. A block can be undone by a stranger.
-  4. Bulk variant: `ids` is unbounded, element types unchecked, N+1 `User.query.get` + one `Connection` query per id.
-  5. Each new connection sends a "X connected with you!" notification to the target.
-  6. `suggestions-by-email` returns 200/404 depending on whether the email exists (enumeration) and returns candidate profile data.
-- **Impact:** Anyone can force social-graph changes, bypass blocks and spam notifications for any registered user (targets can be harvested through the 200/404 oracle). If "accepted connection" gates messaging or visibility, this is a privacy breach.
-- **Reproduction:** `POST /student/connections/onboard-connect/<victim_email>/<any_user_id>` with `Cookie: csrf_token=x` and `X-CSRF-Token: x`.
-- **Recommended solution:**
-  1. Require an authenticated principal (access JWT whose `email`/`user_id` matches). Drop the email from the path (derive the user from the token) or keep it only as a sanity check.
-  2. Never overwrite `blocked`/`rejected` rows. Only create a row when none exists; leave blocked pairs untouched and report them as skipped.
-  3. Decide product semantics (Q5): direct-accept vs `pending` request (the legacy `auth.py` variant creates `pending`).
-  4. Cap `ids` (e.g. ≤ 25), validate each is a positive `int`, batch-load targets and existing connections with two `IN (...)` queries, skip non-`approved` targets and the user's own blockers.
-  5. Return a uniform response for unknown emails (moot once auth is required).
-- **Implementation considerations:** onboarding users already hold a JWT after `POST /onboard/<email>`, so the frontend needs no new credential; only the 401 path for Google users before onboarding POST needs checking. Keep the existing `uq_connections_pair`/savepoint race handling.
-- **Verification:** Unauthenticated call → 401; foreign JWT → 403; blocked pair stays blocked; `ids` > cap → 400; two concurrent bulk calls leave exactly one row per pair.
+Legend — *Evidence class:* REPRODUCED / REPRODUCED (FK-on SQLite) / CODE EVIDENCE / UNVERIFIED RISK. Test IDs (`V##`) refer to `audit_verification_tests.py`.
 
-### AUD-02 — `complete-registration` can overwrite an approved account's credentials
-- **Severity:** High  **Category:** Security  **Status:** Confirmed bug [Reproduced V4, V15]
-- **Location:** `routes/student/auth.py:1355` (`complete_registration`), authorisation at :1418, `status="approved"` at :1441; `get_json_data` (:100); `CSRF_EXEMPT_PATHS` in `routes/student/__init__.py`.
-- **Evidence:** The handler requires only `_is_request_authorized_for_email(email)` (valid access cookie *or* Google session for that email). It never checks that the user is in a pending state, never asks for the current password, then calls `finalize_password` and sets `username`/`status`. The path is CSRF-exempt. `get_json_data` falls back to `json.loads(raw_body)` for any content type, so `text/plain` works (V15), defeating the "JSON requires a CORS preflight" protection that exempt routes implicitly rely on.
-- **Impact:** A stolen or briefly exposed access token (30 min) becomes permanent account takeover (new password, changed username, no re-auth). A stale Google session proof (≤1 h) does the same. Cross-site exploitation is currently blocked only by `SameSite=Lax`.
-- **Recommended solution:**
-  1. Allow the route only when `user.status in {pending_verification, pending_onboarding}` **and** `pin == PENDING_VERIFICATION` (i.e. no password set yet). Otherwise 409.
-  2. Credential changes for existing accounts belong to a separate authenticated endpoint requiring the current password (or a fresh reset token).
-  3. Remove `/complete-registration` from CSRF exemptions (users reach it holding a CSRF cookie after verify/onboard) or, if the Google-only case truly lacks one, exempt only that branch.
-  4. In `get_json_data`, require `request.is_json` (or `Content-Type: application/json`) for state-changing routes.
-- **Implementation considerations:** pairs with AUD-03 (the recovery design may need a second legitimate entry point). Existing test `test_successful_completion_via_token` uses a token type production never issues (AUD-22).
-- **Verification:** approved user POST → 409 and password unchanged; `text/plain` → 400/415; missing CSRF header → 403.
+---
 
-### AUD-03 — Verified-but-incomplete users are permanently stuck
-- **Severity:** High  **Category:** Bug / Product  **Status:** Confirmed [Reproduced V7, V7b]
-- **Location:** `login` (:964), `verify_email_api` (:1236), `onboard` (:606), `complete_registration` (:1355), `set_password` (:1140).
-- **Evidence:** For a user with `email_verified=True`, sentinel `pin`, `username=None`:
-  - `login` → "complete your registration… check your email for the verification link" (the link is already consumed);
-  - `complete-registration` and `onboard` POST → 401 without a cookie/session proof;
-  - re-opening the consumed verify link returns "already verified" and redirects to `/student/onboard/<email>`, whose POST then 401s;
-  - password reset succeeds (`finalize_password`) but login still says "complete your registration" because `username` is `None` (V7b); status is never changed.
-  - The only proof is the 30-min access JWT from `verify_email_api`/`onboard`; `/refresh-token` refuses non-approved users, so it can't be renewed.
-  - The only exit is signing in with Google using the same email, via the `pin == "PENDING_VERIFICATION"` shortcut in `google_callback` (:300) — accidental, undiscoverable, and impossible for users without a Google account.
-- **Impact:** Any user who closes the tab, loses connection, or takes >30 min between verification and password setup loses the account and can never re-register (AUD-06).
-- **Recommended solution (simplest reliable):** make "resume registration" explicit.
-  1. When login or a stale verify link finds a verified-but-incomplete user, send a **fresh email-verification token** (rate-limited, uniform response) whose consumption re-issues cookies and resumes at onboarding/complete-registration.
-  2. Alternatively let the token from `set-password` complete the account (password + username in one step).
-  3. Replace the dead-end login message with one that triggers (1).
-- **Trade-offs:** needs a resend endpoint (also fixes AUD-06). No new infrastructure.
-- **Verification:** E2E: verify, wait for JWT expiry, log in → receive link → reach complete-registration → approved.
+### F-01 — Stored XSS in the feed (no server sanitisation, unescaped `innerHTML`)
+- **Severity:** Critical · **Category:** Security · **Evidence:** server round-trip REPRODUCED (V12); sink CODE EVIDENCE; browser execution not performed
+- **Location:** `static/js/feed/feed.templates.js` (post card template: `post.title`, `post.excerpt || post.text_content`, tags, resource `url`/`filename`, author name, comment preview text), `static/js/feed/feed.render.js:112` (`container.innerHTML = html`), `routes/student/posts/crud.py:create_post/edit_post`, `comments.py:create_comment/edit_comment`. No `bleach`/escape use anywhere in the posts routes (bleach is used only for thread messages/DMs). `app.py:~349` sets `X-XSS-Protection` (legacy, ineffective) but **no `Content-Security-Policy`**.
+- **Evidence:** Creating a post with title `<img src=x onerror=alert(1)>`, text `<script>alert(2)</script>`, tag `<b>x</b>` and a resource `url: "javascript:alert(1)"` is accepted (201). `GET /posts/feed` returns all of it byte-for-byte. `feed.templates.js` has zero calls to `escapeHtml` (defined in `feed.utils.js:223`, unused by the templates). `post-view.js` does escape, proving the intended behaviour.
+- **Problem:** Any student can run script in every other student's session viewing the feed.
+- **Impact:** Account actions performed as the victim (the CSRF token cookie is JS-readable by design, so CSRF protection does not help), data exfiltration from authenticated API calls, worm-like propagation (post, react, comment as victim). The `access_token` cookie is HttpOnly, which prevents direct token theft but not authenticated requests from the page.
+- **Reproduction:** Create post with the payload above as user A; open the feed as user B.
+- **Recommended solution:** (1) Escape every user-controlled field at render time in `feed.templates.js` (reuse `escapeHtml`; build URLs through a helper that allows only `https:`/same-origin upload URLs). (2) Validate resource URLs server-side (scheme allow-list, expected hosts) — see F-13. (3) Add a `Content-Security-Policy` (start with `Report-Only`, `script-src 'self'` + required CDNs; this will require removing inline handlers if any). (4) Grep all other templates/JS that render post/comment fields (profile pages, search results, notifications, bookmarks UI) for the same pattern.
+- **Implementation considerations:** Output-escaping fixes legacy stored data with no migration; server-side stripping would not. If any post is intended to carry rich text, that is a product decision (Q-01). CSP will likely surface existing inline scripts.
+- **Verification:** Playwright test posting each payload and asserting no dialog/`onerror` fires on feed, post page, by-tag page, bookmarks; unit test for the template helper; CSP report-only violations reviewed before enforcing.
 
-### AUD-04 — Unapproved users have a fully working API session
-- **Severity:** High  **Category:** Security / Bug  **Status:** Confirmed [Reproduced V6]
-- **Location:** `routes/student/helpers.py:156` (`role_required` checks `role` only); `models.py` `User.is_active` (defines the correct predicate, unused).
-- **Evidence:** `verify_email_api` and `onboard` mint access tokens for users with no username and no password; V6 shows `GET /student/users/me` → 200 for such a user. `User.is_active` encodes "verified + approved + username + real pin" but no decorator uses it. WebSocket connect (`services/websocket_messages.py` ~:384) also validates only the JWT signature.
-- **Impact:** Users bypass the registration state machine and can post, message and appear in the product with `username=None`; any later `status` change (suspension) is ignored for up to 30 min.
-- **Recommended solution:** in `role_required`, after loading the user, reject unless `user.status == "approved"` (and `is_active`), with an allow-list decorator (e.g. `@allow_pending`) for the few routes onboarding needs (suggestions/connect, `/auth/me`, onboard, complete-registration). Mirror in the WebSocket handshake.
-- **Implementation considerations:** the allow-list must be audited against the ~250 `@token_required` routes; start by listing routes the onboarding pages call.
-- **Verification:** pending user → 403 on a representative sample of feature routes; 200 on allow-listed ones.
+### F-02 — `delete_post` fails when the post has reports or "helpful"-marked comments
+- **Severity:** High · **Category:** Data Integrity / Bug · **Evidence:** REPRODUCED (FK-on SQLite) (V20a, V20b)
+- **Location:** `crud.py:delete_post` (:1463); `models.py` `PostReport` (FK `post_id` → `posts.id`, no ondelete, no relationship), `CommentHelpfulMark` (FK `comment_id`, not covered by `Comment` cascade, which only covers replies/likes).
+- **Evidence:** With FK enforcement on, deleting a post that has a `PostReport` row, or a comment with a `CommentHelpfulMark`, returns HTTP 400 "Failed to delete post" (`IntegrityError: FOREIGN KEY constraint failed`) and the post remains. Existing tests don't catch it because SQLite doesn't enforce FKs by default. `PostEvent` has the same FK shape but is unused (see §5).
+- **Problem:** Authors cannot delete posts that were ever reported or whose comments were marked helpful. Any user can therefore make another user's post undeletable by reporting it.
+- **Impact:** Users cannot remove their own content (privacy/GDPR-style deletion requests, mistakes); moderation/report data semantics undefined.
+- **Recommended solution:** Decide the retention policy (Q-02), then encode it: either `ON DELETE CASCADE` on `post_reports.post_id` and `comment_helpful_marks.comment_id` (+ relationships with `cascade`/`passive_deletes`), or move to soft-delete (`is_deleted`) for posts, keeping reports as moderation evidence.
+- **Implementation considerations:** Needs an Alembic migration changing FKs (brief lock on those tables). If reports must outlive posts, store a snapshot or use soft-delete. Test on real Postgres.
+- **Verification:** Integration test on Postgres (CI service container) deleting a post with reports, helpful marks, reactions, follows, bookmarks, thread; assert 200 and expected residual rows.
 
-### AUD-05 — `POST /onboard/<email>` demotes and rewrites approved accounts
-- **Severity:** High  **Category:** Bug / Data Integrity  **Status:** Confirmed [Reproduced V5]
-- **Location:** `routes/student/auth.py:606–690`, status write at :663.
-- **Evidence:** No status guard; any authorised caller sets `status="pending_verification"`, overwrites `name`, upserts onboarding data and re-issues tokens. The route is CSRF-exempt (`/student/onboard/` prefix).
-- **Impact:** An approved user (or anyone with their cookie) can be pushed back into the incomplete state; combined with AUD-02 it forms a credential-reset chain. Also resets onboarding data silently.
-- **Recommended solution:** only set the status when it is `pending_onboarding`; for approved users either 409 or update onboarding data only (if "edit preferences" is intended, see Q3). Remove the CSRF exemption for requests carrying a JWT cookie (only the Google-session-only case needs it).
-- **Verification:** approved user POST leaves `status == "approved"`.
+### F-03 — Deleting a post destroys the attached group thread and all its messages
+- **Severity:** High · **Category:** Data Integrity (data loss) · **Evidence:** REPRODUCED (V20c)
+- **Location:** `models.py` `Post.threads` relationship (`cascade="all, delete-orphan"`); `Thread.post_id` is nullable, indicating threads were designed to be able to exist without a post; `crud.py:delete_post`.
+- **Evidence:** Post created with `thread_enabled`, another user joined and posted a message; author deleted the post → HTTP 200, thread row gone, 0 messages left.
+- **Problem:** The author's decision to delete a post irreversibly deletes other members' conversation history.
+- **Impact:** Silent data loss for third parties; no warning in the UI (not verified, but backend gives none).
+- **Recommended solution:** Change to `ON DELETE SET NULL` on `threads.post_id` and drop `delete-orphan` from the relationship (keep the thread, mark origin "post deleted"), **or** block/confirm deletion when the thread has other members. Product decision Q-03.
+- **Implementation considerations:** Migration for the FK; UI copy for threads whose origin post is gone; check code that assumes `thread.post` exists.
+- **Verification:** Test: delete post with active thread → thread and messages remain, `post_id IS NULL`.
 
-### AUD-06 — Registration can strand an account; no resend; email squatting
-- **Severity:** High  **Category:** Reliability / Product  **Status:** Confirmed [Reproduced V8]; squatting & cleanup [Code]
-- **Location:** `register` (:841, commit before `send_verification_email` at :949); `utils.py:112–140`; `services/job_queue.py`.
-- **Evidence:** The user and token are committed **before** the email is enqueued. If `email_queue.enqueue` raises (Redis down — `job_queue.py` falls back to `redis://localhost:6379/0` when unset), the response is an error, the row persists, and retrying returns "Email already registered" (V8). There is **no resend endpoint** (`grep -i resend` → nothing). `scheduler.py`/`services/jobs/*` have no cleanup of unverified accounts or expired tokens.
-- **Impact:** (a) transient Redis/SMTP outages permanently lock out emails; (b) anyone can pre-register someone else's email, which blocks the owner from signing up and never expires.
-- **Recommended solution:**
-  1. Add `POST /resend-verification` (uniform response, per-email and per-IP throttle) that invalidates earlier tokens and issues a new one.
-  2. On registration of an email that exists but is `email_verified=False` and still pending, re-send instead of failing (uniform response).
-  3. Wrap enqueue in try/except → either roll the user back or leave a retryable state with a clear message.
-  4. Add a maintenance job deleting unverified accounts and expired token rows older than N days (Q7).
-- **Verification:** simulate enqueue failure → retry succeeds; unverified account older than N days is purged; resend invalidates the older link.
+### F-04 — Reputation farming (likes milestone, solution, helpful)
+- **Severity:** High · **Category:** Security (abuse) / Data Integrity · **Evidence:** REPRODUCED (V03, V04, V05)
+- **Location:** `services/reputation_service.py:award_reputation` (no idempotency); milestone check `check_and_award_milestone` (called from `crud.py:react_to_post`) uses `positive_reactions_count == 10`; `comments.py:mark_solution/unmark_solution` (:117/:75), `mark_comment_helpful` (:299).
+- **Evidence:** One liker toggling like/unlike at count 9→10 produced **3** `post_10_likes` awards. Three mark/unmark-solution cycles raised the helper's reputation to **45** (3 × 15) with 3 award rows. Three helpful mark/unmark cycles produced 3 award rows and 0 retained `CommentHelpfulMark` rows — the model docstring describes soft-delete (`is_active`) with "award on first creation only", but the route hard-deletes and re-awards.
+- **Problem:** Reputation, badges and leaderboards can be inflated by any pair of cooperating accounts (or one account, for the like milestone). Concurrency can also make the counter skip `== 10` so the milestone is never awarded.
+- **Impact:** Leaderboard/badge integrity; reputation likely gates privileges or recognition.
+- **Recommended solution:** Make awards idempotent per `(user_id, action, related_type, related_id)`: check/insert a ledger row with a unique constraint and award only on insert. Use `>=` thresholds with a per-post "milestone awarded" ledger entry rather than `==`. Decide whether unmarking reverses points (Q-04). Implement the documented `is_active` behaviour for helpful marks or fix the docstring.
+- **Implementation considerations:** Existing duplicate `ReputationHistory` rows must be de-duplicated (and possibly reputation recalculated) before adding a unique index; this is a data-correction decision (Q-04).
+- **Verification:** The three reproduction tests inverted (second cycle awards 0); concurrent-award test (two threads) yields exactly one row.
 
-### AUD-07 — Password reset does not revoke sessions
-- **Severity:** High  **Category:** Security  **Status:** Confirmed [Reproduced V9]; other reset tokens [Code]
-- **Location:** `services/auth_service.py:178` (`finalize_password`), `:214` (`issue_password_reset_token`), `routes/student/auth.py:1140`.
-- **Evidence:** After `set-password`, the user's refresh token remained `revoked=False` (V9). From code, issuing a new reset token does not invalidate earlier unused ones.
-- **Impact:** A reset (the standard "I think I was hacked" action) does not end the attacker's 7-day refresh session.
-- **Recommended solution:** in the same transaction as the password change, revoke all `RefreshToken` rows for the user and mark other outstanding reset/verification tokens used. Optionally embed a `pwd_changed_at`/token-version claim so live access tokens die at next check.
-- **Verification:** after reset, `/refresh-token` with the old cookie → 401; other reset links invalid.
+### F-05 — "Per-user" rate limits are effectively per-IP
+- **Severity:** High · **Category:** Reliability / Security · **Evidence:** REPRODUCED (V01 + debug run); root cause CODE EVIDENCE
+- **Location:** `services/rate_limit_service.py:user_or_ip_key` (:77); decorator order in every posts route (`@limiter.limit(..., key_func=user_or_ip_key)` above `@token_required`); `ip_key` used on authenticated `PUBLIC_READ` routes (feed, by-type, by-status, my-posts, tags). `grep` finds no place that sets `g.current_user_id` before the limiter's key function runs.
+- **Evidence:** User A made 70 requests to a `BURST_OK` endpoint (429s from ~request 62); user B's very first request from the same IP was **429**. (I observed the first 429 at request #62 rather than #61 — an off-by-one I did not investigate.)
+- **Problem:** The key function runs before authentication, finds no user id and falls back to the IP, so all users behind one IP (campus NAT, a load balancer if proxy headers aren't trusted correctly) share one bucket. The service's own docstring warns against IP keys for exactly this reason.
+- **Impact:** A single heavy client can lock classmates out of liking/viewing; the feed's per-card `POST /view` calls (F-28) make this likely. Conversely, per-user abuse limits don't exist.
+- **Recommended solution:** Have the key function identify the user itself (decode the JWT from the same source `token_required` uses, no DB hit) and switch authenticated read routes from `ip_key` to `user_or_ip_key`.
+- **Implementation considerations:** Small blast radius but touches every limited route; limits may need retuning once they're truly per-user.
+- **Verification:** Test: user A exhausts the limit, user B (same IP) still gets 200; unauthenticated requests still limited by IP.
 
-### AUD-08 — Single-use tokens and refresh rotation are not atomic
-- **Severity:** Medium  **Category:** Reliability / Scalability  **Status:** [Code] — concurrency not executed (needs Postgres)
-- **Location:** `services/auth_service.py:240–290` (`consume_password_reset_token`, `used=True` at :271), `:316–360` (`used=True` at :341), `:400+` (`rotate_refresh_token`).
-- **Evidence:** All three follow SELECT → `is_valid()` → UPDATE with no `SELECT … FOR UPDATE` and no conditional `UPDATE … WHERE used=false`. Additionally, the reset token is committed as used **before** `finalize_password` runs; if `finalize_password` raises (e.g. `LookupError` for an unverified email) the token is burned and the password unchanged.
-- **Scenario:** double-click or two instances handle the same reset/verify link simultaneously → both succeed (and both receive session cookies for verification). Two tabs refreshing with the same cookie both rotate, producing two live successors, which weakens reuse detection.
-- **Recommended solution:** make consumption a single atomic statement (`UPDATE … SET used=true WHERE token=:t AND used=false AND expires_at>now() RETURNING user_id`, or `with_for_update()` on the row) and perform password change + token consumption in one transaction. Rotation: lock the parent row (`with_for_update`) or use the same conditional update on `revoked`.
-- **Trade-offs:** none beyond a short row lock; works on the existing Postgres.
-- **Verification:** threaded test against Postgres firing 10 simultaneous consumptions → exactly one success.
+### F-06 — Trending (and score-ordered) feed pagination is broken
+- **Severity:** High · **Category:** Bug · **Evidence:** REPRODUCED (V14)
+- **Location:** `crud.py:get_feed` (:99+) — cursor is `posted_at < cursor` for every filter, while trending orders by score.
+- **Evidence:** Posts p1 (oldest, 100 likes) … p5 (newest, 20 likes), limit 2: page 1 = `[p1, p2]`; page 2 (using returned cursor) = `[p1]` — a **duplicate**, and p3–p5 are never returned.
+- **Problem:** Cursor field and sort key differ; ties on `posted_at` are also unhandled for all filters.
+- **Impact:** Infinite scroll on trending shows repeats and silently hides most content.
+- **Recommended solution:** Keyset pagination on the actual sort tuple: `(score, posted_at, id)` for trending, `(posted_at, id)` for recent/others; opaque composite cursor. If score is computed, compute it in SQL (or persist) so it can be compared in the `WHERE`.
+- **Implementation considerations:** Frontend already treats the cursor as opaque (`feed.api.js`); it must keep not parsing it. Consider composite indexes `(posted_at DESC, id)`, `(post_type, posted_at)`, `(department, posted_at)` — only `posted_at` is indexed in `models.py`.
+- **Verification:** Test paging through N posts with equal timestamps and mixed scores: union of pages == full set, no duplicates.
 
-### AUD-09 — Legacy "verification token" path accepts any signed JWT
-- **Severity:** Medium  **Category:** Security / Maintainability  **Status:** Confirmed [Reproduced V10]
-- **Location:** `helpers.py:122` (`verify_token`), `auth.py` routes `/onboard/suggestions/<token>`, `/onboard/request-all/<identifier>`, `/complete-registration` (token branch); `utils.generate_verification_token` (no callers).
-- **Evidence:** Access tokens carry an `email` claim and are signed with the same key, so `GET /onboard/suggestions/<access_token>` works (V10). Nothing issues verification JWTs any more; the existing tests hand-build them.
-- **Impact:** token-type confusion; URL-path tokens leak into logs/history; dead code kept alive by tests.
-- **Recommended solution:** delete the token branches and `generate_verification_token`/`verify_token` once Q4 confirms no external consumer; or add a `typ` claim check.
+### F-07 — Threads created via a post are inconsistent with the standalone thread flow
+- **Severity:** High · **Category:** Bug / Data Integrity · **Evidence:** REPRODUCED (V23)
+- **Location:** `crud.py:create_post` thread block vs `routes/student/threads/crud.py:create_thread`.
+- **Evidence:** Post created with `thread_enabled=true, max_members=-5`: thread stored with `max_members=-5`, **0** `ThreadMember` rows, `member_count=1`; the feed reports `is_thread_member=false` for the author; `reconcile_denormalized_counts()` flags a `Thread.member_count` drift. `create_thread` validates `max_members` (2–50), adds creator as member and awards `thread_created` reputation.
+- **Problem:** Two code paths for the same entity with different rules.
+- **Impact:** Authors see "join" on their own thread (UI behaviour inferred from `is_thread_member`), can exceed/violate capacity rules, reconciliation noise hides real drift.
+- **Recommended solution:** Extract one `create_thread_for_post()` helper used by both routes (same validation, creator membership, count, reputation rules — Q-05 on whether reputation applies). Backfill missing creator memberships for existing post-created threads.
+- **Implementation considerations:** Data migration to add `ThreadMember` rows (verify member_count afterwards). Consider unique `Thread.post_id` (Q-05) — the hydration service keeps only the last thread per post.
+- **Verification:** Test post-with-thread → author is member, `member_count == actual`, invalid `max_members` → 400, reconciliation reports 0 drift.
 
-### AUD-10 — Google OAuth hardening gaps
-- **Severity:** Medium  **Category:** Security  **Status:** [Code]; part [Unverified risk]
-- **Location:** `auth.py:218–410` (callback), `:300`, `:121` (`_is_request_authorized_for_email`).
-- **Evidence:** (1) `verified_email` is never read (`grep` → no match); new users are stored `email_verified=True`. [Unverified risk: Google accounts created with a non-Gmail address can have an unverified address.] (2) `is_google_account = bool(google_id) or pin == "PENDING_VERIFICATION"` lets a Google login claim any half-registered *password* account and backfill `google_id`; the user is then not marked `email_verified`, so after completing registration password login says "verify your email". (3) The proof is `session["google_email"]` in a client-side signed cookie: `_clear_google_oauth_session()` removes it from *this* response only; an earlier copy stays valid until it expires (≤1 h). (4) `register()` with `google_verified=true` clears the Google session and redirects to onboarding without issuing cookies, so the following onboard POST would 401; the path is practically unreachable (callback already created the user) but is dead, buggy code.
-- **Recommended solution:** reject when `verified_email` is false; set `email_verified=True` when the Google-verified email matches; replace the sentinel shortcut with an explicit check; shorten session proof lifetime or swap the proof for a server-side one-time nonce; delete the `google_verified` branch of `register()` (Q4).
+### F-08 — A reply can reference a parent comment from a different post (lock bypass, wrong counts)
+- **Severity:** Medium · **Category:** Data Integrity / Security · **Evidence:** REPRODUCED (V06)
+- **Location:** `comments.py:create_comment` (:512) — `parent_id` is checked for existence only.
+- **Evidence:** Attacker posts `{post_id: A, parent_id: <comment on B>}` where B `is_locked=True`: HTTP 201, reply is shown under post B's thread, `A.comments_count` incremented, B's lock never evaluated. (`is_locked` is currently never set anywhere in the code — see §5 — so the lock bypass is latent; the cross-post integrity break is real today.)
+- **Recommended solution:** Require `parent.post_id == post_id`, parent not deleted, and evaluate lock/deleted state on the parent's post. Optionally enforce with a composite FK.
+- **Verification:** Test returns 400 for mismatched parent; no row created.
 
-### AUD-11 — Account enumeration
-- **Severity:** Medium  **Category:** Security  **Status:** Confirmed [Reproduced V3, V12]
-- **Evidence:** `login` returns different messages for unknown user vs pending/unverified user *before* the password is checked (V12); `validate-user` says "User not found"; `register` says "Email already registered"; `check-username` is an availability oracle (expected); suggestions-by-email 200/404 (AUD-01).
-- **Recommended solution:** uniform login failure message (check password first, reveal state only after success); uniform reset response ("if an account exists…"); registration uniform response once resend (AUD-06) exists. Accept `check-username`.
+### F-09 — Counters use non-atomic Python-side read-modify-write
+- **Severity:** Medium · **Category:** Data Integrity / Scalability · **Evidence:** SQL shape REPRODUCED (V09); race itself not reproduced
+- **Location:** `Post.positive_reactions_count`, `comments_count`, `views_count`, `Comment.likes_count/replies_count/helpful_count`, `User.total_posts`, `User.reputation` — in `crud.py`, `comments.py`, `reputation_service.py`.
+- **Evidence:** The emitted statement is `UPDATE posts SET positive_reactions_count=? WHERE posts.id = ?` with a Python-computed value `(1, 1)` — not `col = col + 1`. Two workers reading 5 and each writing 6 lose one like. `services/bookmark_service.py:115` already does it correctly (its docstring: "`Post.bookmark_count += delta`, clamped at 0, one UPDATE" — a single atomic statement; I did not inspect the exact SQL it emits).
+- **Problem/Impact:** Lost updates grow with traffic and with the number of workers; hot posts also hold row locks for the whole request (some routes do notifications/reputation before commit).
+- **Recommended solution:** Atomic `UPDATE … SET col = col ± 1` (clamped at 0 on decrements), only after the insert/delete of the child row succeeded (use rowcount / `IntegrityError` handling); follow the bookmark service pattern. The weekly reconciliation then corrects rare residual drift rather than routine loss.
+- **Verification:** Concurrency test (N threads liking the same post from distinct users on Postgres) ⇒ count == N.
 
-### AUD-12 — Reset/verification links trust the request host; email text contradicts TTL
-- **Severity:** Medium  **Category:** Security / Product  **Status:** Host trust [Unverified risk]; TTL mismatch [Code]
-- **Location:** `app.py:101` (`ProxyFix(x_host=1)`), links built with `url_for(..., _external=True)` in `register`/`validate_user`; `utils.send_password_reset` vs `auth_service.issue_password_reset_token`.
-- **Evidence:** `X-Forwarded-Host` is trusted, so unless the platform proxy overwrites it, an attacker can request a reset for a victim with a forged host and the victim receives a link to the attacker's domain. The reset email says it expires in 5 hours; the token TTL is 1 hour.
-- **Recommended solution:** build links from a configured `PUBLIC_BASE_URL` (config already has `CURRENT_URL`); fix the email text to match the TTL.
-- **Verification:** request with forged `X-Forwarded-Host` → email link still uses the configured domain.
+### F-10 — `views_count` has three conflicting definitions and an ineffective dedupe constraint
+- **Severity:** Medium · **Category:** Data Integrity / Product · **Evidence:** REPRODUCED (V02, V10)
+- **Location:** `crud.py:get_post` (:1262, unconditional increment), `view_post` (:915), `get_post_metrics` (:940); `models.py:PostView` (`UniqueConstraint('user_id','post_id','viewed_at', name='unique_daily_view')`, :645); `reconciliation_service.py`.
+- **Evidence:** Three `GET /posts/<id>` calls (including by the author) → `views_count=3`; after `reconcile_denormalized_counts()` → `0` (it resets the counter to the number of `PostView` rows). Two `PostView` rows for the same user/post with different microsecond timestamps insert fine: the "daily" unique constraint includes the full timestamp, so it enforces nothing; dedupe is a Python check-then-insert (racy), and the code dedupes for *all time*, so `daily_views` in metrics is really "first-time views per day".
+- **Problem/Impact:** The number users see goes up on refresh and then drops weekly; feed views and page views are counted by different rules; author views are counted.
+- **Recommended solution:** Pick one definition (Q-06). Suggested: unique `(user_id, post_id)` (or add a `view_date` column for true daily-unique), insert with `ON CONFLICT DO NOTHING` and increment only if a row was inserted; remove the increment from `GET /posts/<id>`; have `post-view.js` call `POST /view`; skip the author.
+- **Implementation considerations:** Migration must dedupe existing `PostView` rows before adding the new unique constraint; recompute `views_count`.
+- **Verification:** Repeated GET/POST leaves count at 1 per user; concurrent POST /view from same user → 1 row.
 
-### AUD-13 — Rate limiting is IP-only, shared with `check-username`, and per-process by default
-- **Severity:** Medium  **Category:** Scalability / Product / Security  **Status:** [Reproduced V11] + [Code]
-- **Evidence:** `SENSITIVE_AUTH = 5/min/IP` is applied to login, register, reset **and** `check-username` (V11 → 429 on the 6th call). `complete-registration.html` treats *any* error from `check-username` as "Already taken", so a user typing a username sees false "taken" results. Shared campus NAT makes 5/min/IP too tight for signups. `RATE_LIMIT_STORAGE_URI` defaults to `memory://` unless `REDIS_URL` is set (`config.py:119, 141, 175`), so each instance keeps its own counters (limits multiply by N). There is no per-account throttle (credential stuffing across IPs) and no cap on reset/verification emails per address (mail flooding). [Unverified risk: global default limits `200/day, 50/hour` may also hit GET page loads behind shared IPs.]
-- **Recommended solution:** separate, looser tier for `check-username` (per IP + per session); add per-email counters in Redis (reset, resend, login failures); require Redis in production config (fail startup if rate-limit storage is `memory://` outside dev); fix the frontend to distinguish 429/network errors from "taken".
+### F-11 — Like response contract mismatch; like is a stale-state-sensitive toggle
+- **Severity:** Medium · **Category:** Bug / Product · **Evidence:** REPRODUCED (V26) + frontend CODE EVIDENCE
+- **Location:** `crud.py:react_to_post` returns `{count, liked}`; `feed.events.js` (~L2148–2260) reads `response.data.reacted` and falls back to `!wasReacted`; it also sends `{reaction: ...}` which the backend ignores.
+- **Problem:** The frontend never uses the server's authoritative state. If the DOM is stale (second tab/device, retry after timeout) the toggle inverts the server state while the UI shows the opposite. Concurrent duplicate requests also hit the unique constraint and surface as HTTP 400 (check-then-insert).
+- **Recommended solution:** Short term: read `liked` (or return both fields). Better: idempotent `PUT /posts/<id>/like` / `DELETE`, exactly like the bookmark endpoints already do, returning authoritative `{liked, count}`.
+- **Verification:** Test: two quick identical requests ⇒ final state deterministic, both 2xx; frontend test with stale DOM.
 
-### AUD-14 — Sensitive values in logs; tokens stored in plaintext
-- **Severity:** Medium  **Category:** Security  **Status:** Confirmed [Reproduced — visible in test output]
-- **Evidence:** `app.py:365` logs `request.path` for every POST, which includes `/student/verify-email/<token>`, `/student/verify-reset/<token>` and `/student/onboard/<email>`. `set_password` logs the first 20 chars of the reset token (the test output showed `token: prt_27_o2YnzxVs6dhCO...`) plus user emails. `PasswordResetToken.token` and `EmailVerificationToken.token` are stored raw (refresh tokens are hashed).
-- **Recommended solution:** log route templates not raw paths; drop token prefixes and emails from logs; store SHA-256 of reset/verify tokens (lookup by hash) — requires a migration/one-time invalidation of outstanding tokens (they're ≤5 h old, so invalidate rather than convert).
+### F-12 — Error handling hides real failures (400 for server errors, swallowed exceptions, invalid return)
+- **Severity:** Medium · **Category:** Reliability / Observability · **Evidence:** REPRODUCED (V24b, V37, V12b); `get_feed` CODE EVIDENCE
+- **Location:** `routes/student/helpers.py:error_response` (status defaults to **400**); `crud.py` generic `except Exception` blocks; `comments.py:post_comments` (:691); `get_feed` (:99).
+- **Evidence:** `title: 12345` → 400 "Failed to create post" (an `AttributeError` swallowed); `text_content: null` → 400; PATCH with body `null` → 400 "Failed to update post"; `GET /posts/999999/comments` raises `TypeError` because `return error_response("Post not found"), 404` returns a nested tuple (a 500 in production). `get_feed` catches `Exception` and returns an error with **no logging and no rollback**.
+- **Problem/Impact:** Real server faults look like client errors, so 5xx alerts/dashboards stay green; some failures leave no log line; malformed input produces unhelpful messages.
+- **Recommended solution:** Use `error_response(..., 500)` (or let a 500 handler return JSON) for unexpected exceptions; always `logger.error(exc_info=True)` + `db.session.rollback()`; fix the nested-tuple pattern (grep the feature for `error_response(...), `); add a small `get_json_object()` helper that returns 400 for non-object bodies.
+- **Implementation considerations:** Check the frontend doesn't depend on 400 for retry/UX logic before changing codes.
+- **Verification:** Tests asserting 400 for bad input, 404 for missing post, 500 (and a log record) for injected DB failure.
 
-### AUD-15 — Logout and status changes don't reach WebSockets on other instances
-- **Severity:** Medium  **Category:** Scalability / Security  **Status:** [Code]
-- **Location:** `services/websocket_messages.py` `disconnect_user` (:286) iterates the process-local `self.online_users`; connect (:384+) validates the JWT once.
-- **Scenario:** user logs out (or is suspended) on instance A while their socket lives on instance B → the socket stays authenticated until it disconnects; sockets also outlive the 30-min token.
-- **Recommended solution:** publish a "force-disconnect user X" event over the existing Redis message queue (already used by Flask-SocketIO) that every instance handles; re-check status at connect.
+### F-13 — Insufficient input validation on create / edit / apply-refinement
+- **Severity:** Medium · **Category:** Security / Data Integrity · **Evidence:** REPRODUCED (V22, V23, V24b, V36, V39)
+- **Location:** `crud.py:create_post`, `edit_post`; `comments.py:create_comment/edit_comment`; `ai.py:apply_refinement` (:313).
+- **Evidence & gaps:**
+  - Resources accepted verbatim: `url: "javascript:alert(1)"` and an HTML-laden `filename` stored; no count/size/type limits; users can attach arbitrary external URLs.
+  - Tags only checked to be a list (non-strings accepted; see F-16); not normalised (case/whitespace/length).
+  - `edit_post` has no 200-char title limit (create enforces it): a 300-char title returns 200 (on Postgres a `String(200)` overflow would raise a DB error surfacing as 400).
+  - `thread_title`, `thread_description`, `department`, `max_members` unvalidated on create.
+  - `apply-refinement` bypasses all edit validation: `title: " "` ⇒ stored title `''` (HTTP 200); no length limits.
+  - `edit_comment` has no 5000-char limit (create does).
+- **Recommended solution:** One shared validation module (string types, trimmed lengths, tag normalisation and per-tag/ per-post limits, resource schema with scheme/host allow-list and count limit) used by create/edit/apply-refinement/comments. Concrete limits are product decisions (Q-07).
+- **Verification:** Table-driven validation tests (valid, boundary, wrong type, null).
 
-### AUD-16 — Onboarding match algorithms: O(N) per request, duplicated, partly fabricated
-- **Severity:** Medium  **Category:** Performance / Product  **Status:** [Code]
-- **Location:** `connections/crud.py:66` (live) and `auth.py:463, 698, 791` (legacy).
-- **Evidence:** every call loads **all** approved users joined with profile+onboarding into Python and scores them (`.all()`); with AUD-01 it is unauthenticated. The two implementations use different thresholds (10 vs 40) and the live one falls back to `random.randint(50, 70)` as a "match_score" for top-reputation users.
-- **Impact:** latency/memory grows linearly with users; users see invented percentages.
-- **Recommended solution:** pre-filter in SQL (same department/overlapping subjects, `LIMIT` ≈ 200) before scoring; remove or label the random fallback; delete the legacy copy (Q4).
+### F-14 — Mentions re-notify on every edit; no cap on mentions
+- **Severity:** Medium · **Category:** Product / Abuse · **Evidence:** REPRODUCED (V18); cap CODE EVIDENCE
+- **Location:** `post_service.py:detect_and_create_mentions` (:76); `crud.py:edit_post`, `comments.py:edit_comment`, `ai.py:apply_refinement` (each deletes old `Mention` rows and re-creates).
+- **Evidence:** One mention notification on create; **3** after two edits. Mentions are unbounded per content (one query per mention).
+- **Recommended solution:** Diff old vs new mention sets and notify only newly mentioned users; cap mentions per item (value: Q-07); batch the user lookup.
+- **Verification:** Edit without changing mentions ⇒ no new notifications.
 
-### AUD-17 — Onboarding input is not validated
-- **Severity:** Medium  **Category:** Data Integrity  **Status:** Confirmed [Reproduced V14]
-- **Location:** `auth.py:606–690`.
-- **Evidence:** `department`/`class_level` aren't checked against allowed lists; arrays and `study_schedule` have no size/type limits (5000-element list stored, V14); `data.get("name","").strip()` raises on non-strings and the generic handler hides it; string columns have length limits only at the DB.
-- **Recommended solution:** schema validation (types, enumerations, max lengths, max 20 items per list, schedule keys limited to weekdays) with specific 400 messages.
+### F-15 — Comment lifecycle inconsistencies
+- **Severity:** Medium · **Category:** Data Integrity / Bug · **Evidence:** REPRODUCED (V07, V28, V29, V27); others CODE EVIDENCE
+- **Location:** `comments.py:delete_comment` (:472), `edit_comment` (:413), `like_comment` (:246), `post_comments` (:691).
+- **Evidence:**
+  - Delete is not idempotent: deleting the same comment twice → `comments_count` decremented twice (2 → 0 with one deleted comment).
+  - Deleting the solution comment leaves `post.is_solved=True`, `comment.is_solution=True`.
+  - Soft-deleting a top-level comment hides all its replies (listing only walks non-deleted tops) while they still count in `comments_count`; the code comment says structure is preserved for replies.
+  - `replies_count` on the parent is not decremented when a reply is deleted; edits to deleted comments are allowed; a deleted comment's `resources` remain retrievable via `/comments/<id>/resources`.
+  - Comment like → unlike → like sends a new notification each time (3 cycles → 3 notifications).
+  - Replying to a comment notifies only the post author, not the parent's author (product gap, CODE EVIDENCE).
+- **Recommended solution:** `if comment.is_deleted: return 200` (idempotent); on deleting a solution clear `is_solution` and un-solve (or require confirmation — Q-08); decrement `replies_count`; render deleted parents as "[deleted]" with their replies (what the code comment intends); reject edits to deleted comments; dedupe like notifications (unique per liker/comment); notify the parent comment author on reply (Q-08).
+- **Verification:** One test per bullet.
 
-### AUD-18 — Frontend inconsistencies (Low)
-- `onboard` response returns `redirect: /student/complete-registration/<email>`, which is **404** (V13; the route takes `?email=`). The frontend ignores it; the existing test asserts the broken value.
-- `onboard.html` prefers `localStorage['onboarding_email']` over the URL; stale values from a previous user on a shared device are posted.
-- `onboard.html` step 6 + `submitCompleteRegistration()` is dead (replaced by a redirect); `templates/onboarding.html` (1,700+ lines) is rendered by no route.
-- `complete-registration.html` `catch` → "Already taken" for every error (see AUD-13).
-- Onboarding data is written before username/password exist and the user may abandon between steps (see AUD-03).
+### F-16 — Tag endpoints: poison-pill input, three implementations, full scans, one public
+- **Severity:** Medium · **Category:** Reliability / Performance / Scalability · **Evidence:** REPRODUCED (V11); scan cost CODE EVIDENCE
+- **Location:** `discovery.py:popular_tags` (:362, authenticated, uncached, in-Python scan of all posts' tags), `routes/student/search.py:699` (`/search/tags/popular`, **public**, loads whole `Post` rows), `services/post_service.py:popular_tags/_popular_tags_full` (:315/:277, cached — **never called**).
+- **Evidence:** One post with `tags: [123]` (accepted on create) makes both live endpoints fail (`AttributeError: 'int' object has no attribute 'lower'`); they return 400 for everyone until that row is fixed.
+- **Problem/Impact:** Any user can disable tag discovery site-wide; each request is O(all posts) in Python; the unauthenticated endpoint is a cheap resource-exhaustion vector (it is rate limited per IP, see F-05); the cache-protected version is dead code. With multiple workers an uncached scan multiplies load; a cache without single-flight would stampede on expiry.
+- **Recommended solution:** Validate tags on write (F-13) and defensively skip non-strings on read; keep **one** implementation: aggregate in SQL (`jsonb_array_elements_text`) or a normalised `post_tags` table, cached in Redis with TTL (use the existing `cached()` helper) and a lock/jitter for stampede; make the public endpoint use the same cached result.
+- **Implementation considerations:** A normalised table needs a backfill; SQL aggregation is the simplest first step. Clean up existing bad tag values with a one-off data fix.
+- **Verification:** Test with a non-string tag in the table ⇒ endpoint still 200; query-count test.
 
-### AUD-19 — Transport/config hygiene (Low)
-- `app.py:44` sets `OAUTHLIB_INSECURE_TRANSPORT=1` unconditionally (disables oauthlib's HTTPS check in production too).
-- `SESSION_COOKIE_SECURE` defaults to `False` (env-driven), so HSTS is also off by default.
-- `CORS_ALLOWED_ORIGINS` defaults to `*` with `supports_credentials=True`.
-- **Fix:** set only in dev, default secure flags on outside dev, fail fast on `*` in production.
+### F-17 — `GET /posts/<id>/comments` is unbounded and N+1
+- **Severity:** Medium · **Category:** Performance · **Evidence:** REPRODUCED (V38) 
+- **Location:** `comments.py:post_comments` (:691).
+- **Evidence:** 30 top-level comments ⇒ **94 SQL statements** for one request (per-comment user/like/helpful lookups; replies likewise). No pagination or limit.
+- **Recommended solution:** Batch authors, likes, helpful marks and replies with `IN` queries (the feed's hydration service already shows the pattern), paginate top-level comments with a cursor, cap replies per comment with "load more". Frontend change needed for pagination.
+- **Verification:** Query-count test ≤ constant; large-thread test.
 
-### AUD-20 — Schema management and data growth (Low)
-- Only two Alembic migrations exist; `password_reset_tokens`, `email_verification_tokens`, `refresh_tokens`, `users.google_id` and `onboarding_details` rely on `db.create_all()` (`app.py:629`), which never alters existing tables. [Unverified: how production was provisioned.]
-- No cleanup job for expired/used/revoked tokens → unbounded growth (see also AUD-06).
-- `PasswordResetToken`/`EmailVerificationToken` have no `ondelete` cascade (`RefreshToken` does); harmless now (no account deletion route) but will block deletion later.
+### F-18 — `per_page` uncapped on listing endpoints
+- **Severity:** Medium · **Category:** Performance / Abuse · **Evidence:** REPRODUCED (V13)
+- **Location:** `crud.py:get_posts_by_type` (:446), `get_posts_by_status` (:711), `discovery.py:/posts/tags/<tag>`, `my-posts`.
+- **Evidence:** `per_page=500` returned all 120 rows. `by-status` additionally runs several `COUNT(*)` queries per request on unindexed combinations.
+- **Recommended solution:** Clamp `per_page` (e.g. `max_per_page`) and `page ≥ 1`; consider keyset pagination. (Note by-type/by-status have no frontend callers — Q-09.)
 
-### AUD-21 — Minor token-lifecycle issues (Low)
-- `refresh_token` checks `status != approved` *after* rotating (the old token is consumed and the cookie replaced by nothing).
-- `complete_registration` does not issue fresh cookies, so the access token minted during onboarding keeps `username=None` for ≤30 min (nothing was found that reads that claim [Code]).
+### F-19 — "Follow post" has no effect
+- **Severity:** Medium · **Category:** Product · **Evidence:** CODE EVIDENCE
+- **Location:** `crud.py:follow_post` (:1591); `PostFollow.notify_on_comment/notify_on_solution` — not read anywhere in non-model code; comment/solution flows notify only the post author.
+- **Impact:** UI offers Follow; users never receive anything. Also check-then-insert race on follow → 400 on double-click.
+- **Recommended solution:** Decide (Q-10): implement follower notifications (respecting the two flags) or remove the control/flags. If kept, make follow idempotent (`ON CONFLICT DO NOTHING`).
 
-### AUD-22 — Tests enshrine buggy behaviour (Low)
-- `test_saves_onboarding_details_and_issues_tokens` asserts the nonexistent redirect; `test_successful_completion_via_token` uses a hand-built JWT type that production no longer issues; `TestOnboardRequestAll` covers the legacy authenticated route while the **live** unauthenticated routes have **no tests** (`grep onboard-connect tests` → none).
+### F-20 — Enabling a thread through `edit_post` doesn't create the thread
+- **Severity:** Medium · **Category:** Bug · **Evidence:** REPRODUCED (V15)
+- **Location:** `crud.py:edit_post` (:1378).
+- **Evidence:** `PATCH {thread_enabled: true}` → 200; `post.thread_enabled=True`, `post.threads.count()==0`.
+- **Recommended solution:** Reuse the shared helper from F-07 (or reject enabling via edit). Decision Q-05.
+
+### F-21 — Post deletion leaves orphaned files, dangling notifications, stale counters
+- **Severity:** Medium · **Category:** Data Integrity · **Evidence:** REPRODUCED (V21, V32); Cloudinary CODE EVIDENCE
+- **Location:** `crud.py:delete_post` (:1463); `post_service.py:extract_public_id` (defined/imported, **never called**).
+- **Evidence:** After delete, `BookmarkFolder.bookmark_count` stays at 1 although the bookmark rows were cascaded away (reconciliation doesn't cover folders); the author's "new comment" notification still points at the deleted post; Cloudinary assets referenced in `resources` are never deleted; `total_posts` decrement is Python-side.
+- **Recommended solution:** In one transaction decrement folder counters (grouped query, atomic UPDATE), delete/mark notifications with `related_type='post'` and the post's comment ids; collect Cloudinary public IDs and delete them *after commit* via a retryable background job (don't block the request); atomic `total_posts` decrement.
+- **Verification:** Test asserting each of the above after delete; job idempotency test.
+
+### F-22 — `apply-refinement` / AI endpoints
+- **Severity:** Medium · **Category:** Bug / Security · **Evidence:** REPRODUCED (V39); remainder CODE EVIDENCE
+- **Location:** `ai.py:apply_refinement` (:313), `ask_learnora_about_post` (:75).
+- **Evidence:** See F-13 (blank title accepted); `original` content is computed and returned but never persisted, so there is no undo; `apply-refinement` doesn't require a prior `/refine` call, so it is simply a second, less-validated edit endpoint. `ask-learnora` accepts `GET` as well as `POST`, so a cross-site GET (cookie auth, no CSRF check on GET) could consume the victim's AI quota — UNVERIFIED RISK (depends on how auth cookies are sent cross-site; check `SameSite`).
+- **Recommended solution:** Reuse edit validation, route through the same code path as `edit_post` (including mention diffing), restrict `ask-learnora` to `POST` unless a GET caller exists.
+
+### F-23 — Inconsistent solved-state and options-menu behaviour
+- **Severity:** Low · **Category:** Bug / Product · **Evidence:** REPRODUCED (V16, V17, V19)
+- **Location:** `crud.py:get_options_menu` (:608), `mark_solved`/`unmark_solved` (:1536/:1564), `comments.py:mark_solution/unmark_solution`.
+- **Evidence:** options-menu says `can_solve: true` for a *discussion* post while `mark-solved` rejects it (400); `author.connection` is `true` for a merely **pending** connection request (`get_post` filters accepted only); `unmark-solved` leaves `solved_at` set; two parallel mechanisms (`mark-solved` without a comment, `mark-solution` with a comment) have different clean-up semantics; `unmark_solved` loops over all comments in Python.
+- **Recommended solution:** Single source of truth for permissions used by both options-menu and endpoints; filter `status='accepted'`; clear `solved_at`; single `UPDATE` for solution flags.
+
+### F-24 — Reconciliation job: blind overwrite and whole-table loading
+- **Severity:** Low (future scaling) · **Category:** Scalability / Data Integrity · **Evidence:** CODE EVIDENCE
+- **Location:** `services/reconciliation_service.py` (reads all posts' stored values, computes actual counts by `GROUP BY`, then `UPDATE … SET col = :actual` without compare-and-set; one transaction for all fixes).
+- **Impact:** A like landing between the aggregate and the update is overwritten; at scale the job holds many row locks in one transaction and loads the full post table into memory. Does not cover `Comment.*_count`, `BookmarkFolder.bookmark_count`, `User.total_posts`. It does run once cluster-wide (Redis distributed lock — per code comments; not tested).
+- **Recommended solution:** Compare-and-set (`WHERE col = :stored`) or recompute inside a single `UPDATE … FROM (aggregate)`; batch by id range; extend coverage to the uncovered counters. Low priority once F-09 lands.
+
+### F-25 — No idempotency for create post / comment
+- **Severity:** Low · **Category:** Reliability · **Evidence:** REPRODUCED (V31)
+- **Evidence:** Two identical `POST /posts/create` → two posts. The UI disables the submit button during the request (good), but a retry after a lost response, or two tabs, creates duplicates.
+- **Recommended solution:** Accept an `Idempotency-Key` header stored briefly in Redis (SETNX + cached response), or a cheap server-side duplicate check (same author/title/body within a short window). Simplest reliable option: Redis idempotency key.
+
+### F-26 — Reporting weaknesses
+- **Severity:** Low · **Category:** Product / Abuse · **Evidence:** REPRODUCED (V35)
+- **Evidence:** Authors can report their own post (200); no unique constraint on `(post_id, reported_by)`; after a report is dismissed the same user can re-report, creating multiple rows.
+- **Recommended solution:** Reject self-reports; partial unique index on `(post_id, reported_by) WHERE status='pending'`; decide re-report policy (Q-02).
+
+### F-27 — Dead code and unused data
+- **Severity:** Low · **Category:** Maintainability · **Evidence:** CODE EVIDENCE (see §5 for the full classification)
+- Orphaned frontend files (~19k lines) that are also publicly served as static assets; unused columns/model; dead service function; duplicated post-card builders (feed uses the hydration service; by-tag/by-type/by-status each hand-roll divergent shapes, e.g. `comments` vs `comments_preview`, both `bookmarks_count` and `bookmark_count`).
+
+### F-28 — Frontend issues (minor)
+- **Severity:** Low · **Category:** Bug / Performance · **Evidence:** CODE EVIDENCE
+- `handleCreatePost` reloads page 1 but does not reset the stored `nextCursor`, so the next infinite-scroll fetch continues from a stale cursor (gap/duplicates).
+- Sends `menber_ids` (typo) with create-post; the backend never reads it.
+- An `IntersectionObserver` fires one `POST /view` per card seen — with a 60/min `BURST_OK` bucket (F-05) fast scrolling can hit 429s that are silently ignored; views are under-counted.
+- `getPostQuickView` calls `GET /posts/<id>` (increments views, F-10) rather than the lighter `quick-view` endpoint.
+
+### F-29 — Department filter with no department
+- **Severity:** Low · **Category:** Bug · **Evidence:** REPRODUCED (V30)
+- A user without a department gets exactly the posts with `department IS NULL` for `filter=department`. Decide the intended behaviour (Q-11).
+
+### F-30 — Rate-limit storage falls back to in-memory; proxy-hop assumptions
+- **Severity:** Low (future scaling / config) · **Category:** Scalability · **Evidence:** CODE EVIDENCE
+- **Location:** `config.py:119,141,175` (`RATE_LIMIT_STORAGE_URI` defaults to `memory://` when neither it nor `REDIS_URL` is set); `app.py` `ProxyFix(x_proto=1, x_host=1)` (X-Forwarded-For hop count at its default).
+- **Impact:** With N workers and no Redis, every limit is effectively N× larger and resets on restart. If more than one proxy sits in front (CDN + LB), `remote_addr` will be the proxy and all users share one IP bucket.
+- **Recommended solution:** Fail fast in production if storage is `memory://`; set the correct hop count for the real topology (Q-12).
+
+### F-31 — `update_user_activity` concurrency and date handling
+- **Severity:** Low · **Category:** Reliability · **Evidence:** UNVERIFIED RISK
+- **Location:** `post_service.py:update_user_activity` (:181): check-then-insert on the daily activity row plus Python-side increments, and `date.today()` (server local time) while the rest of the code uses UTC. If the table has a unique `(user_id, activity_date)` constraint, two concurrent first posts of the day would fail one request; I did not verify the constraint.
 
 ---
 
 ## 4. Horizontal Scalability Assessment
 
-**Current architecture:** `Procfile` runs `start-all.py` (API + RQ worker thread + APScheduler in one process). Presence, WS rate limits and scheduler locks have already been moved to Redis (per project docs). Auth state: stateless JWT access cookies, DB-backed refresh/reset/verify tokens, client-side Flask session.
+### 4.1 Current architecture and assumptions
+Stateless Flask workers + PostgreSQL + Redis. I found **no instance-local business state** in the posts code: no module-level caches/locks/queues; the feed has no WebSocket dependency (WebSockets belong to the threads feature). The weekly reconciliation uses a Redis distributed lock (per `scheduler.py`/`app.py`; not tested here). Bookmarks are written with multi-worker safety in mind.
 
-### 4.1 What already works across instances
-- Access/refresh/CSRF cookies are instance-independent; refresh tokens and email tokens live in the DB.
-- Email is queued through RQ, so any instance can enqueue and any worker can send.
-- Flask `session` (Google proof, OAuth state) works on any instance **if all instances share the same `SECRET_KEY`** (config enforces that it is set; operationally it must be identical). [Operational requirement, not verified against deployment.]
+### 4.2 Immediate problems (also failing with one worker)
+| Concern | Why it matters | Finding |
+|---|---|---|
+| Rate limiting keyed on IP although designed per-user | Shared throttling across users | F-05 |
+| Trending cursor mismatch | Duplicates/skips regardless of instance count | F-06 |
+| Weekly reconciliation resetting `views_count` | Counter regresses | F-10 |
 
-### 4.2 Immediate problems (real with ≥2 instances, or even 1 worker + retries)
-| # | Issue | Why it fails | Fix |
-|---|---|---|---|
-| S1 | Non-atomic token consume/rotate (AUD-08) | Two instances can both pass `is_valid()` | Conditional `UPDATE … RETURNING` or row lock |
-| S2 | Rate limiter `memory://` default (AUD-13) | Counters are per process: limits × N, lost on restart | Require Redis storage in prod; fail startup otherwise |
-| S3 | `disconnect_user` is process-local (AUD-15) | Logout/suspension misses sockets on other instances | Redis pub/sub broadcast of force-disconnect |
-| S4 | Unauthenticated O(N) scans per request (AUD-16, AUD-01) | DB/CPU load grows with users and is attacker-triggerable | Auth + SQL pre-filter + caps |
+### 4.3 Problems that appear with multiple instances/workers
+1. **Lost counter updates (F-09).** Each worker reads the counter, adds one in Python and writes the absolute value. Cross-process there is no serialisation, so concurrent likes/comments/views on the same post lose increments; both the feed numbers and the reputation milestone (`== 10`) are affected.
+2. **Check-then-insert races (F-11, F-19, F-15 likes, F-10 views).** Two instances processing the same user's double-click both pass the existence check; one then fails on the unique constraint (HTTP 400) or, where the unique constraint is ineffective (PostView), inserts a duplicate and double-counts.
+3. **Award/notification duplication (F-04, F-14).** Same pattern for reputation and mentions; no DB-level uniqueness.
+4. **Rate limiting storage (F-30).** `memory://` fallback multiplies limits by worker count.
+5. **Tag endpoints (F-16).** Uncached scans scale with `workers × requests × posts`; a cache without single-flight would stampede on expiry across instances.
+6. **Reconciliation (F-24)** blind overwrite races with live traffic on any instance.
+7. **Crash recovery.** A worker dying mid-request is mostly safe (single transaction per request, rolled back), with exceptions: `check_and_award_badge` commits internally in the middle of `mark_solution`, so a failure afterwards leaves a partially applied solution (CODE EVIDENCE from my reading of that route); post deletion has no after-commit file cleanup so a crash simply leaks files.
+8. **Streaming `refine` endpoint** holds a worker for the duration of the provider stream (capacity concern; depends on the worker model — UNVERIFIED).
 
-### 4.3 Future scaling improvements (not urgent)
-- Move the Google proof from a client-side cookie to a short-lived server-side nonce in Redis (also fixes non-revocability, AUD-10).
-- Per-email Redis counters for reset/resend/login failures (AUD-13).
-- Retention job for tokens/unverified accounts, scheduled through the existing lock-guarded scheduler (so only one instance runs it).
+### 4.4 Recommended changes (simplest reliable option each)
+- Atomic SQL counter updates and `INSERT … ON CONFLICT DO NOTHING` (no new infrastructure).
+- Unique constraints for idempotency (views, reputation ledger, pending reports, comment-like notifications).
+- Fix limiter key + require Redis storage in production.
+- One cached SQL tag aggregation (existing Redis).
+- No distributed locks are justified for this feature beyond what the scheduler already has.
 
-### 4.4 Behaviour on restart/crash
-- Crash after the first `commit()` in `register` leaves an account with a token but no email (AUD-06).
-- RQ email jobs are at-least-once by design; duplicates are harmless because tokens are single-use (once AUD-08 is fixed).
-- Refresh grace window (10 s) handles sequential retries but not concurrent ones (AUD-08).
+**Immediate vs future:** F-05, F-06, F-10 are current problems. F-09, F-11 become visible as soon as there is more than one worker or concurrent users on hot posts. F-16/F-24 are future scaling risks that become acute with data growth.
 
 ---
 
 ## 5. Data Usage and Cleanup Report
 
-Classification key: **1** Confirmed unused · **2** Potentially unused — requires verification · **3** Required indirectly — retain · **4** Redundant — can potentially be consolidated.
+Classification: **1** Confirmed unused · **2** Potentially unused — requires verification · **3** Required indirectly — retain · **4** Redundant — can be consolidated.
 
-| Resource | Current Usage | Evidence | Class. | Recommendation |
+| Resource | Current usage | Evidence | Classification | Recommendation |
 |---|---|---|---|---|
-| `templates/onboarding.html` | Not rendered by any route | `grep` for `onboarding.html` → only a docstring in `auth.py:567` | **1** | Delete with the legacy token endpoints; no DB impact |
-| `onboard.html` step-6 markup + `submitCompleteRegistration()` | Replaced by redirect to `complete-registration` | `onboard.html:1006–1011` vs `:1038–1100` | **1** | Remove (frontend only) |
-| `utils.generate_verification_token` | Defined, never called | repo-wide `grep` | **1** | Remove with `verify_token` branches (AUD-09) |
-| `onboard` response field `redirect` | Frontend ignores it; value is a 404 | V13; `onboard.html:823–835` | **1** | Remove or fix; update test |
-| `auth.py` `/onboard/suggestions-by-email`, `/onboard/suggestions/<token>`, `/onboard/request-all*`, `generate_onboarding_matches` | Live frontend uses `/connections/*` variants | `onboard.html:859,946,977` | **2** | Confirm no mobile/external client (Q4), then delete; migrate tests |
-| `register()` `google_verified` branch | Practically unreachable (callback pre-creates user) and buggy | AUD-10 | **2** | Confirm with Q4, then remove |
-| `User.last_login` | No reads/writes outside the model (`record_login_and_commit` updates `last_active`) | `grep` py/html/js | **2** | Check external dashboards/SQL, then drop or start writing it |
-| `StudentProfile.pin` | Written at creation/`finalize_password`; never read for auth | `auth_service.py:198`; login uses `User.pin` | **4** | Redundant second copy of the password hash; drop column (migration) |
-| `StudentProfile.username` | Written in `complete_registration` (:1445); no reader found | `grep` | **4** | Consolidate onto `users.username`; drop after reader check |
-| `StudentProfile.status` | Written `"active"` (:1446); no reader found | `grep` | **2** | Verify admin/analytics, then drop |
-| `StudentProfile.date_of_birth`, `guardian_name`, `guardian_contact` | Only ever set to `None` / never written | `auth.py:383, 908` | **2** | Confirm no data in prod, then drop (privacy benefit) |
-| `OnboardingDetails.email` | Duplicate of `users.email` with its own UNIQUE; never read | `grep` | **4** | Drop; avoids staleness if email changes |
-| `OnboardingDetails.{department,class_level,subjects,learning_style,study_preferences,help_subjects,strong_subjects,study_schedule,session_length}` | Read by connections/threads/profile matching | `grep` across `routes/`, `services/`, `static/js` | **3** | Keep |
-| `OnboardingDetails.last_updated` | Written by onboard; read by `profile.py`, `health.py` | `grep` | **3** | Keep |
-| `StudentProfile.department/class_name` vs `OnboardingDetails.department/class_level` | Same facts in two tables; live suggestions read profile, compatibility reads onboarding | `crud.py:100–110` | **4** | Pick one source of truth (Q9) |
-| `User.name` vs `StudentProfile.full_name` | Duplicated name | models | **4** | Same decision as above |
-| `User.study_schedule` vs `OnboardingDetails.study_schedule` | Parallel columns; onboarding writes only the latter | `auth.py` onboard | **2** | Verify readers of `User.study_schedule` |
-| `PasswordResetToken`/`EmailVerificationToken`/`RefreshToken` rows | Needed, but never purged | no cleanup job | **3** | Keep tables, add retention job |
-| `/auth/me`, `/users/me`, `/verify-auth` | Three "who am I" endpoints; used by `api.js`/message JS, `thread.api.js`, `api.js` respectively | `grep` static/js | **4** | Optional consolidation; low priority |
+| `Post.is_pinned` | Never written for posts (only thread-message pins exist) | grep for writes finds only thread messages | 2 | Confirm no external admin tooling/product plan; otherwise drop in a migration. |
+| `Post.is_locked` | Never written; read by the comment-lock check | grep: no assignment anywhere | 2 (read path exists) | Decide: build moderation lock or remove both column and check. Retain until decided (F-08 depends on it). |
+| `Post.dislikes_count` | Never written; read by analytics | grep | 2 | Analytics reads zeros; remove column and analytics reads, or implement. Needs migration. |
+| `Post.helpful_reactions_count` | Only referenced in a reconciliation comment | grep | 2 | Confirm and drop. |
+| `PostEvent` model/table | No references outside `models.py` | grep across py/js/md/yml | 1 (code); check prod rows first | Drop table via migration after confirming it is empty in production; it also carries an FK without cascade (F-02 shape). |
+| `PostFollow.notify_on_comment`, `notify_on_solution` | Column defaults only; never read anywhere in non-model code | grep | 1 (flags) / table 3 | Table is used (follow state). Flags: implement notifications (F-19) or drop. |
+| `Bookmark.last_accessed_at` | No references outside the model | grep | 2 | Verify then drop (adjacent feature). |
+| `post_service.popular_tags` / `_popular_tags_full` | Defined, cached, never called | grep | 1 (function); intent useful | Make it the single implementation (F-16) or delete. |
+| `post_service.extract_public_id` | Imported, never called | grep | 1 (dead) but intended for cleanup | Keep and use in F-21. |
+| `PostView` rows | Used for dedupe & reconciliation; unique constraint ineffective | V10 | 3 | Retain; fix constraint (F-10). |
+| `UniqueConstraint unique_daily_view` | Present, enforces nothing | V10 | 4/fix | Replace per F-10. |
+| `Post.threads` cascade delete | Used implicitly on delete | V20c | 3 — but harmful | Change per F-03. |
+| Feed `menber_ids` request field | Sent by frontend, never read | grep of `feed.events.js` and `create_post` | 1 | Remove from frontend. |
+| `reaction` field in `/react` body | Sent, ignored; response `reaction_type` always `"like"` | code | 4 | Drop or implement multi-reaction deliberately. |
+| `bookmarks_count` + `bookmark_count` in by-type response | Duplicate fields | code | 4 | Keep one (check consumers). |
+| Post-card builders in by-tag / by-type / by-status | Duplicate the hydration service with different shapes | code | 4 | Consolidate onto `hydrate_post_cards`. |
+| `GET /posts/by-type`, `/posts/by-status` | No frontend caller | grep of `static/js`, templates | 2 | Verify API consumers/mobile/openapi before removal. |
+| `GET /posts/<id>/quick-view` | Used only by orphaned legacy frontend files; the live feed uses `GET /posts/<id>` | grep | 2 | Either switch the feed to it (F-28) or remove. |
+| `static/js/post/{feed.html,feed.js,newfeed.html,resp.js}` | No references; publicly served under `/static` | grep for includes/`url_for`/`render_template` | 1 | Delete (git history keeps them). |
+| `templates/post/{feed.html,mypost.html,test.html}` | No `render_template`/include references | grep | 1 | Delete. Note `/posts/my-posts` API is referenced by `shell_base.html`/`base.html` — verify before removing the endpoint. |
+| `connection_status` variable in options-menu | Assigned `None`, never set | code | 1 | Remove. |
 
-**Removal prerequisites:** column drops need an Alembic migration (there is no baseline, see AUD-20) and a data check in production first. No removal is recommended until Q4/Q9/Q10 are answered.
+For each removal: columns/tables need an Alembic migration with a downgrade; take a backup or count rows in production first; code-only removals need no data strategy.
 
 ---
 
 ## 6. End-to-End Data Consistency Report
 
-| Data path | Mismatch | Evidence | Correction |
+| Path | Mismatch | Example | Correction |
 |---|---|---|---|
-| Onboard POST → frontend | Response `redirect` = `/student/complete-registration/<email>` (404) while frontend navigates to `?email=` | V13 | Remove field or emit `?email=` |
-| Onboard identity | Email comes from `localStorage` first, URL second | `onboard.html:815,855,943,974` | Derive from authenticated session (`/auth/me`) |
-| Username claim | JWT minted at onboarding has `username=None`; never refreshed after completion | AUD-21 | Re-issue cookies in `complete-registration` |
-| Status vs access | Status says "pending" but API behaves as "approved" | V6 | AUD-04 |
-| Status after onboard | Approved user flips back to pending | V5 | AUD-05 |
-| Reset email vs token | Email says 5 h, token is 1 h | AUD-12 | Align |
-| `check-username` | Backend 429 → UI "Already taken" | V11 | Surface real error |
-| Verify link UX | Replay says "already verified" then sends user to an onboarding URL that 401s | AUD-03 | Resume flow |
-| Match scores | Random 50–70 shown as % | `crud.py` fallback | Remove or label |
-| Registration success | Account committed, email not sent, UI shows failure | V8 | AUD-06 |
-| Credential duplicates | `StudentProfile.pin/username` vs `User.pin/username` | §5 | Consolidate |
+| Like toggle: UI ↔ API | Frontend reads `reacted`; API returns `liked` | V26 | Read `liked`, or make endpoint idempotent (F-11) |
+| Options menu ↔ action endpoints | `can_solve` true for discussion; endpoint 400 | V16 | Shared permission function (F-23) |
+| Options menu ↔ `get_post` | "connection" includes pending vs accepted-only | V17 | Filter `accepted` |
+| Post creation ↔ thread model | Post-created thread lacks creator member; count says 1 | V23 | Shared creation helper (F-07) |
+| Post `thread_enabled` ↔ `Thread` rows | Edit flips flag without creating a thread | V15 | F-20 |
+| `views_count` ↔ `PostView` ↔ UI | Three definitions; weekly reset | V02/V10 | F-10 |
+| `comments_count` ↔ visible comments | Replies of deleted parents counted but hidden; double-decrement on repeat delete | V07/V29 | F-15 |
+| `is_solved` ↔ solution comment | Solution deleted, post still solved; `unmark-solved` leaves `solved_at` | V28/V19 | F-15/F-23 |
+| `BookmarkFolder.bookmark_count` ↔ bookmarks | Stale after post delete | V21 | F-21 |
+| Notifications ↔ posts | Point at deleted post | V32 | F-21 |
+| Feed cursor ↔ trending order | Cursor field ≠ sort key | V14 | F-06 |
+| Frontend create ↔ pagination state | Cursor not reset after create | code | F-28 |
+| Frontend create payload ↔ API | `menber_ids` ignored | code | F-27/F-28 |
+| Edit ↔ create validation | Edit lacks title max length; apply-refinement lacks all | V36/V39 | F-13 |
+| Error status ↔ fault type | Server faults as 400 | V24b/V37 | F-12 |
+| Documentation ↔ code | Model docstring says helpful marks soft-delete/award once; route hard-deletes/re-awards | V05 | F-04 |
 
 ---
 
 ## 7. Testing Gaps
 
-Existing: 121 tests passed in the auth/onboarding/rate-limit/connections suites I ran (SQLite + fakeredis). Gaps (no tests written in the audited repo):
+Baseline: the 103 existing posts-related integration tests pass (`test_posts_crud_routes`, `_comments_routes`, `_discovery_routes`, `_comments_reputation_badges`, `_bookmarks_routes`, `_bookmarks_v2`). By grep, **no existing test references**: post deletion, `PostReport`, `CommentHelpfulMark`, concurrency (threads/pools), script/HTML payloads, the tag endpoints, or feed `next_cursor` paging (cursors appear only in bookmark tests; "trending" appears only in the search tests). The default SQLite harness doesn't enforce foreign keys, so FK defects (F-02) are invisible to it.
 
-| Level | Missing test | Behaviour to verify |
-|---|---|---|
-| Integration | Auth required for `/connections/suggestions-by-email`, `onboard-connect`, `onboard-connect-all` | 401 without JWT; 403 for another user's JWT |
-| Integration | Blocked/rejected pairs untouched by onboarding connect | status unchanged, id reported as skipped |
-| Integration | Bulk `ids` validation | cap, non-int, duplicates, self, unknown, non-approved targets |
-| Integration | `complete-registration` on approved account | 409, password unchanged; `text/plain` rejected; CSRF enforced |
-| Integration | `onboard` on approved account | status unchanged |
-| Integration | Pending user vs protected routes | 403 except allow-list (AUD-04) |
-| E2E | Resume registration after JWT expiry / closed tab | user reaches approved state |
-| Integration | Register + enqueue failure | account recoverable, resend works |
-| Integration | Password reset revokes refresh tokens & other reset tokens | old refresh → 401 |
-| Concurrency (Postgres) | Parallel consume of the same reset/verify token; parallel refresh rotation | exactly one success; one live successor |
-| Integration | Reset/verify link host | link uses configured base URL under forged `X-Forwarded-Host` |
-| Integration | Google callback with `verified_email=false`; sentinel account claim; `google_id` mismatch | rejected / `email_verified` set correctly |
-| Integration | Login enumeration | identical message/timing class for unknown vs pending vs wrong password |
-| Integration | Rate limits | `check-username` tier; per-email caps; startup refuses `memory://` in prod |
-| Integration | Onboarding input validation | enum/length/size limits, non-string `name` → 400 with message |
-| Integration | Logout disconnects sockets on all instances | event broadcast received by a second manager |
-| Regression | Tests asserting the 404 redirect and hand-built verification JWTs | replace with real flow tests |
+| # | Missing test | Behaviour to verify | Level |
+|---|---|---|---|
+| T-1 | Postgres CI job (service container) running the posts suite | FK enforcement, string lengths, JSONB, real locking | Infra / integration |
+| T-2 | Delete post matrix | With reports, helpful marks, reactions, follows, bookmarks, thread, resources → 200 and expected residue; folder counters, notifications, file-cleanup job | Integration (Postgres) |
+| T-3 | Thread survives post deletion | Per decision Q-03 | Integration |
+| T-4 | XSS payload suite | No script execution on feed/post/by-tag/bookmarks; template escaping helper | E2E (Playwright) + unit |
+| T-5 | Reputation idempotency | Repeat like/mark/unmark → single award; concurrent awards → one | Integration + concurrency |
+| T-6 | Rate limiting per user | User B unaffected by A on same IP; unauth uses IP | Integration |
+| T-7 | Keyset pagination | Stable, no dupes/skips for recent/trending/ties; opaque cursor round-trip | Integration |
+| T-8 | Post-with-thread parity | Same validation and membership as `create_thread` | Integration |
+| T-9 | Comment parent validation | Parent from other post / deleted parent → 400 | Integration |
+| T-10 | Counter concurrency | N concurrent likes/comments/views → exact counts | Concurrency (Postgres) |
+| T-11 | Idempotent endpoints | Double like/follow/view/create with same key → deterministic result | Integration |
+| T-12 | Views semantics | GET doesn't increment; one row per user/post; author excluded; reconcile is a no-op on clean data | Integration |
+| T-13 | Validation table tests | Types, lengths, null body, tags, resource URL schemes, mentions cap | Unit/integration |
+| T-14 | Error mapping | 400 vs 404 vs 500, log emitted, rollback; no nested-tuple returns | Integration |
+| T-15 | Comment lifecycle | Idempotent delete, solution deletion, deleted-parent rendering, edit-after-delete, notification dedupe | Integration |
+| T-16 | Tag endpoints with bad data | Poison tag doesn't break; query count; cache hit/stampede | Integration |
+| T-17 | Comments listing query budget | Constant number of queries; pagination | Integration |
+| T-18 | Frontend contract test | Like response, pagination state reset after create, `liked` handling | JS unit/E2E |
+| T-19 | Reconciliation | Compare-and-set under concurrent writes; coverage of added counters | Integration |
+| T-20 | Failure/recovery | DB error mid-request → rollback and no partial counters; Redis down for rate limiter/cache | Integration |
+
+Weak existing assertions to review: tests that check only status codes for create/delete without verifying counters, notifications or residual rows (not individually audited — UNVERIFIED).
 
 ---
 
 ## 8. Recommended Implementation Plan
 
-Prioritised per your order (correctness → security → reliability/concurrency → scalability → product consistency → performance → cleanup).
+Priority order follows your ranking: correctness/data loss → security → concurrency/reliability → scalability → consistency → performance → cleanup.
 
-**M1 — Close the unauthenticated hole (AUD-01).** *Objective:* no state change or user data without proof of identity. *Files:* `connections/crud.py`, `onboard.html` (drop email from URLs). *Implementation:* require JWT, derive user from token, never touch blocked/rejected rows, cap/validate `ids`, batch queries. *DB:* none. *Tests:* §7 first four rows. *Risks:* Google users before the onboard POST have no JWT; confirm the page order (suggestions are shown after the POST, so they do).
+### M1 — Stop the bleeding (security + data loss)
+- **Objective:** Remove the critical exploit and the destructive delete paths.
+- **Issues:** F-01, F-02, F-03, F-21.
+- **Likely files:** `static/js/feed/feed.templates.js` (+ `feed.utils.js`), `app.py` (CSP header), `crud.py:delete_post`, `models.py` (FK/cascade), new Alembic migration, a cleanup job module.
+- **Implementation:** Escape all output; URL helper; CSP report-only; FK ondelete changes (reports, helpful marks) or soft-delete; thread `SET NULL`; delete cleanup (counters, notifications, deferred file deletion).
+- **DB/infra:** Migration (FKs); Postgres test job.
+- **Tests:** T-1, T-2, T-3, T-4.
+- **Dependencies:** Decisions Q-01, Q-02, Q-03.
+- **Risks:** CSP breaking inline scripts (hence report-only first); FK migration locks (small tables); behaviour change for thread owners.
 
-**M2 — Registration state machine (AUD-02, 03, 04, 05).** *Files:* `auth.py`, `helpers.py` (`role_required`), `routes/student/__init__.py`, `websocket_messages.py`, templates. *Implementation:* status guards on `onboard`/`complete-registration`, allow-list for pending users, resume-registration email, strict JSON content type, CSRF exemptions narrowed. *DB:* none. *Dependencies:* Q1–Q3. *Risks:* allow-list must cover every call the onboarding pages make.
+### M2 — Abuse & authorisation integrity
+- **Issues:** F-04, F-08, F-13 (validation), F-14, F-26.
+- **Files:** `reputation_service.py`, `comments.py`, `crud.py`, `post_service.py`, new `validation` module, migration (unique ledger/index).
+- **Implementation:** Idempotent reputation ledger; parent/post validation; shared validators; mention diffing and cap; report constraints.
+- **Tests:** T-5, T-9, T-13, T-11.
+- **Dependencies:** Q-04, Q-07.
+- **Risks:** Existing duplicate reputation rows block the unique index → cleanup/recalculation step must be agreed first.
 
-**M3 — Session and token integrity (AUD-07, 08, 09, 10).** *Files:* `auth_service.py`, `helpers.py`, `auth.py`. *Implementation:* atomic consume/rotate, revoke sessions on reset, remove JWT "verification token" paths, Google `verified_email` + explicit pending-account claim. *DB:* none (optional token-version column later). *Tests:* concurrency on Postgres.
+### M3 — Concurrency & reliability core
+- **Issues:** F-09, F-11, F-10, F-12, F-15, F-19 (idempotent follow), F-25.
+- **Files:** `crud.py`, `comments.py`, `feed.events.js`, `models.py` (`PostView` constraint), migration, `helpers.py`.
+- **Implementation:** Atomic counters (bookmark-service pattern); idempotent like endpoints; views semantics; error-status mapping with logging; comment lifecycle fixes; idempotency key.
+- **Tests:** T-10, T-11, T-12, T-14, T-15, T-20.
+- **Dependencies:** Q-06, Q-08.
+- **Risks:** Frontend relying on 400 responses; migration dedupe of `PostView`.
 
-**M4 — Registration reliability (AUD-06).** Resend endpoint, enqueue-failure handling, retention job for unverified accounts and token rows. *Files:* `auth.py`, `utils.py`, `services/jobs/*`, `scheduler.py`. *DB:* none (index on `created_at` optional). *Dependency:* Q7.
+### M4 — Rate limiting & scaling readiness
+- **Issues:** F-05, F-30, F-24.
+- **Files:** `services/rate_limit_service.py`, route decorators, `config.py`, `reconciliation_service.py`.
+- **Implementation:** Identity-aware key function; authenticated read routes off `ip_key`; require Redis storage in prod; compare-and-set reconciliation.
+- **Tests:** T-6, T-19.
+- **Dependencies:** Q-12.
+- **Risks:** Re-tuning limits after they become truly per-user.
 
-**M5 — Abuse and exposure hardening (AUD-11, 12, 13, 14, 19).** Uniform responses, `PUBLIC_BASE_URL`, rate-limit tiers + per-email counters, require Redis storage in prod, log redaction, hashed reset/verify tokens (invalidate outstanding ones), dev-only `OAUTHLIB_INSECURE_TRANSPORT`, secure cookie defaults.
+### M5 — Feed correctness & thread consistency
+- **Issues:** F-06, F-07, F-20, F-29, F-28.
+- **Files:** `crud.py:get_feed`, `feed.state/init/events.js`, shared thread helper, migration (indexes, optional unique `post_id`, membership backfill).
+- **Tests:** T-7, T-8, T-18.
+- **Dependencies:** Q-05, Q-11.
+- **Risks:** Index creation on large `posts` table (use `CONCURRENTLY`).
 
-**M6 — Scalability and performance (AUD-15, 16, 17).** Redis broadcast for socket disconnect; SQL pre-filtered, capped suggestions; onboarding input validation.
+### M6 — Performance & discovery
+- **Issues:** F-16, F-17, F-18, F-22, F-23.
+- **Implementation:** Single cached tag aggregation; batched/paginated comments; `per_page` caps; refinement through edit path; shared permission function.
+- **Tests:** T-16, T-17, T-13.
+- **Dependencies:** Q-09.
 
-**M7 — Cleanup (AUD-18, 20, 21, 22 + §5).** Delete orphan template/dead code/legacy endpoints after Q4; Alembic baseline + migrations for auth tables; drop redundant columns after data checks; fix tests that enshrine bugs.
-
-Milestones M1–M2 should ship together as the release blocker.
+### M7 — Cleanup
+- **Issues:** F-27 and §5 table.
+- **Implementation:** Remove orphaned frontend files; drop unused columns/model after verification; consolidate card builders.
+- **Risks:** Hidden consumers (mobile/API). Do after M1–M6 and after confirming usage.
 
 ---
 
 ## 9. Questions and Decisions Required
 
-1. **Is onboarding mandatory before an account becomes `approved`?** Today `complete-registration` can be reached without onboarding (no check). *Options:* require an `OnboardingDetails` row; or allow skipping (the UI has a "skip" path). Decides the state-machine guards in M2.
-2. **May unapproved users call any API?** *Options:* strict allow-list (my recommendation) or keep current behaviour. Decides the allow-list size.
-3. **Should approved users be able to re-run onboarding (edit preferences)?** If yes, `onboard` must update data without touching status; if no, return 409.
-4. **Are there clients besides `templates/*` that call the legacy `auth.py` onboarding endpoints, `register(google_verified)`, or the verification-JWT paths (mobile app, scripts, `openapi.yml` consumers)?** Determines whether they can be deleted (§5).
-5. **Onboarding connect semantics:** keep instant `accepted` connections, or create `pending` requests (the legacy variant does)? Instant-accept bypasses consent; this affects privacy expectations and the notification text.
-6. **Stuck-user recovery:** is an emailed "resume" link acceptable (needs resend endpoint)? Alternative: let a reset link also finish registration.
-7. **Retention:** how long should unverified accounts and used/expired tokens be kept (suggest 7 days / 30 days)? Is hard-deleting unverified accounts acceptable?
-8. **Google sign-in policy:** enforce `verified_email`? Restrict to institutional domains? Allow Google to claim a half-finished password account (current behaviour)?
-9. **Source of truth for department/class/name:** `StudentProfile`, `OnboardingDetails`, or `User`? Decides which duplicate columns can go.
-10. **Production data checks** before dropping `date_of_birth`, `guardian_*`, `StudentProfile.{pin,username,status}`, `User.last_login`: may I assume they're empty/unneeded, or can you run a count query?
-11. **Deployment facts:** how many instances/workers run today? Is `REDIS_URL`/`RATE_LIMIT_STORAGE_URI` set in production? Does your proxy overwrite `X-Forwarded-Host`? Is `SESSION_COOKIE_SECURE` true? Was the production schema created via `create_all` or manual SQL?
-12. **Rate limits:** acceptable thresholds for shared campus IPs (signup/login per IP and per email)?
-13. **Migrations:** are you willing to adopt an Alembic baseline (needed for column drops/hashing tokens)?
-14. **Email text/TTL:** should reset links live 1 h (code) or 5 h (email text)?
+| ID | Question | Why it matters | Options |
+|---|---|---|---|
+| Q-01 | Is any rich text/HTML intended in posts/comments? | Determines escape-only vs sanitise-allowlist for F-01 | (a) plain text only, escape on output (recommended); (b) allow limited Markdown rendered through a sanitiser |
+| Q-02 | Should reports survive post deletion? Re-report policy? | Drives FK/soft-delete design (F-02, F-26) | (a) cascade-delete reports; (b) soft-delete posts, keep evidence; (c) snapshot reports |
+| Q-03 | When a post with an active thread is deleted: keep thread, block deletion, or warn? | Irreversible data loss for other users (F-03) | (a) keep thread, `post_id=NULL` (recommended); (b) block while others are members; (c) delete with explicit confirmation |
+| Q-04 | Should unmarking solution/helpful reverse reputation? How to treat existing duplicate awards? | Needed before a unique ledger (F-04) | (a) never revoke, award once (simplest); (b) revoke on unmark; plus (i) leave history, (ii) recompute reputation from de-duplicated ledger |
+| Q-05 | Should post-created threads follow all `create_thread` rules (incl. `thread_created` reputation)? Allow multiple threads per post? Can `edit` enable a thread? | F-07/F-20 | Unify fully (recommended) / keep reputation only on standalone; unique `post_id` yes/no; edit-enable creates thread or is rejected |
+| Q-06 | What should `views_count` mean? | F-10 | Unique viewers ever / unique viewers per day / total page loads (then drop dedupe) |
+| Q-07 | Validation limits: body length, tag count/length, resources per post, allowed resource hosts/types, max mentions | F-13/F-14 | Propose: title 5–200, tags ≤5 × ≤30 chars lowercase, resources ≤10 from own upload/Cloudinary hosts only, mentions ≤10 — confirm or adjust |
+| Q-08 | Deleting a solution comment: auto-unsolve? Notify parent comment author on reply? | F-15 | Auto-unsolve (recommended) vs keep solved; notify yes/no |
+| Q-09 | Are `/posts/by-type`, `/posts/by-status`, `/posts/<id>/quick-view` used by any client outside this repo (mobile, API users)? | Remove vs fix | Provide usage logs / confirm none |
+| Q-10 | Should "Follow post" notify followers, or should the feature be removed? | F-19 | Implement (respect the two flags) / remove control and flags |
+| Q-11 | Intended `filter=department` behaviour when the user has no department | F-29 | Empty list / 400 with message / all posts |
+| Q-12 | Production topology: number of workers, proxies/CDN in front, is `RATE_LIMIT_STORAGE_URI`/Redis set? | F-05/F-30 | Confirm so hop count and storage can be set correctly |
+| Q-13 | Are `is_pinned`, `is_locked`, `dislikes_count` planned features or dead? Does any admin tooling outside this repo write them? | §5 cleanup | Keep (implement) / drop |
+| Q-14 | Can we add a Postgres service container to CI? | Several defects only reproduce with real FK/locking | Yes (recommended) / staging-only checks |
 
 ---
 
 ## 10. Final Recommendation
 
-**Must fix before production**
-- AUD-01 (unauthenticated connect/suggestions), AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07.
+**Must fix before production:** F-01 (XSS), F-02 and F-03 (delete safety), F-04 (reputation abuse), F-05 (rate-limit identity), F-06 (trending pagination), F-07 (thread consistency), plus F-12's logging/status mapping so failures are observable, and a Postgres CI job (T-1) so these classes of bugs stop being invisible.
 
-**Fix soon**
-- AUD-08 (atomic tokens), AUD-09, AUD-10, AUD-11, AUD-12, AUD-13 (including Redis-backed limits in prod), AUD-14, AUD-15, AUD-16, AUD-17.
+**Fix soon:** F-08–F-11, F-13–F-22 (counters, views, validation, comments lifecycle, tag endpoints, comments query cost, follow semantics, deletion clean-up).
 
-**Can be postponed**
-- AUD-18 to AUD-22 (after M1–M6), plus the future-scaling items in §4.3.
+**Can be postponed:** F-23–F-26, F-28–F-31 (consistency polish, reconciliation hardening, idempotency keys, config hardening) — but F-30's "require Redis in production" is a one-line safeguard worth doing with M4.
 
-**Should be removed (after Q4/Q9/Q10)**
-- `templates/onboarding.html`, onboard.html step 6, `generate_verification_token`/`verify_token` paths, legacy `/onboard/suggestions*` and `/onboard/request-all*`, `register(google_verified)` branch, `OnboardingDetails.email`, `StudentProfile.{pin,username}` (plus status/DOB/guardian columns if confirmed empty).
+**Should be removed (after verification — §5):** orphaned frontend files; `PostEvent`; dead tag service or the duplicate live implementations; unused columns (`is_pinned`, `dislikes_count`, `helpful_reactions_count`, `last_accessed_at`) pending Q-13; `menber_ids`; duplicate response fields.
 
-**Needs your approval/clarification:** Q1–Q14 above, especially Q1, Q2, Q5, Q6 and Q11.
+**Requires your approval/clarification:** Q-01 – Q-14 above; most urgent are Q-01, Q-02, Q-03, Q-04.
 
-**Recommended order:** M1 + M2 → M3 → M4 → M5 → M6 → M7.
+**Recommended order:** M1 → M2 → M3 → M4 → M5 → M6 → M7 (M4 can run in parallel with M3 since it touches different files).
 
 ---
 
-## Appendix A — Verification performed
+## Appendix A — Verification test results
 
-| Item | Result |
+Executed with the repo's own fixtures (SQLite in-memory, fakeredis). **38 of the 39 tests passed as written (problem reproduced). The one failure, `V24` (a combined test), was a harness artefact — its second request returned 401 — and its behaviour is covered by the isolated `V24b`, which passes.** Key evidence values:
+
+| ID | Result |
 |---|---|
-| Existing tests run in scratch copy (`test_auth_*`, `test_rate_limiting`, `test_connections_crud_routes`) | 121 passed |
-| Scratch characterization tests V1–V15 (current behaviour asserted) | 17 passed → findings reproduced |
-| Not verified | Live Google OAuth, SMTP delivery, behaviour on Postgres under concurrency, production proxy/host-header behaviour, production data, browser execution of the frontend (read statically), global default rate limits on GET pages |
+| V01 | After user A exhausted the limit, user B (same IP) → 429 |
+| V02 | `views_count` 3 after three GETs; 0 after reconciliation |
+| V03 | 3 `post_10_likes` awards from one liker |
+| V04 | Helper reputation 45 after 3 mark/unmark-solution cycles |
+| V05 | 3 helpful awards, 0 retained helpful-mark rows |
+| V06 | Reply with foreign parent → 201, shown under locked post |
+| V07 | Double delete → `comments_count` 0 (should be 1) |
+| V09 | `UPDATE posts SET positive_reactions_count=? …` (Python-side value) |
+| V10 | Two `PostView` rows for same user/post accepted |
+| V11 | `/posts/tags` and `/search/tags/popular` fail after one tag `[123]` |
+| V12 | Raw `<img onerror>` / `<script>` returned by feed |
+| V13 | `per_page=500` returned 120 rows |
+| V14 | Page 1 `[p1,p2]`, page 2 `[p1]` |
+| V15 | `thread_enabled=True`, 0 threads |
+| V16/V17/V19 | `can_solve` true/400; pending ⇒ `connection` true; `solved_at` retained |
+| V18 | 1 → 3 mention notifications after 2 edits |
+| V20a/b | Delete → FK violation (FK-on SQLite), post remains |
+| V20c | Thread and messages deleted with post |
+| V21/V32 | Folder count stays 1; notification still points at deleted post |
+| V22/V36/V39 | `javascript:` URL stored; 300-char title accepted on edit; blank title accepted by apply-refinement |
+| V23 | `max_members=-5`, 0 members, `member_count=1`, reconciliation drift |
+| V24b/V37 | 400 "Failed to create/update post" for internal exceptions |
+| V12b | `TypeError` on missing post's comments |
+| V26 | Response `{count, liked}` (no `reacted`) |
+| V27 | 3 notifications for 3 like/unlike cycles |
+| V28/V29 | Post stays solved after solution deleted; replies hidden but counted |
+| V30 | Department feed for user with no department returns the NULL-department post |
+| V31 | Two identical creates → two posts |
+| V35 | Self-report 200; re-report after dismissal creates a 2nd row |
+| V38 | 94 SQL statements for 30 comments |
 
-Scratch test map: V1/V2/V2b/V3 → AUD-01 · V4/V15 → AUD-02 · V5 → AUD-05 · V6 → AUD-04 · V7/V7b → AUD-03 · V8 → AUD-06 · V9 → AUD-07 · V10 → AUD-09 · V11 → AUD-13 · V12 → AUD-11 · V13 → AUD-18 · V14 → AUD-17. (The scratch file is not part of the repository; I can supply it if you want it as the basis for the regression tests in M1–M7.)
+Scripts: `audit_verification_tests.py` (run from the repo root with `python -m pytest -p tests.integration.conftest -c pytest.ini --rootdir . <path> -s`). They are not part of the repository and were not added to it, per the audit rules.
 
----
-
-## Appendix B — Resolution status (branch `fix/auth-onboarding-audit`)
-
-This appendix was added after the findings above were implemented. Sections 1–10 are kept as the
-original audit record; the table shows what was done for each finding.
-
-### Decisions taken on the open questions
-
-| # | Decision |
-|---|---|
-| Q1 | Onboarding is **optional**: `complete-registration` works for `pending_onboarding` users and does not redirect to onboarding. |
-| Q2 | Strict allow-list: only `/auth/me`, `/users/me` and the onboarding suggestion/connect routes accept still-registering users. |
-| Q3 | Approved users may re-submit onboarding to update preferences (no status change, no new tokens). |
-| Q4 | No other clients: legacy routes, the JWT verification-token paths, the `google_verified` branch and `onboarding.html` were deleted. |
-| Q5 | Onboarding connecting sends **pending requests** (consent); a reciprocal request is accepted; existing rows are never overwritten. |
-| Q6 | Resume path = fresh verification link (`/register` again or `/resend-verification`) plus "forgot password → login → complete-registration". |
-| Q7 | Unverified sign-ups purged after **7 days**; expired tokens after **30 days**. |
-| Q8 | `verified_email` is enforced; Google may explicitly claim an unfinished password sign-up (marks email verified); password accounts are never taken over; no domain restriction. |
-| Q9 | `User` is the source of truth for credentials/name; department/class stay mirrored on `StudentProfile` (profile pages) and `OnboardingDetails` (matching). |
-| Q10 | Dropped as confirmed empty/unneeded. |
-| Q11 | Not deployed, so production now **fails fast** on unsafe settings (`ProductionConfig.validate()`). |
-| Q12 | Login 20/min/IP + 10 failures/15 min/account; register 10/min/IP + 5/h/email; `check-username` 30/min; refresh 60/min; reset/verify/resend stay 5/min plus per-email/account caps. |
-| Q13 | Alembic migration added (idempotent). A full baseline of the rest of the schema is **not** included. |
-| Q14 | Reset links live **1 hour**; the email text was corrected. |
-
-### Findings
-
-| ID | Status | Commit(s) | Notes |
-|---|---|---|---|
-| AUD-01 | Fixed | fd76d2a, acdf6a0 | Authenticated routes under `/connections/onboarding/`; pending requests; no overwrite; cap 25; bounded pool. |
-| AUD-02 | Fixed | b1b6265, 0301dc6 | 409 for approved accounts; JSON-only bodies; CSRF enforced when an access cookie is sent. |
-| AUD-03 | Fixed | 288d8db | Login for verified pending users continues registration; resend/resume links; refresh allowed for verified pending users. |
-| AUD-04 | Fixed | 575536b, 9215955 | `role_required` status gate + `token_required_allow_pending`; WebSocket handshake check. |
-| AUD-05 | Fixed | b1b6265 | Status only changes from `pending_onboarding`; approved users update preferences only. |
-| AUD-06 | Fixed | 288d8db, c179413 | Single commit then queue, 503 on queue failure, resend, uniform response, daily purge. |
-| AUD-07 | Fixed | 288d8db | Reset revokes all refresh tokens and other reset links. |
-| AUD-08 | Fixed in code | 288d8db | Conditional UPDATE consume, compare-and-set rotation. **Concurrency was only tested sequentially/with a simulated lost race on SQLite; a Postgres multi-connection test is still recommended.** |
-| AUD-09 | Fixed | b1b6265 | `verify_token`/`generate_verification_token` and token branches removed. |
-| AUD-10 | Fixed / partly mitigated | 288d8db | `verified_email`, explicit claim rule, suspended refused, 30-min proof TTL. The proof is still a signed client-side cookie, so an older copy stays valid until its TTL (documented). |
-| AUD-11 | Fixed | 288d8db | Uniform login/register/reset answers; dummy hash for unknown accounts. `check-username` remains an oracle by design. |
-| AUD-12 | Fixed | 920e642, 9fa7f06 | `PUBLIC_BASE_URL`; text/TTL aligned. `ProxyFix(x_host=1)` was left unchanged because links no longer depend on it. |
-| AUD-13 | Fixed | 782ef07, 288d8db, 3a7ddd1, 5619854 | New tiers, Redis counters, production requires Redis storage, UI no longer shows 429 as "Already taken". |
-| AUD-14 | Fixed | 288d8db, cb24756, 9fa7f06 | Hashed tokens; route templates and masked emails in logs. |
-| AUD-15 | Fixed (logout) / documented (open sockets) | 766332a, 9215955 | Logout ends sockets on all instances. An already-open socket is not re-validated until it reconnects (SECURITY.md §7). |
-| AUD-16 | Fixed | fd76d2a, b1b6265 | SQL-bounded pool; legacy duplicate removed; no invented scores. |
-| AUD-17 | Fixed | 2ab4b8a, b1b6265 | Validation with field errors. `OnboardingDetails.department` widened to 100 (found while testing the new limit). |
-| AUD-18 | Fixed | b1b6265, acdf6a0, 6bcb511 | Redirect fixed, localStorage email removed, dead step and orphan template deleted. |
-| AUD-19 | Fixed | 5619854 | Startup validation, secure defaults, no CORS wildcard default, dev-only `OAUTHLIB_INSECURE_TRANSPORT`. |
-| AUD-20 | Partly fixed | 946a857, 5856732, c179413 | Migration for the auth/onboarding changes, token cascades, retention job. A baseline migration for the rest of the schema is still open. |
-| AUD-21 | Fixed | 288d8db | Eligibility checked before rotation; `complete-registration` issues fresh cookies. |
-| AUD-22 | Fixed | b1b6265 and the commits above | Tests rewritten with real UI values and real flows; live routes now covered. |
-
-### Additional issues found and fixed during implementation
-
-* **Stored XSS in the onboarding suggestion cards** — other users' names/departments were inserted with `innerHTML`; now escaped (acdf6a0, 6bcb511).
-* `OnboardingDetails.department` was `VARCHAR(50)` while the API accepts 100 characters (would fail on PostgreSQL) — widened (946a857).
-* The old onboarding tests used values the UI never sends (`"200"`, `"group"`); the new tests use the real ones.
-* One analytics test relied on a *pending* user being counted as a platform user; it now uses an approved user.
-
-### Verification performed
-
-* Full suite run in chunks on SQLite + fakeredis: all green except 3 tests in `tests/unit/services/test_distributed_lock.py`, which **also fail on the unmodified base commit** (they depend on Redis Lua scripting under fakeredis) and are unrelated to this work.
-* New tests: status gate, onboarding routes/service, onboarding validation, complete-registration guards, token security, registration recovery/login/forgot-password, Google callback (client stubbed), request logging, production config validation, retention job, migration (old schema, idempotency, fresh schema, downgrade), WebSocket cross-instance disconnect, rate tiers.
-* JavaScript in the changed templates and `api.js` was syntax-checked with Node; the pages were **not** exercised in a browser.
-* **Not verified:** live Google OAuth, real SMTP delivery, behaviour on PostgreSQL under concurrent connections, the migration against a real PostgreSQL database, and production proxy behaviour.
+*End of report. No implementation was performed.*
