@@ -42,6 +42,7 @@ from routes.student.helpers import (
     save_file, ALLOWED_IMAGE_EXT, ALLOWED_DOCUMENT_EXT
 )
 
+from services.counter_service import bump
 from services.post_validation import (
     clean_title, clean_text, clean_post_type, clean_department,
     clean_tags, clean_resources, clean_thread_settings, clean_bool,
@@ -231,76 +232,101 @@ def get_feed(current_user):
 # ENDPOINT 2: Like-only toggle  (replaces the multi-reaction endpoint)
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _apply_like(current_user, post_id, desired):
+    """
+    Set (desired=True/False) or toggle (desired=None) the user's like on a post.
+
+    Safe under concurrent/duplicate requests: the PostReaction unique
+    constraint decides who inserted, and the counter is only moved (atomically,
+    see services.counter_service) by the request that actually changed a row.
+    Returns (response_dict, changed, liked) or (None, ...) when the post is
+    missing.
+    """
+    post = Post.query.get(post_id)
+    if not post:
+        return None, False, False
+
+    existing = PostReaction.query.filter_by(post_id=post_id, student_id=current_user.id).first()
+    liked = (existing is None) if desired is None else bool(desired)
+    changed = False
+
+    if liked and existing is None:
+        try:
+            db.session.add(PostReaction(post_id=post_id, student_id=current_user.id, reaction_type="like"))
+            db.session.flush()
+        except IntegrityError:
+            db.session.rollback()  # a concurrent request liked first -> already liked
+        else:
+            bump(post, "positive_reactions_count", 1)
+            db.session.commit()
+            changed = True
+    elif not liked and existing is not None:
+        removed = PostReaction.query.filter_by(post_id=post_id, student_id=current_user.id).delete(
+            synchronize_session=False)
+        if removed:
+            bump(post, "positive_reactions_count", -1)
+            changed = True
+        db.session.commit()
+
+    if changed and liked and post.student_id != current_user.id:
+        try:
+            from routes.student.reputation import check_and_award_milestone
+            check_and_award_milestone(post.student_id, post_id=post_id)
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+
+    count = Post.query.with_entities(Post.positive_reactions_count).filter_by(id=post_id).scalar() or 0
+    return {"liked": liked, "reacted": liked, "count": count, "changed": changed}, changed, liked
+
+
 @posts_crud_bp.route("/posts/<int:post_id>/react", methods=["POST"])
 @limiter.limit(RateLimitTier.BURST_OK, key_func=user_or_ip_key)
 @token_required
 def react_to_post(current_user, post_id):
     """
-    Simple like toggle. Body: {} (no reaction field needed).
-    Returns:
-      { status, data: { liked: bool, count: int } }
+    Like toggle (kept for backwards compatibility; prefer the idempotent
+    PUT/DELETE /posts/<id>/like). Body is ignored.
+    Returns { status, data: { liked, reacted, count, changed } }
     """
     try:
-        post = Post.query.get(post_id)
-        if not post:
+        data, changed, liked = _apply_like(current_user, post_id, None)
+        if data is None:
             return error_response("Post not found", 404)
-
-        existing = PostReaction.query.filter_by(
-            post_id=post_id,
-            student_id=current_user.id
-        ).first()
-
-        if existing:
-            # ── UNLIKE ────────────────────────────────────────────────────
-            db.session.delete(existing)
-            post.positive_reactions_count = max(0, post.positive_reactions_count - 1)
-            db.session.commit()
-            return jsonify({
-                "status": "success",
-                "message": "Post unliked",
-                "data": {
-                    "liked": False,
-                    "count": post.positive_reactions_count
-                }
-            })
-        else:
-            # ── LIKE ──────────────────────────────────────────────────────
-            new_reaction = PostReaction(
-                post_id=post_id,
-                student_id=current_user.id,
-                reaction_type="like"
-            )
-            db.session.add(new_reaction)
-            post.positive_reactions_count += 1
-            db.session.commit()
-
-            # Reputation award (not on self-like)
-            if post.student_id != current_user.id:
-                try:
-                    from routes.student.reputation import check_and_award_milestone
-                    check_and_award_milestone(post.student_id, post_id=post_id)
-                    # Document 2 §5 fix: award_reputation() (called internally
-                    # by check_and_award_milestone) no longer commits on its
-                    # own — added explicitly here so a milestone-triggered
-                    # reputation award is actually persisted, not just
-                    # computed in memory and discarded.
-                    db.session.commit()
-                except Exception:
-                    db.session.rollback()
-
-            return jsonify({
-                "status": "success",
-                "message": "Post liked",
-                "data": {
-                    "liked": True,
-                    "count": post.positive_reactions_count
-                }
-            }), 201
-
-    except Exception as e:
+        return jsonify({
+            "status": "success",
+            "message": "Post liked" if liked else "Post unliked",
+            "data": data,
+        }), (201 if liked else 200)
+    except Exception:
         db.session.rollback()
-        current_app.logger.error(f"Like toggle error: ", exc_info=True)
+        current_app.logger.error("Like toggle error: ", exc_info=True)
         return error_response("Failed to toggle like", 500)
+
+
+@posts_crud_bp.route("/posts/<int:post_id>/like", methods=["PUT", "DELETE"])
+@limiter.limit(RateLimitTier.BURST_OK, key_func=user_or_ip_key)
+@token_required
+def set_post_like(current_user, post_id):
+    """
+    Idempotent like state: PUT => liked, DELETE => not liked. Repeating a
+    request (double click, retry, two tabs) is a no-op and the response always
+    carries the authoritative state: { liked, count, changed }.
+    """
+    try:
+        data, changed, liked = _apply_like(current_user, post_id, request.method == "PUT")
+        if data is None:
+            return error_response("Post not found", 404)
+        return jsonify({
+            "status": "success",
+            "message": "Post liked" if liked else "Post unliked",
+            "data": data,
+        })
+    except Exception:
+        db.session.rollback()
+        current_app.logger.error("Set like error: ", exc_info=True)
+        return error_response("Failed to update like", 500)
+
 
 @posts_crud_bp.route("/posts/resource/upload", methods=["POST"])
 @limiter.limit(RateLimitTier.WRITE_HEAVY, key_func=user_or_ip_key)

@@ -1020,7 +1020,12 @@ async function handleReact() {
   if (!postId || !btn) return;
   btn.disabled = true;
   try {
-    const res = await api.post(`/posts/${postId}/react`, {});
+    // Idempotent set/unset (same pattern as bookmarks): a retry or a stale
+    // button can never flip the state the wrong way.
+    const wasLiked = !!state.userInteraction.reaction;
+    const res = wasLiked
+      ? await api.delete(`/posts/${postId}/like`)
+      : await api.put(`/posts/${postId}/like`, {});
     const liked = res?.data?.liked;
     const count = res?.data?.count ?? 0;
     btn.classList.toggle('is-active', !!liked);
