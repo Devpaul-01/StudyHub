@@ -71,6 +71,8 @@ import re as _re
 from dataclasses import dataclass, field
 
 import re as _re_ctl
+from sqlalchemy.exc import IntegrityError
+from services.message_validation import MessageValidationError, validate_client_temp_id
 from flask import current_app
 from sqlalchemy import func as _sa_func
 
@@ -143,6 +145,7 @@ class CreateMessageResult:
     matched_ai_trigger: dict | None  # personality dict if @mention-triggered, else None
     text_content: str                # sanitized, for the caller's own Learnora dispatch
     attachments_data: list[dict] = field(default_factory=list)
+    duplicate: bool = False          # True when client_msg_id matched an earlier send (TH-12)
 
 
 @dataclass
@@ -379,6 +382,48 @@ def detect_ai_trigger(text_content: str) -> dict | None:
 # CREATE
 # ============================================================================
 
+def _clean_client_msg_id(value) -> str | None:
+    try:
+        return validate_client_temp_id(value)
+    except MessageValidationError as e:
+        raise ValidationFailedError(str(e))
+
+
+def _find_by_client_msg_id(thread_id: int, user_id: int, client_msg_id: str):
+    return ThreadMessage.query.filter_by(
+        thread_id=thread_id, sender_id=user_id, client_msg_id=client_msg_id
+    ).first()
+
+
+def _minimal_payload(msg: "ThreadMessage") -> dict:
+    return {
+        "id":             msg.id,
+        "thread_id":      msg.thread_id,
+        "sender_id":      msg.sender_id,
+        "text_content":   msg.text_content,
+        "reply_to_id":    msg.reply_to_id,
+        "status":         getattr(msg.status, "value", msg.status),
+        "is_ai_response": bool(msg.is_ai_response),
+        "sent_at":        msg.sent_at.isoformat() + "Z",
+        "attachments":    [],
+        "reactions":      [],
+    }
+
+
+def _duplicate_result(msg: "ThreadMessage") -> "CreateMessageResult":
+    """Result for a retried send: the original message, nothing to fan out."""
+    sender = User.query.get(msg.sender_id)
+    try:
+        payload = _build_message_payload(msg, sender)
+    except Exception:  # noqa: BLE001
+        payload = _minimal_payload(msg)
+    return CreateMessageResult(
+        message=msg, payload=payload, other_member_ids=[], mentioned_user_ids=[],
+        matched_ai_trigger=None, text_content=msg.text_content or "",
+        attachments_data=[], duplicate=True,
+    )
+
+
 def create_thread_message(
     *,
     user_id: int,
@@ -386,9 +431,15 @@ def create_thread_message(
     text_content: str,
     reply_to_id: int | None = None,
     attachments_data: list[dict] | None = None,
+    client_msg_id: str | None = None,
 ) -> CreateMessageResult:
     """
-    Validate, persist, and prepare a new thread message. Does NOT emit or
+    Validate, persist, and prepare a new thread message.
+
+    Idempotent when ``client_msg_id`` is given (TH-12): a retry of an earlier
+    send by the same user in the same thread returns the ORIGINAL message with
+    ``duplicate=True`` instead of inserting a second row. Callers must not
+    broadcast, notify or trigger AI again for a duplicate. Does NOT emit or
     broadcast anything — that stays the caller's job (WS broadcasts via
     self.broadcast_to_thread/notify_user; REST will do the identical
     thing via the same ThreadWebSocketManager instance — see messaging.py
@@ -426,6 +477,12 @@ def create_thread_message(
         raise ThreadNotFoundError("Thread not found")
     if not thread.is_open:
         raise ThreadClosedError("This thread is closed")
+
+    client_msg_id = _clean_client_msg_id(client_msg_id)
+    if client_msg_id:
+        earlier = _find_by_client_msg_id(thread_id, user_id, client_msg_id)
+        if earlier:
+            return _duplicate_result(earlier)
 
     text_content = _sanitize(text_content or "")
     attachments_data = list(attachments_data or [])
@@ -497,9 +554,18 @@ def create_thread_message(
         is_ai_response  = False,
         status          = initial_status,
         sent_at         = datetime.datetime.utcnow(),
+        client_msg_id   = client_msg_id,
     )
     db.session.add(msg)
-    db.session.flush()
+    try:
+        db.session.flush()
+    except IntegrityError:
+        # Two concurrent sends with the same client id: the other one won.
+        db.session.rollback()
+        earlier = _find_by_client_msg_id(thread_id, user_id, client_msg_id) if client_msg_id else None
+        if earlier:
+            return _duplicate_result(earlier)
+        raise
 
     for att_idx, att in enumerate(attachments_data):
         att_url = att.get("attachment_url", "")
@@ -541,7 +607,16 @@ def create_thread_message(
 
     sender = User.query.get(user_id)
     _notify_mentions(thread, sender, mentioned_ids)
-    payload = _build_message_payload(msg, sender)
+    try:
+        payload = _build_message_payload(msg, sender)
+    except Exception as exc:  # noqa: BLE001
+        # The row is committed: never report failure for a stored message
+        # (the client would retry and the user would see "failed" for a message
+        # everyone else received). Fall back to a minimal payload (TH-12).
+        current_app.logger.error(
+            f"[THREAD_PAYLOAD_BUILD_FAILED] message_id={msg.id} error={exc!r}", exc_info=True
+        )
+        payload = _minimal_payload(msg)
 
     return CreateMessageResult(
         message=msg,

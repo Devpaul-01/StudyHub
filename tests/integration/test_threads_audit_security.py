@@ -655,3 +655,111 @@ class TestAiDispatch:
         results = [wt._auto_reply_allowed(5, 9) for _ in range(5)]
         assert results[:3] == [True, True, True]
         assert results[3:] == [False, False]
+
+
+class TestIdempotentSends:
+    """TH-12: a retried send returns the original message, never a duplicate."""
+
+    def test_same_client_id_creates_one_row(
+        self, db_session, make_user, make_thread, make_thread_member,
+    ):
+        from services import thread_message_service as tms
+        from models import ThreadMessage
+        u = make_user()
+        t = _thread(make_thread, make_thread_member, u)
+        first = tms.create_thread_message(user_id=u.id, thread_id=t.id,
+                                          text_content="hello", client_msg_id="tmp-1")
+        again = tms.create_thread_message(user_id=u.id, thread_id=t.id,
+                                          text_content="hello", client_msg_id="tmp-1")
+        assert first.duplicate is False and again.duplicate is True
+        assert again.message.id == first.message.id
+        assert again.other_member_ids == [] and again.matched_ai_trigger is None
+        assert ThreadMessage.query.filter_by(thread_id=t.id).count() == 1
+
+    def test_different_client_ids_and_missing_ids_are_independent(
+        self, db_session, make_user, make_thread, make_thread_member,
+    ):
+        from services import thread_message_service as tms
+        from models import ThreadMessage
+        u = make_user()
+        t = _thread(make_thread, make_thread_member, u)
+        for cid in ("a", "b", None, None):
+            tms.create_thread_message(user_id=u.id, thread_id=t.id,
+                                      text_content="hi", client_msg_id=cid)
+        assert ThreadMessage.query.filter_by(thread_id=t.id).count() == 4
+
+    def test_client_id_is_scoped_per_sender(
+        self, db_session, make_user, make_thread, make_thread_member,
+    ):
+        from services import thread_message_service as tms
+        a, b = make_user(), make_user()
+        t = _thread(make_thread, make_thread_member, a, member_count=2)
+        make_thread_member(t, b)
+        m1 = tms.create_thread_message(user_id=a.id, thread_id=t.id, text_content="x", client_msg_id="same")
+        m2 = tms.create_thread_message(user_id=b.id, thread_id=t.id, text_content="y", client_msg_id="same")
+        assert m1.message.id != m2.message.id and not m2.duplicate
+
+    def test_invalid_client_id_is_rejected(
+        self, db_session, make_user, make_thread, make_thread_member,
+    ):
+        from services import thread_message_service as tms
+        u = make_user()
+        t = _thread(make_thread, make_thread_member, u)
+        with pytest.raises(tms.ValidationFailedError):
+            tms.create_thread_message(user_id=u.id, thread_id=t.id,
+                                      text_content="x", client_msg_id="bad id with spaces")
+
+    def test_lost_race_on_the_unique_index_returns_the_winner(
+        self, db_session, make_user, make_thread, make_thread_member, monkeypatch,
+    ):
+        """Simulates the concurrent-insert case: the pre-check misses, the index fires."""
+        from services import thread_message_service as tms
+        from models import ThreadMessage, db
+        u = make_user()
+        t = _thread(make_thread, make_thread_member, u)
+        winner = tms.create_thread_message(user_id=u.id, thread_id=t.id,
+                                           text_content="first", client_msg_id="race")
+        db.session.commit()
+        real = tms._find_by_client_msg_id
+        calls = {"n": 0}
+
+        def blind_first_call(*a, **k):
+            calls["n"] += 1
+            return None if calls["n"] == 1 else real(*a, **k)
+
+        monkeypatch.setattr(tms, "_find_by_client_msg_id", blind_first_call)
+        loser = tms.create_thread_message(user_id=u.id, thread_id=t.id,
+                                          text_content="second", client_msg_id="race")
+        assert loser.duplicate is True and loser.message.id == winner.message.id
+        assert ThreadMessage.query.filter_by(thread_id=t.id).count() == 1
+
+    def test_rest_retry_returns_200_and_does_not_rebroadcast(
+        self, client, db_session, make_user, make_thread, make_thread_member,
+        auth_headers, csrf_headers, monkeypatch,
+    ):
+        from services.websocket_threads import thread_ws_manager as mgr
+        from models import ThreadMessage
+        sent = []
+        monkeypatch.setattr(mgr, "broadcast_to_thread", lambda *a, **k: sent.append(a))
+        u = make_user()
+        t = _thread(make_thread, make_thread_member, u)
+        body = {"text_content": "retry me", "client_temp_id": "rest-1"}
+        r1 = client.post(f"{B}/{t.id}/messages", json=body,
+                         headers=_hdr(client, auth_headers, csrf_headers, u))
+        r2 = client.post(f"{B}/{t.id}/messages", json=body,
+                         headers=_hdr(client, auth_headers, csrf_headers, u))
+        assert r1.status_code == 201 and r2.status_code == 200
+        assert r1.get_json()["data"]["message_id"] == r2.get_json()["data"]["message_id"]
+        assert len(sent) == 1
+        assert ThreadMessage.query.filter_by(thread_id=t.id).count() == 1
+
+    def test_payload_failure_after_commit_still_succeeds(
+        self, db_session, make_user, make_thread, make_thread_member, monkeypatch,
+    ):
+        from services import thread_message_service as tms
+        u = make_user()
+        t = _thread(make_thread, make_thread_member, u)
+        monkeypatch.setattr(tms, "_build_message_payload",
+                            lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+        result = tms.create_thread_message(user_id=u.id, thread_id=t.id, text_content="stored")
+        assert result.message.id and result.payload["id"] == result.message.id

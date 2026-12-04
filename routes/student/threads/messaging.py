@@ -488,6 +488,7 @@ def send_thread_message(current_user, thread_id):
                 text_content=text_content,
                 reply_to_id=reply_to_id,
                 attachments_data=attachments_data,
+                client_msg_id=data.get("client_temp_id") or request.headers.get("Idempotency-Key"),
             )
         except tms.NotAMemberError as e:
             return error_response(str(e), 403)
@@ -497,6 +498,15 @@ def send_thread_message(current_user, thread_id):
             return error_response(str(e), 403)
         except tms.ValidationFailedError as e:
             return error_response(str(e))
+
+        if result.duplicate:
+            # TH-12: retry of a stored message - same response, no re-broadcast.
+            return success_response(
+                "Message sent",
+                data={"message_id": result.message.id,
+                      "sent_at": result.message.sent_at.isoformat(),
+                      "duplicate": True},
+            ), 200
 
         # ── Broadcast to the thread room, matching the WS handler's own
         # broadcast exactly (same event name, same payload shape) — see
