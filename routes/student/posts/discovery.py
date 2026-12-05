@@ -75,8 +75,8 @@ posts_discovery_bp = Blueprint("posts_discovery", __name__)
 def comment_resources(current_user, comment_id):
     try:
         comment = Comment.query.get(comment_id)
-        if not comment:
-            return error_response("Comment not found")
+        if not comment or comment.is_deleted:
+            return error_response("Comment not found", 404)
         resources = comment.resources
         return jsonify({"status": "success", "data":{"id": comment.id, "resources": resources}})
     except Exception as e:
