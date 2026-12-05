@@ -47,7 +47,7 @@ from errors import AuthorizationError
 # Phase 5b (Document 4 §1): WRITE_HEAVY for membership mutations (join,
 # leave, remove, invite, role change, add-members); BURST_OK for the
 # cheaper accept/decline/cancel actions on an already-existing row.
-from services.rate_limit_service import limiter, RateLimitTier, user_or_ip_key, ip_key
+from services.rate_limit_service import limiter, RateLimitTier, user_or_ip_key
 
 import sys
 import os
@@ -230,7 +230,7 @@ def remove_member(current_user, thread_id, user_id):
 # ============================================================================
 
 @threads_membership_bp.route("/threads/<int:thread_id>/members", methods=["GET"])
-@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=ip_key)
+@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=user_or_ip_key)
 @token_required
 def get_thread_members(current_user, thread_id):
     """
@@ -288,7 +288,7 @@ def get_thread_members(current_user, thread_id):
 # ============================================================================
 
 @threads_membership_bp.route("/threads/pending-requests", methods=["GET"])
-@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=ip_key)
+@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=user_or_ip_key)
 @token_required
 def get_pending_requests(current_user):
     """Get all pending join requests for threads you created."""
@@ -335,7 +335,7 @@ def get_pending_requests(current_user):
 
 
 @threads_membership_bp.route("/threads/my-requests", methods=["GET"])
-@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=ip_key)
+@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=user_or_ip_key)
 @token_required
 def get_my_join_requests(current_user):
     """Get all join requests YOU sent that are still pending."""
@@ -934,7 +934,7 @@ def invite_to_thread(current_user, thread_id, user_id):
 
 
 @threads_membership_bp.route("/threads/invites", methods=["GET"])
-@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=ip_key)
+@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=user_or_ip_key)
 @token_required
 def get_my_invites(current_user):
     """Get all thread invites for the current user."""

@@ -39,7 +39,7 @@ from services import notification_service
 from services.activity_service import record_live_activity
 # Phase 5b (Document 4 §1): WRITE_HEAVY for thread create/update/delete/
 # settings mutations.
-from services.rate_limit_service import limiter, RateLimitTier, user_or_ip_key, ip_key
+from services.rate_limit_service import limiter, RateLimitTier, user_or_ip_key
 
 import sys
 import os
@@ -152,7 +152,7 @@ def create_standalone_thread(current_user):
 # ============================================================================
 
 @threads_crud_bp.route("/threads/<int:resource_id>/details", methods=["POST"])
-@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=ip_key)
+@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=user_or_ip_key)
 @token_required
 def thread_details(current_user, resource_id):
     try:
@@ -612,7 +612,7 @@ def upload_thread_avatar(current_user, thread_id):
 # ============================================================================
 
 @threads_crud_bp.route("/threads/<int:thread_id>/stats", methods=["GET"])
-@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=ip_key)
+@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=user_or_ip_key)
 @token_required
 def get_thread_stats(current_user, thread_id):
     """Get thread statistics (members only)."""
@@ -678,7 +678,7 @@ def get_thread_stats(current_user, thread_id):
 # ============================================================================
 
 @threads_crud_bp.route("/threads/<int:thread_id>/settings", methods=["GET"])
-@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=ip_key)
+@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=user_or_ip_key)
 @token_required
 def get_thread_settings(current_user, thread_id):
     try:

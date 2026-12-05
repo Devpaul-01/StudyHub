@@ -102,7 +102,12 @@ def create_app(config_class=None):
         os.environ["OAUTHLIB_INSECURE_TRANSPORT"] = "1"
     # In create_app() or config.py
     app.config['PREFERRED_URL_SCHEME'] = 'https'
-    app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
+    app.wsgi_app = ProxyFix(
+        app.wsgi_app,
+        x_for=int(app.config.get("TRUSTED_PROXY_COUNT") or 0),
+        x_proto=1,
+        x_host=1,
+    )
 
 
     # Sentry — must run after app.config exists (reads SENTRY_DSN /

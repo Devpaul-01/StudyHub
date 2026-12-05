@@ -128,6 +128,14 @@ class Config:
     # Cross-origin access is opt-in: an empty list means no cross-origin
     # requests are allowed. Development overrides this with "*"; production
     # refuses to start with "*" (credentials are enabled, see app.py).
+    # Number of reverse proxies in front of the app that append to
+    # X-Forwarded-For (TH-15). 0 = none trusted: request.remote_addr stays the
+    # direct peer. Behind one proxy/load balancer set 1; without it every
+    # client appears to come from the proxy's address and IP-keyed rate limits
+    # collapse into one shared bucket. Never set it higher than the real hop
+    # count (a client could then spoof its address).
+    TRUSTED_PROXY_COUNT = int(os.environ.get("TRUSTED_PROXY_COUNT", "0") or 0)
+
     CORS_ALLOWED_ORIGINS = [
         origin.strip()
         for origin in os.environ.get("CORS_ALLOWED_ORIGINS", "").split(",")

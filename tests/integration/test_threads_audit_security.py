@@ -1094,3 +1094,35 @@ class TestNotificationsAfterCommit:
                     headers=_hdr(client, auth_headers, csrf_headers, creator))
         assert Notification.query.filter_by(
             user_id=joiner.id, notification_type="thread_join_approved").count() == 1
+
+
+class TestScalingConfig:
+    """TH-13 / TH-15: proxy hops are configurable and thread reads are per-user limited."""
+
+    def test_thread_read_routes_do_not_use_the_shared_ip_bucket(self):
+        import glob
+        offenders = [
+            f for f in glob.glob("routes/student/threads/*.py")
+            if "key_func=ip_key" in open(f).read()
+        ]
+        assert offenders == []
+
+    def test_trusted_proxy_count_defaults_to_zero_and_is_an_int(self, app):
+        assert app.config["TRUSTED_PROXY_COUNT"] == 0
+
+    def test_proxyfix_uses_the_forwarded_for_hop_count(self, app):
+        """With one trusted hop the client address comes from X-Forwarded-For."""
+        from werkzeug.middleware.proxy_fix import ProxyFix
+        from werkzeug.test import EnvironBuilder
+        seen = {}
+
+        def probe(environ, start_response):
+            seen["addr"] = environ.get("REMOTE_ADDR")
+            start_response("200 OK", [])
+            return [b""]
+
+        wrapped = ProxyFix(probe, x_for=1, x_proto=1, x_host=1)
+        env = EnvironBuilder(path="/", headers={"X-Forwarded-For": "203.0.113.9"},
+                             environ_base={"REMOTE_ADDR": "10.0.0.1"}).get_environ()
+        wrapped(env, lambda *a, **k: None)
+        assert seen["addr"] == "203.0.113.9"

@@ -3,8 +3,14 @@
 // no integrity-less remote import is needed.
 import { io } from "../vendor/socket.io.esm.min.js";
 
+// WebSocket only (TH-13). The default polling-first handshake keeps an
+// Engine.IO session in ONE server process, so with more than one worker or
+// instance it needs sticky routing at the load balancer; a plain WebSocket is
+// a single TCP connection and does not. Set window.SOCKET_TRANSPORTS (for
+// example ['polling', 'websocket']) before this module loads to override.
 export const socket = io({
   auth:                 {},
+  transports:           (typeof window !== 'undefined' && window.SOCKET_TRANSPORTS) || ['websocket'],
   reconnection:         true,
   // Never give up: a closed laptop, a mobile network drop or a deploy used
   // to exhaust the old 10 attempts and leave messaging dead until a manual

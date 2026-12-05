@@ -36,7 +36,7 @@ from services.thread_authorization import is_moderator_or_creator, require_moder
 from services import notification_service
 # Phase 5b (Document 4 §1): WRITE_HEAVY for send/edit/delete/upload,
 # BURST_OK for the message-list GET (polled frequently by chat UIs).
-from services.rate_limit_service import limiter, RateLimitTier, user_or_ip_key, ip_key
+from services.rate_limit_service import limiter, RateLimitTier, user_or_ip_key
 
 import sys
 import os
@@ -373,7 +373,7 @@ def upload_thread_attachment(current_user, thread_id):
 
 
 @threads_messaging_bp.route("/threads/<int:thread_id>/messages/search", methods=["GET"])
-@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=ip_key)
+@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=user_or_ip_key)
 @token_required
 def search_thread_messages(current_user, thread_id):
     """Search messages within a thread by keyword."""
