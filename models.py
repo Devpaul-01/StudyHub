@@ -920,6 +920,9 @@ class ThreadMember(db.Model):
 
     joined_at     = db.Column(db.DateTime, default=datetime.datetime.utcnow)
     last_read_at  = db.Column(db.DateTime)
+    # Monotonic read pointer: id of the newest message this member has seen.
+    # Unread = messages with a greater id from other users (TH-18).
+    last_read_message_id = db.Column(db.Integer, nullable=True)
     messages_sent = db.Column(db.Integer, default=0)
 
     __table_args__ = (
@@ -1074,30 +1077,6 @@ class ThreadMessageReaction(db.Model):
 
     def __repr__(self):
         return f"<ThreadMessageReaction {self.emoji} by User {self.user_id} on Msg {self.message_id}>"
-
-
-class ThreadMessageReadReceipt(db.Model):
-    """Per-user read receipts for thread messages. Powers delivered/read ticks."""
-    __tablename__ = "thread_message_read_receipts"
-
-    id         = db.Column(db.Integer, primary_key=True)
-    message_id = db.Column(
-        db.Integer,
-        db.ForeignKey("thread_messages.id", ondelete="CASCADE"),
-        nullable=False,
-        index=True
-    )
-    user_id    = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
-    read_at    = db.Column(db.DateTime, default=datetime.datetime.utcnow)
-
-    __table_args__ = (
-        db.UniqueConstraint("message_id", "user_id", name="unique_thread_read_receipt"),
-        db.Index("idx_tread_receipt_msg",  "message_id"),
-        db.Index("idx_tread_receipt_user", "user_id"),
-    )
-
-    def __repr__(self):
-        return f"<ThreadMessageReadReceipt: User {self.user_id} read Msg {self.message_id}>"
 
 
 class ThreadMessageAttachment(db.Model):

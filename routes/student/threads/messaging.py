@@ -198,28 +198,17 @@ def get_thread_messages(current_user, thread_id):
         ).order_by(ThreadMessage.id.desc()).limit(5).all()
         pinned_data = [serialize_message(p) for p in pinned]
 
-        # Document 4 §4 (C-2): only touch last_read_at when this page
-        # actually contains something new to mark as read — on the common
-        # "no new messages" polling case (after_id with nothing newer, or
-        # re-fetching a page with nothing unread) this skips the UPDATE
-        # and, more importantly, the commit entirely.
-        cutoff = membership.last_read_at or datetime.datetime(2000, 1, 1)
-        unread_in_page = any(
-            m.sent_at > cutoff and m.sender_id != current_user.id
-            for m in raw_messages
-        )
-        # Only a page that reaches the newest message counts as "read up to the
-        # latest": older-history pages and forward pages with more to come must
-        # not clear unread messages the user has not seen yet (TH-08/TH-18).
+        # TH-18: reading advances the member's read pointer, and only a page that
+        # reaches the newest message counts as "read up to the latest":
+        # older-history pages and forward pages with more to come must not clear
+        # messages the user has not seen yet. Unchanged pointer = no write.
         reaches_newest = (not before_id) and not (after_id and has_more)
-        if unread_in_page and reaches_newest:
-            ThreadMember.query.filter_by(
-                thread_id=thread_id, student_id=current_user.id
-            ).update(
-                {ThreadMember.last_read_at: datetime.datetime.utcnow()},
-                synchronize_session=False
-            )
-            db.session.commit()
+        if reaches_newest and raw_messages:
+            from services import thread_read_state
+            if thread_read_state.advance_read_pointer(
+                thread_id, current_user.id, raw_messages[-1].id
+            ):
+                db.session.commit()
 
         return jsonify({
             "status": "success",

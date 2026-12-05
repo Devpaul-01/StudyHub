@@ -20,7 +20,7 @@ Fixes merged vs original:
     (enables per-user delivered/read status pushes)
   - _build_message_payload: includes `status` field ('sent'|'delivered'|'read')
   - send_thread_message: per-user sliding-window rate limiter added
-  - mark_thread_read: upserts ThreadMessageReadReceipt rows and emits
+  - mark_thread_read: advances the read pointer and emits
     message_status_updated to each original sender's personal room
   - message_delivered handler: new — upgrades status sent→delivered,
     pushes message_status_updated to sender's personal room
@@ -118,7 +118,7 @@ from services.activity_service import record_live_activity
 from extensions import db
 from models import (
     User, Thread, ThreadMember, ThreadMessage,
-    ThreadMessageReaction, ThreadMessageReadReceipt,
+    ThreadMessageReaction,
 )
 # HORIZONTAL SCALING BATCH 3: ThreadMessageAttachment, Mention, and
 # Notification were removed from the import above — each was used only
@@ -1928,8 +1928,9 @@ class ThreadWebSocketManager:
             Update the member's last_read_at so unread counts reset.
             Client should call this whenever the thread chat is visible.
 
-            FIX: upserts ThreadMessageReadReceipt rows and emits
-                 message_status_updated per sender, enabling blue ticks.
+            Advances the member's read pointer (ThreadMember.last_read_message_id)
+            and emits message_status_updated per sender, enabling blue ticks.
+            (Per-user receipt rows were dropped: nothing read them, TH-18.)
 
             Payload: { "thread_id": <int> }
             """
@@ -1958,71 +1959,40 @@ class ThreadWebSocketManager:
                     )
                     return
 
-                now          = datetime.datetime.utcnow()
                 t_read_start = time.monotonic()
 
-                # Fetch ALL non-deleted messages in the thread not sent by this user.
-                # No cutoff filter — opening the thread means every message is visible,
-                # so all of them should get a read receipt. The existing_receipt_ids
-                # dedup check below is what prevents re-inserting duplicates.
-                unread_messages = ThreadMessage.query.filter(
-                    ThreadMessage.thread_id == thread_id,
-                    ThreadMessage.sender_id != user_id,
-                    ThreadMessage.is_deleted == False,
-                    ThreadMessage.status != 'read'
-                ).all()
+                # TH-18: the read state is ONE pointer per member. Take the newest
+                # message id visible NOW and advance to it; a message that arrives
+                # while we work has a higher id and correctly stays unread.
+                from services import thread_read_state
+                up_to_id = thread_read_state.newest_message_id(thread_id)
 
-                current_app.logger.debug(
-                    f"[READ_RECEIPT_PROCESSING] "
-                    f"user_id={user_id} thread_id={thread_id} "
-                    f"total_messages_to_check={len(unread_messages)}"
-                )
+                # Sender-facing "read" tick: messages from OTHER users that are not
+                # yet marked read, up to the pointer. Ids only - no row loading.
+                unread_rows = []
+                if up_to_id:
+                    unread_rows = db.session.query(
+                        ThreadMessage.id, ThreadMessage.sender_id
+                    ).filter(
+                        ThreadMessage.thread_id == thread_id,
+                        ThreadMessage.sender_id != user_id,
+                        ThreadMessage.is_deleted == False,
+                        ThreadMessage.status != 'read',
+                        ThreadMessage.id <= up_to_id,
+                    ).limit(1000).all()
 
                 sender_msg_map: dict[int, list[int]] = {}
-
-                if unread_messages:
-                    msg_ids = [m.id for m in unread_messages]
-
-                    # FIX: single batch SELECT for existing receipts
-                    existing_receipt_ids = {
-                        r.message_id for r in ThreadMessageReadReceipt.query.filter(
-                            ThreadMessageReadReceipt.message_id.in_(msg_ids),
-                            ThreadMessageReadReceipt.user_id == user_id
-                        ).all()
-                    }
-
-                    # Bulk insert missing receipts
-                    new_receipts = [
-                        ThreadMessageReadReceipt(message_id=mid, user_id=user_id, read_at=now)
-                        for mid in msg_ids
-                        if mid not in existing_receipt_ids
-                    ]
-                    if new_receipts:
-                        db.session.add_all(new_receipts)
-                        current_app.logger.debug(
-                            f"[READ_RECEIPT_INSERTING] "
-                            f"user_id={user_id} thread_id={thread_id} "
-                            f"new_receipts={len(new_receipts)} "
-                            f"already_existed={len(existing_receipt_ids)} "
-                            f"— duplicate receipt guard active"
-                        )
-
-                    # FIX: single bulk UPDATE instead of one per message
+                if unread_rows:
                     ThreadMessage.query.filter(
-                        ThreadMessage.id.in_(msg_ids),
-                        ThreadMessage.status != 'read'
+                        ThreadMessage.id.in_([r[0] for r in unread_rows]),
+                        ThreadMessage.status != 'read',
                     ).update({ThreadMessage.status: 'read'}, synchronize_session=False)
+                    for mid, sender_id in unread_rows:
+                        sender_msg_map.setdefault(sender_id, []).append(mid)
 
-                    for msg in unread_messages:
-                        sender_msg_map.setdefault(msg.sender_id, []).append(msg.id)
-
-                ThreadMember.query.filter_by(
-                    thread_id=thread_id, student_id=user_id
-                ).update(
-                    {ThreadMember.last_read_at: now},
-                    synchronize_session=False
-                )
+                thread_read_state.advance_read_pointer(thread_id, user_id, up_to_id)
                 db.session.commit()
+                unread_messages = unread_rows
 
                 t_read_ms = (time.monotonic() - t_read_start) * 1000
                 current_app.logger.info(

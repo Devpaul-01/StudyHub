@@ -560,21 +560,15 @@ def get_my_threads(current_user):
     try:
         memberships  = ThreadMember.query.filter_by(student_id=current_user.id).all()
         threads_data = []
+        from services import thread_read_state
+        unread_by_thread = thread_read_state.unread_counts(current_user.id)   # one query (TH-18/TH-23)
 
         for membership in memberships:
             thread = Thread.query.get(membership.thread_id)
             if not thread:
                 continue
 
-            # Unread count
-            # FIX: NULL last_read_at means member never opened thread → all messages unread
-            cutoff = membership.last_read_at or datetime.datetime(2000, 1, 1)
-            unread_count = ThreadMessage.query.filter(
-                ThreadMessage.thread_id == thread.id,
-                ThreadMessage.sent_at   >  cutoff,
-                ThreadMessage.sender_id != current_user.id,
-                ThreadMessage.is_deleted == False
-            ).count()
+            unread_count = unread_by_thread.get(thread.id, 0)
 
             # Last message preview
             last_msg = ThreadMessage.query.filter_by(
@@ -592,21 +586,6 @@ def get_my_threads(current_user):
                     preview_text = last_msg.text_content[:80] if last_msg.text_content else ''
 
                 sender = User.query.get(last_msg.sender_id)
-
-                # ── Message status (only meaningful when current user is sender) ──
-                # "seen"      → at least one other member has read past this message
-                # "delivered" → in DB but nobody else has read it yet
-                msg_status = None
-                if last_msg.sender_id == current_user.id:
-                    other_members = ThreadMember.query.filter(
-                        ThreadMember.thread_id  == thread.id,
-                        ThreadMember.student_id != current_user.id
-                    ).all()
-                    anyone_seen = any(
-                        m.last_read_at and m.last_read_at >= last_msg.sent_at
-                        for m in other_members
-                    )
-                    msg_status = "seen" if anyone_seen else "delivered"
 
                 last_message_preview = {
                     "text":      preview_text,

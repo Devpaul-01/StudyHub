@@ -426,7 +426,7 @@ def delete_thread(current_user, thread_id):
         from models import (
             Mention, ThreadJoinRequest, ThreadMeetingNote, ThreadMessage,
             ThreadMessageAttachment, ThreadMessageReaction,
-            ThreadMessageReadReceipt, ThreadUpload,
+            ThreadUpload,
         )
 
         thread = Thread.query.get(thread_id)
@@ -453,8 +453,6 @@ def delete_thread(current_user, thread_id):
             ThreadMessageReaction.message_id.in_(msg_ids)).delete(synchronize_session=False)
         ThreadMessageAttachment.query.filter(
             ThreadMessageAttachment.message_id.in_(msg_ids)).delete(synchronize_session=False)
-        ThreadMessageReadReceipt.query.filter(
-            ThreadMessageReadReceipt.message_id.in_(msg_ids)).delete(synchronize_session=False)
         Mention.query.filter(
             Mention.mentioned_in_type == "thread_message",
             Mention.mentioned_in_id.in_(msg_ids),

@@ -270,7 +270,6 @@ def get_thread_members(current_user, thread_id):
                 "online":        online,
                 "joined_at":     m.joined_at.isoformat(),
                 "messages_sent": m.messages_sent,
-                "last_read_at":  m.last_read_at.isoformat() if m.last_read_at else None,
             })
 
         return jsonify({

@@ -811,9 +811,9 @@ class TestHistoryPaging:
         from models import ThreadMember
         u, t, ids = self._seed(make_user, make_thread, make_thread_member, make_thread_message)
         client.get(f"{B}/{t.id}/messages?after_id={ids[0]}&limit=2", headers=auth_headers(u))
-        assert ThreadMember.query.filter_by(thread_id=t.id, student_id=u.id).first().last_read_at is None
+        assert ThreadMember.query.filter_by(thread_id=t.id, student_id=u.id).first().last_read_message_id is None
         client.get(f"{B}/{t.id}/messages", headers=auth_headers(u))     # newest page
-        assert ThreadMember.query.filter_by(thread_id=t.id, student_id=u.id).first().last_read_at is not None
+        assert ThreadMember.query.filter_by(thread_id=t.id, student_id=u.id).first().last_read_message_id == ids[-1]
 
     def test_own_messages_carry_the_client_id_for_reconciliation(
         self, client, db_session, make_user, make_thread, make_thread_member, auth_headers,
@@ -1126,3 +1126,67 @@ class TestScalingConfig:
                              environ_base={"REMOTE_ADDR": "10.0.0.1"}).get_environ()
         wrapped(env, lambda *a, **k: None)
         assert seen["addr"] == "203.0.113.9"
+
+
+class TestReadPointer:
+    """TH-18: one monotonic read pointer per member."""
+
+    def test_unread_counts_follow_the_pointer_in_one_query(
+        self, db_session, make_user, make_thread, make_thread_member, make_thread_message,
+    ):
+        from services import thread_read_state as trs
+        from models import db
+        me, other = make_user(), make_user()
+        t1 = _thread(make_thread, make_thread_member, me, member_count=2)
+        make_thread_member(t1, other)
+        t2 = _thread(make_thread, make_thread_member, me, member_count=2)
+        make_thread_member(t2, other)
+        a = [make_thread_message(t1, other, text_content=f"a{i}").id for i in range(3)]
+        make_thread_message(t1, me, text_content="mine")            # own messages never unread
+        make_thread_message(t2, other, text_content="b0")
+        deleted = make_thread_message(t2, other, text_content="gone")
+        deleted.is_deleted = True
+        db.session.flush()
+        assert trs.unread_counts(me.id) == {t1.id: 3, t2.id: 1}
+        assert trs.advance_read_pointer(t1.id, me.id, a[1]) is True
+        db.session.flush()
+        assert trs.unread_counts(me.id) == {t1.id: 1, t2.id: 1}
+
+    def test_pointer_never_moves_backwards(
+        self, db_session, make_user, make_thread, make_thread_member, make_thread_message,
+    ):
+        from services import thread_read_state as trs
+        from models import ThreadMember, db
+        me, other = make_user(), make_user()
+        t = _thread(make_thread, make_thread_member, me, member_count=2)
+        make_thread_member(t, other)
+        ids = [make_thread_message(t, other, text_content="x").id for _ in range(3)]
+        assert trs.advance_read_pointer(t.id, me.id, ids[2]) is True
+        assert trs.advance_read_pointer(t.id, me.id, ids[0]) is False
+        assert trs.advance_read_pointer(t.id, me.id, ids[2]) is False
+        db.session.flush()
+        assert ThreadMember.query.filter_by(thread_id=t.id, student_id=me.id).first().last_read_message_id == ids[2]
+
+    def test_my_threads_unread_badge_uses_the_pointer(
+        self, client, db_session, make_user, make_thread, make_thread_member,
+        make_thread_message, auth_headers,
+    ):
+        me, other = make_user(), make_user()
+        t = _thread(make_thread, make_thread_member, me, member_count=2)
+        make_thread_member(t, other)
+        for i in range(4):
+            make_thread_message(t, other, text_content=f"m{i}")
+        r = client.get("/student/threads/my-threads", headers=auth_headers(me))
+        assert r.get_json()["data"]["threads"][0]["unread_count"] == 4
+        client.get(f"{B}/{t.id}/messages", headers=auth_headers(me))       # opens the thread
+        r = client.get("/student/threads/my-threads", headers=auth_headers(me))
+        assert r.get_json()["data"]["threads"][0]["unread_count"] == 0
+
+    def test_members_list_does_not_expose_other_peoples_read_times(
+        self, client, db_session, make_user, make_thread, make_thread_member, auth_headers,
+    ):
+        me, other = make_user(), make_user()
+        t = _thread(make_thread, make_thread_member, me, member_count=2)
+        make_thread_member(t, other)
+        r = client.get(f"{B}/{t.id}/members", headers=auth_headers(me))
+        assert all("last_read_at" not in m for m in r.get_json()["data"]["members"])
