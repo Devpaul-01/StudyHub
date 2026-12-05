@@ -704,6 +704,12 @@ class Post(db.Model):
         # makes this Postgres-specific by construction — GIN is not a
         # SQLite index type.
         db.Index("idx_posts_tags_gin", "tags", postgresql_using="gin"),
+        # Keyset feed pagination (ORDER BY posted_at DESC, id DESC) and the
+        # per-filter feeds (type / department / author).
+        db.Index("idx_posts_posted_at_id", "posted_at", "id"),
+        db.Index("idx_posts_type_posted_at", "post_type", "posted_at"),
+        db.Index("idx_posts_dept_posted_at", "department", "posted_at"),
+        db.Index("idx_posts_student_posted_at", "student_id", "posted_at"),
     )
 
     def __repr__(self):
