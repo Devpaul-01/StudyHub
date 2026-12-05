@@ -11,7 +11,7 @@ that re-exposes all routes under the same paths as before.
 from flask import Blueprint, request, jsonify, current_app, Response, stream_with_context
 import json
 from werkzeug.utils import secure_filename
-from sqlalchemy import or_, and_, func, desc
+from sqlalchemy import or_, and_, func, desc, exists
 from sqlalchemy.orm import aliased
 import datetime
 import re
@@ -491,15 +491,30 @@ def delete_comment(current_user, comment_id):
         if comment.student_id != current_user.id:
             return error_response("You can only delete your own comments", 403)
         
-        # Soft delete (preserve structure for replies)
+        # Idempotent: a repeated delete (double click, retry) must not move the
+        # counters a second time.
+        if comment.is_deleted:
+            return success_response("Comment deleted")
+
+        # Soft delete (keeps the row so replies stay attached). Attachments are
+        # dropped so they are no longer retrievable.
         comment.is_deleted = True
         comment.text_content = "[deleted]"
-        
-        # Update post comment count
+        comment.resources = []
+
         post = Post.query.get(comment.post_id)
-        if post and post.comments_count > 0:
-            post.comments_count -= 1
-        
+        if post:
+            bump(post, "comments_count", -1)
+            # Deleting the accepted answer re-opens the question.
+            if comment.is_solution:
+                comment.is_solution = False
+                post.is_solved = False
+                post.solved_at = None
+        if comment.parent_id:
+            parent = Comment.query.get(comment.parent_id)
+            if parent:
+                bump(parent, "replies_count", -1)
+
         db.session.commit()
         
         return success_response("Comment deleted")
@@ -596,12 +611,10 @@ def create_comment(current_user):
         db.session.add(new_comment)
         db.session.flush()
         
-        # Update parent's reply count
+        # Counters move atomically (see services/counter_service.py)
         if parent_comment:
-            parent_comment.replies_count += 1
-        
-        # Update post's comment count
-        post.comments_count += 1
+            bump(parent_comment, "replies_count", 1)
+        bump(post, "comments_count", 1)
         
         # ✅ Detect mentions
         detect_and_create_mentions(
@@ -629,6 +642,19 @@ def create_comment(current_user):
                 related_id=post_id,
             )
         
+        # Notify the author of the comment being replied to (unless that is
+        # the commenter, or the post author who was already notified above)
+        if (parent_comment is not None
+                and parent_comment.student_id not in (current_user.id, post.student_id)):
+            notification_service.notify(
+                user_id=parent_comment.student_id,
+                title=f"{current_user.name} replied to your comment",
+                body=f'"{post.title}"',
+                notification_type="comment",
+                related_type="post",
+                related_id=post_id,
+            )
+
         # Update activity
         update_user_activity(current_user.id, "comment")
         
@@ -688,142 +714,117 @@ def create_comment(current_user):
 @token_required
 def post_comments(current_user, post_id):
     """
-    Get all comments for a post
-    Structure: Top-level comments (depth 0) with direct replies (depth 1) only
+    Comments for a post: top-level comments (depth 0) with their direct
+    replies (depth 1).
+
+    Query params: page (default 1), per_page (default 100, max 200) apply to
+    the top-level comments. The response includes `pagination`.
+
+    Uses a constant number of queries regardless of thread size. A deleted
+    top-level comment that still has live replies is returned as a
+    "[deleted]" placeholder so its replies stay visible and attached.
     """
     try:
         post = Post.query.get(post_id)
         if not post:
             return error_response("Post not found", 404)
-        
-        post_is_solved = post.is_solved
 
-        # 1️⃣ Fetch Top-Level Comments (depth_level = 0)
-        top_comments = Comment.query.filter_by(
-            post_id=post_id,
-            parent_id=None,
-            is_deleted=False
-        ).order_by(
+        post_is_solved = post.is_solved
+        page = max(request.args.get("page", 1, type=int) or 1, 1)
+        per_page = min(max(request.args.get("per_page", 100, type=int) or 100, 1), 200)
+
+        live_reply = aliased(Comment)
+        has_live_reply = exists().where(
+            live_reply.parent_id == Comment.id,
+            live_reply.is_deleted.is_(False),
+        )
+        base = Comment.query.filter(
+            Comment.post_id == post_id,
+            Comment.parent_id.is_(None),
+            or_(Comment.is_deleted.is_(False), has_live_reply),
+        )
+        total = base.count()
+        top_comments = base.order_by(
             Comment.is_solution.desc(),
             Comment.likes_count.desc(),
-            Comment.posted_at.desc()
-        ).all()
-        
+            Comment.posted_at.desc(),
+            Comment.id.desc(),
+        ).offset((page - 1) * per_page).limit(per_page).all()
+
+        pagination = {
+            "page": page, "per_page": per_page, "total": total,
+            "has_more": page * per_page < total,
+        }
         if not top_comments:
             return success_response("No comments yet for this post", data={
-                "comments": []
+                "comments": [], "pagination": pagination
             })
 
         comment_ids = [c.id for c in top_comments]
-
-        # 2️⃣ Get direct replies (depth_level = 1 ONLY)
         all_replies = Comment.query.filter(
             Comment.parent_id.in_(comment_ids),
-            Comment.is_deleted == False,
-            Comment.depth_level == 1  # ✅ ENFORCE: Only level 1 replies
-        ).order_by(
-            Comment.parent_id,
-            Comment.posted_at.asc()
-        ).all()
+            Comment.is_deleted.is_(False),
+            Comment.depth_level == 1,
+        ).order_by(Comment.parent_id, Comment.posted_at.asc(), Comment.id.asc()).all()
 
-        # 3️⃣ Map replies to parent comments
         reply_map = defaultdict(list)
         for r in all_replies:
             reply_map[r.parent_id].append(r)
 
-        # 4️⃣ Build final response
-        comments_data = []
-        for c in top_comments:
-            comment_author = User.query.get(c.student_id)
-            
-            comment_liked = CommentLike.query.filter_by(
-                student_id=current_user.id,
-                comment_id=c.id
-            ).first() is not None
-            
-            comment_marked_helpful = CommentHelpfulMark.query.filter_by(
-                user_id=current_user.id, 
-                comment_id=c.id
-            ).first() is not None
+        # Batched lookups (authors, my likes, my helpful marks)
+        every = top_comments + all_replies
+        every_ids = [c.id for c in every]
+        authors = {u.id: u for u in User.query.filter(
+            User.id.in_({c.student_id for c in every})).all()}
+        liked_ids = {row[0] for row in db.session.query(CommentLike.comment_id).filter(
+            CommentLike.student_id == current_user.id,
+            CommentLike.comment_id.in_(every_ids)).all()}
+        helpful_ids = {row[0] for row in db.session.query(CommentHelpfulMark.comment_id).filter(
+            CommentHelpfulMark.user_id == current_user.id,
+            CommentHelpfulMark.comment_id.in_(every_ids)).all()}
 
-            replies_data = []
-            for r in reply_map.get(c.id, []):
-                reply_author = User.query.get(r.student_id)
-                
-                reply_liked = CommentLike.query.filter_by(
-                    student_id=current_user.id,
-                    comment_id=r.id
-                ).first() is not None
-                
-                reply_marked_helpful = CommentHelpfulMark.query.filter_by(
-                    user_id=current_user.id, 
-                    comment_id=r.id
-                ).first() is not None
-                
-                replies_data.append({
-                    "id": r.id,
-                    "text_content": r.text_content,
-                    "likes_count": r.likes_count,
-                    "post_is_solved": post_is_solved,
-                    "is_author": post.student_id == r.student_id,
-                    "replies_count": r.replies_count,
-                    "helpful_count": r.helpful_count,
-                    "resources": r.resources,
-                    "is_you": reply_author.id == current_user.id,
-                    "post_id": r.post_id,
-                    "is_solution": r.is_solution,
-                    "depth_level": r.depth_level,
-                    "parent_id": r.parent_id,
-                    "posted_at": r.posted_at.isoformat(),
-                    "can_reply": False,  # ✅ Level 1 comments CANNOT receive replies
-                    "author": {
-                        "id": reply_author.id,
-                        "name": reply_author.name,
-                        "username": reply_author.username,
-                        "avatar": reply_author.avatar
-                    },
-                    "user_interactions": {
-                        "has_liked": reply_liked,
-                        "has_marked_helpful": reply_marked_helpful,
-                        "is_author": r.student_id == current_user.id
-                    }
-                })
-
-            comments_data.append({
+        def serialize(c, can_reply):
+            deleted = bool(c.is_deleted)
+            author = authors.get(c.student_id)
+            if deleted or author is None:
+                author_data = {"id": None, "name": "[deleted]", "username": None, "avatar": None}
+            else:
+                author_data = {"id": author.id, "name": author.name,
+                               "username": author.username, "avatar": author.avatar}
+            return {
                 "id": c.id,
-                "text_content": c.text_content,
+                "text_content": "[deleted]" if deleted else c.text_content,
                 "post_id": c.post_id,
+                "parent_id": c.parent_id,
                 "likes_count": c.likes_count,
                 "replies_count": c.replies_count,
                 "helpful_count": c.helpful_count,
-                "resources": c.resources,
+                "resources": [] if deleted else c.resources,
                 "is_solution": c.is_solution,
+                "is_deleted": deleted,
                 "post_is_solved": post_is_solved,
                 "is_author": post.student_id == c.student_id,
-
                 "depth_level": c.depth_level,
-                "is_you": comment_author.id == current_user.id,
+                "is_you": (not deleted) and c.student_id == current_user.id,
                 "posted_at": c.posted_at.isoformat(),
-                "can_reply": True,  # ✅ Level 0 comments CAN receive replies
-                "author": {
-                    "id": comment_author.id,
-                    "name": comment_author.name,
-                    "username": comment_author.username,
-                    "avatar": comment_author.avatar
-                },
+                "can_reply": can_reply and not deleted,
+                "author": author_data,
                 "user_interactions": {
-                    "has_liked": comment_liked,
-                    "has_marked_helpful": comment_marked_helpful,
-                    "is_author": c.student_id == current_user.id
+                    "has_liked": c.id in liked_ids,
+                    "has_marked_helpful": c.id in helpful_ids,
+                    "is_author": c.student_id == current_user.id,
                 },
-                "replies": replies_data
-            })
+            }
+
+        comments_data = []
+        for c in top_comments:
+            item = serialize(c, can_reply=True)
+            item["replies"] = [serialize(r, can_reply=False) for r in reply_map.get(c.id, [])]
+            comments_data.append(item)
 
         return jsonify({
             "status": "success",
-            "data": {
-                "comments": comments_data
-            }
+            "data": {"comments": comments_data, "pagination": pagination},
         })
 
     except Exception as e:
