@@ -795,6 +795,17 @@ A dedicated horizontal-scaling pass closed each of these:
 
 Two things were left process-local, and they're not the same kind of gap. The actual broadcast mechanics of `broadcast_to_thread`/`notify_user` needed zero changes, because they already just called `socketio.emit(..., room=X)` — that call became cross-instance-correct automatically once `message_queue` was wired into Flask-SocketIO's own Redis pub/sub, with no code change required at the call sites; the same is true of typing-indicator dedup bookkeeping, which only suppresses a redundant client-side re-emit and has no cross-instance correctness requirement to begin with. `_auto_reply_buckets` (§11.8) is different: it's a real, working, process-local rate limiter — gating how often Learnora will reply inside a thread without an explicit `@mention` — that genuinely does have the same cross-instance correctness gap the thread-message and AI-action limiters closed, and is explicitly flagged in the code's own migration notes as the one item still outstanding.
 
+### Running the realtime layer on more than one process (threads audit TH-13)
+
+Socket.IO state that is **per process** (and why it is fine): the sid → user map (`socket_to_user`) and the typing indicator tracker live in the process that owns the connection, which is correct as long as a client keeps one connection to one process. That is why the browser client now connects with `transports: ['websocket']` (`static/js/core/socket.js`): a single WebSocket stays on one process without sticky routing, whereas the default polling-first handshake keeps an Engine.IO session in the process that created it and would need sticky sessions at the load balancer. Override with `window.SOCKET_TRANSPORTS` if a network blocks WebSockets (then configure sticky routing).
+
+Checklist before running more than one web process or instance:
+
+- `REDIS_URL` must be set. It enables the Socket.IO message queue (cross-process emits, room eviction via `close_room`) and is what the rate limiters, presence and AI throttles share. The app logs `[SOCKETIO_NO_MESSAGE_QUEUE]` at start-up when it is missing.
+- Set `TRUSTED_PROXY_COUNT` to the number of reverse proxies in front of the app (usually `1`); otherwise every client appears to come from the proxy address and IP-keyed limits share one bucket.
+- Prefer the separated topology (`app.py` under Gunicorn + standalone `worker.py`) over `start-all.py`, which runs the Werkzeug development server and is meant for a single small VM. For the Socket.IO threading mode use a threaded worker class, for example `gunicorn -k gthread --threads 100 -w N app:app`.
+- AI jobs (Learnora) run on a bounded in-process pool per web process (`THREAD_AI_QUEUE_MAX`, default 32 waiting jobs); the per-user limits are Redis-backed and therefore global.
+
 The practical upshot is that `gunicorn -w N app:app` with `N > 1` is now a safe, supported deployment shape, whereas it previously required `-w 1` specifically to avoid the scheduler and presence-tracking bugs above — with the `_auto_reply_buckets` cap being the one narrow exception, since its per-user limit can still be bypassed by an instance change.
 
 ---

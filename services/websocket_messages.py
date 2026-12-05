@@ -199,6 +199,13 @@ class MessageWebSocketManager:
         )
         if redis_url:
             socketio_kwargs["message_queue"] = redis_url
+        elif not (app.config.get("TESTING") or app.config.get("DEBUG")):
+            # TH-13: without the queue every emit stays inside this process.
+            app.logger.warning(
+                "[SOCKETIO_NO_MESSAGE_QUEUE] REDIS_URL is not set: realtime events "
+                "only reach clients connected to THIS process. Set REDIS_URL before "
+                "running more than one worker or instance."
+            )
             # Explicit channel name so this app's Pub/Sub traffic is
             # namespaced and can't collide with any other application
             # sharing the same Redis instance — mirrors this codebase's
