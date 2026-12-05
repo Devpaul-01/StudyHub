@@ -1483,8 +1483,32 @@ def edit_post(current_user, post_id):
         
         # Update thread enabled (only if no threads exist yet)
         if "thread_enabled" in data:
-            if post.threads.count() == 0:  # No threads created yet
-                post.thread_enabled = bool(data["thread_enabled"])
+            enable = clean_bool(data["thread_enabled"], "thread_enabled")
+            if post.threads.count() == 0:  # No thread exists yet
+                post.thread_enabled = enable  # the service requires the post to allow threads
+                db.session.flush()
+                if enable:
+                    # Enabling creates the thread through the same shared
+                    # service (and rules) as create_post.
+                    from services.thread_service import (
+                        ThreadValidationError, create_thread_row,
+                    )
+                    try:
+                        create_thread_row(
+                            current_user,
+                            title=data.get("thread_title") or post.title,
+                            description=data.get("thread_description"),
+                            tags=post.tags,
+                            max_members=data.get("max_members"),
+                            requires_approval=data.get("requires_approval", True),
+                            post_id=post.id,
+                            member_ids=data.get("member_ids"),
+                            cap_per_week=False,
+                            default_description="Study Discussion",
+                        )
+                    except ThreadValidationError as thread_err:
+                        db.session.rollback()
+                        return error_response(str(thread_err), thread_err.status)
                 changes.append("thread_enabled")
         
         if changes:
