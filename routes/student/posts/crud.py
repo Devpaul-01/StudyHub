@@ -42,6 +42,7 @@ from routes.student.helpers import (
     save_file, ALLOWED_IMAGE_EXT, ALLOWED_DOCUMENT_EXT
 )
 
+from services import feed_cursor
 from services.counter_service import bump
 from services.thread_service import create_thread_for_post
 from services.post_validation import (
@@ -79,21 +80,15 @@ import base64
 
 from services.post_hydration_service import hydrate_post_cards
 posts_crud_bp = Blueprint("posts_crud", __name__)
-def encode_cursor(dt: datetime.datetime) -> str:
-    """Encode a datetime into a URL-safe cursor string."""
-    return base64.urlsafe_b64encode(dt.isoformat().encode()).decode()
 
-
-def decode_cursor(cursor: str):
-    """Decode cursor back to datetime. Returns None on any failure."""
-    try:
-        return datetime.datetime.fromisoformat(
-            base64.urlsafe_b64decode(cursor).decode()
-        )
-    except Exception:
-        return None
-
-
+# Trending score, as an integer so keyset comparisons are exact on every
+# database: 20*reactions + 15*comments + views  (== 10 x the old
+# 2*reactions + 1.5*comments + views/10, i.e. the same ranking).
+TRENDING_SCORE_SQL = (
+    func.coalesce(Post.positive_reactions_count, 0) * 20
+    + func.coalesce(Post.comments_count, 0) * 15
+    + func.coalesce(Post.views_count, 0)
+)
 import logging
 import json
 
@@ -118,7 +113,11 @@ def get_feed(current_user):
         post_type   = request.args.get("post_type", "").strip()
 
         # ── Step 2: Decode cursor ──────────────────────────────────────────────
-        cursor_date = decode_cursor(cursor_str) if cursor_str else None
+        try:
+            cursor = feed_cursor.decode(cursor_str) if cursor_str else None
+        except feed_cursor.InvalidCursor:
+            return error_response("Invalid cursor", 400)
+        limit = max(limit, 1)
 
         # ── Step 3: Get user's department ──────────────────────────────────────
         profile = StudentProfile.query.filter_by(user_id=current_user.id).first()
@@ -155,6 +154,14 @@ def get_feed(current_user):
             query = Post.query.filter(Post.student_id.in_(conn_ids))
 
         elif filter_type == "department":
+            if not user_dept:
+                # No department on the profile: there is nothing to match
+                # (previously this returned every post with a NULL department).
+                return jsonify({
+                    "status": "success",
+                    "data": {"posts": [], "filter": filter_type, "next_cursor": None,
+                             "has_more": False, "debug": {"request_id": request_id}}
+                })
             query = Post.query.filter(Post.department == user_dept)
 
         elif filter_type == "trending":
@@ -174,25 +181,46 @@ def get_feed(current_user):
         if post_type and post_type in valid_types:
             query = query.filter(Post.post_type == post_type)
 
-        # ── Step 6: Apply ordering ─────────────────────────────────────────────
+        # ── Step 6: Ordering + keyset pagination ──────────────────────────────
+        # The cursor stores the sort key of the last returned row, so it must
+        # mirror the ORDER BY exactly (see services/feed_cursor.py).
         if filter_type == "trending":
-            query = query.order_by(
-                desc(Post.positive_reactions_count * 2 + Post.comments_count * 1.5 + Post.views_count / 10),
-                Post.posted_at.desc()
-            )
+            score = TRENDING_SCORE_SQL
+            query = query.order_by(score.desc(), Post.posted_at.desc(), Post.id.desc())
+            if cursor and cursor["s"] is not None and cursor["i"] is not None:
+                query = query.filter(or_(
+                    score < cursor["s"],
+                    and_(score == cursor["s"], Post.posted_at < cursor["t"]),
+                    and_(score == cursor["s"], Post.posted_at == cursor["t"], Post.id < cursor["i"]),
+                ))
+            elif cursor:
+                return error_response("Invalid cursor", 400)  # legacy cursors can't resume a score ordering
         else:
-            query = query.order_by(Post.posted_at.desc())
-
-        if cursor_date:
-            query = query.filter(Post.posted_at < cursor_date)
+            score = None
+            query = query.order_by(Post.posted_at.desc(), Post.id.desc())
+            if cursor:
+                if cursor["i"] is None:  # legacy cursor: timestamp only
+                    query = query.filter(Post.posted_at < cursor["t"])
+                else:
+                    query = query.filter(or_(
+                        Post.posted_at < cursor["t"],
+                        and_(Post.posted_at == cursor["t"], Post.id < cursor["i"]),
+                    ))
 
         # ── Step 7: Execute query ──────────────────────────────────────────────
         posts_raw = query.limit(limit + 1).all()
-        
+
         has_more = len(posts_raw) > limit
         posts_page = posts_raw[:limit]
-        
-        next_cursor = encode_cursor(posts_page[-1].posted_at) if has_more and posts_page else None
+
+        next_cursor = None
+        if has_more and posts_page:
+            last = posts_page[-1]
+            last_score = None
+            if score is not None:
+                last_score = (last.positive_reactions_count or 0) * 20 \
+                    + (last.comments_count or 0) * 15 + (last.views_count or 0)
+            next_cursor = feed_cursor.encode(last, last_score)
 
         if not posts_page:
             return jsonify({
