@@ -72,6 +72,7 @@ from dataclasses import dataclass, field
 
 import re as _re_ctl
 from sqlalchemy.exc import IntegrityError
+from services import thread_uploads as _thread_uploads
 from services.message_validation import MessageValidationError, validate_client_temp_id
 from flask import current_app
 from sqlalchemy import func as _sa_func
@@ -79,7 +80,7 @@ from sqlalchemy import func as _sa_func
 from extensions import db
 from models import (
     Thread, ThreadMember, ThreadMessage, ThreadMessageAttachment,
-    Mention, User,
+    ThreadMessageReaction, Mention, User,
 )
 from services import notification_service, presence_service
 
@@ -531,6 +532,16 @@ def create_thread_message(
             f"capped_at={MAX_ATTACHMENTS}"
         )
 
+    # TH-19: attachments must be files this sender uploaded to this thread; the
+    # stored url/name/type/size come from the server's upload record, never from
+    # the client.
+    try:
+        attachments_data = _thread_uploads.resolve_attachments(
+            user_id, thread_id, attachments_data
+        )
+    except _thread_uploads.InvalidAttachmentError as e:
+        raise ValidationFailedError(str(e))
+
     has_attachment = bool(attachments_data)
 
     if not text_content and not has_attachment:
@@ -762,8 +773,17 @@ def delete_thread_message(*, user_id: int, message_id: int) -> DeleteMessageResu
     if not is_own_message and not is_privileged:
         raise PermissionDeniedError("You cannot delete this message")
 
+    thread_id_for_cleanup = msg.thread_id
+    file_urls = _thread_uploads.message_attachment_urls([msg.id])
+
     msg.is_deleted   = True
     msg.text_content = "[deleted]"
+    # TH-19: a deleted message must not keep its files, pin or reactions.
+    msg.is_pinned    = False
+    msg.attachment_url = msg.attachment_name = msg.attachment_type = None
+    msg.attachment_size = None
+    ThreadMessageAttachment.query.filter_by(message_id=msg.id).delete(synchronize_session=False)
+    ThreadMessageReaction.query.filter_by(message_id=msg.id).delete(synchronize_session=False)
 
     from sqlalchemy import case
     Thread.query.filter_by(id=msg.thread_id).update(
@@ -774,6 +794,9 @@ def delete_thread_message(*, user_id: int, message_id: int) -> DeleteMessageResu
         synchronize_session=False,
     )
     db.session.commit()
+
+    # Storage cleanup is best effort and happens after the commit.
+    _thread_uploads.delete_message_files(thread_id_for_cleanup, file_urls)
 
     return DeleteMessageResult(
         message_id=message_id,

@@ -469,11 +469,13 @@ def _job_message_upload_sweep(app):
         logger.info("[Scheduler] ▶ Enqueueing message upload sweep job")
         with app.app_context():
             from services.job_queue import maintenance_queue
-            from services.jobs.maintenance_jobs import purge_orphan_message_uploads_job
+            from services.jobs.maintenance_jobs import (
+                purge_orphan_message_uploads_job, purge_orphan_thread_uploads_job,
+            )
             from services.jobs.job_specs import MESSAGE_UPLOAD_SWEEP_RETRY
-            job = maintenance_queue.enqueue(
-                purge_orphan_message_uploads_job, retry=MESSAGE_UPLOAD_SWEEP_RETRY)
-            logger.info("[SCHED_JOB_ENQUEUED] job_id=%s queue=%s", job.id, maintenance_queue.name)
+            for sweep in (purge_orphan_message_uploads_job, purge_orphan_thread_uploads_job):
+                job = maintenance_queue.enqueue(sweep, retry=MESSAGE_UPLOAD_SWEEP_RETRY)
+                logger.info("[SCHED_JOB_ENQUEUED] job_id=%s queue=%s", job.id, maintenance_queue.name)
 
     _run_locked("message_upload_sweep", _work)
 

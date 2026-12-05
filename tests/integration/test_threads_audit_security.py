@@ -876,3 +876,114 @@ class TestHandlerGuard:
         assert results[:20] == [True] * 20 and results[20:] == [False] * 5
         assert _event_allowed(78, "thread_typing") is True          # other user unaffected
         assert _event_allowed(77, "request_ai_response") is True    # unlisted events untouched
+
+
+class TestAttachmentRegistry:
+    """TH-19: attachments must be the sender's own registered uploads."""
+
+    def _upload(self, user, thread, n=1, **kw):
+        from models import ThreadUpload, db
+        row = ThreadUpload(
+            user_id=user.id, thread_id=thread.id, public_id=f"pid_{user.id}_{thread.id}_{n}",
+            resource_type=kw.get("resource_type", "image"),
+            url=f"https://res.cloudinary.com/x/image/upload/v1/a{user.id}_{n}.png",
+            filename=kw.get("filename", "pic.png"), category="image", size=123,
+        )
+        db.session.add(row)
+        db.session.flush()
+        return row
+
+    def test_foreign_url_is_rejected(self, db_session, make_user, make_thread, make_thread_member):
+        from services import thread_message_service as tms
+        u = make_user()
+        t = _thread(make_thread, make_thread_member, u)
+        with pytest.raises(tms.ValidationFailedError):
+            tms.create_thread_message(
+                user_id=u.id, thread_id=t.id, text_content="x",
+                attachments_data=[{"attachment_url": "https://attacker.example/p.png",
+                                   "attachment_type": "image"}])
+
+    def test_registered_upload_is_used_with_server_side_metadata(
+        self, db_session, make_user, make_thread, make_thread_member,
+    ):
+        from services import thread_message_service as tms
+        from models import ThreadUpload
+        u = make_user()
+        t = _thread(make_thread, make_thread_member, u)
+        up = self._upload(u, t)
+        res = tms.create_thread_message(
+            user_id=u.id, thread_id=t.id, text_content="see pic",
+            attachments_data=[{"attachment_url": up.url, "attachment_name": "<script>.png",
+                               "attachment_size": 999999}])
+        att = res.attachments_data[0]
+        assert att["attachment_name"] == "pic.png" and att["attachment_size"] == 123   # not client's
+        assert ThreadUpload.query.get(up.id).attached_at is not None
+
+    def test_upload_cannot_be_used_twice_or_by_someone_else_or_in_another_thread(
+        self, db_session, make_user, make_thread, make_thread_member,
+    ):
+        from services import thread_message_service as tms
+        a, b = make_user(), make_user()
+        t1 = _thread(make_thread, make_thread_member, a, member_count=2)
+        make_thread_member(t1, b)
+        t2 = _thread(make_thread, make_thread_member, a)
+        up = self._upload(a, t1)
+        # another member cannot use a's upload
+        with pytest.raises(tms.ValidationFailedError):
+            tms.create_thread_message(user_id=b.id, thread_id=t1.id, text_content="x",
+                                      attachments_data=[{"attachment_url": up.url}])
+        # not in a different thread either
+        with pytest.raises(tms.ValidationFailedError):
+            tms.create_thread_message(user_id=a.id, thread_id=t2.id, text_content="x",
+                                      attachments_data=[{"attachment_url": up.url}])
+        tms.create_thread_message(user_id=a.id, thread_id=t1.id, text_content="ok",
+                                  attachments_data=[{"attachment_url": up.url}])
+        with pytest.raises(tms.ValidationFailedError):
+            tms.create_thread_message(user_id=a.id, thread_id=t1.id, text_content="again",
+                                      attachments_data=[{"attachment_url": up.url}])
+
+    def test_deleting_a_message_removes_attachments_and_files(
+        self, db_session, make_user, make_thread, make_thread_member, monkeypatch,
+    ):
+        from services import thread_message_service as tms, thread_uploads
+        from models import ThreadMessageAttachment, ThreadUpload
+        u = make_user()
+        t = _thread(make_thread, make_thread_member, u)
+        up = self._upload(u, t)
+        res = tms.create_thread_message(user_id=u.id, thread_id=t.id, text_content="pic",
+                                        attachments_data=[{"attachment_url": up.url}])
+        destroyed = []
+        monkeypatch.setattr("services.direct_message_service.destroy_attachment",
+                            lambda ref: destroyed.append(ref) or True)
+        tms.delete_thread_message(user_id=u.id, message_id=res.message.id)
+        assert ThreadMessageAttachment.query.filter_by(message_id=res.message.id).count() == 0
+        assert destroyed and destroyed[0]["cloudinary_public_id"] == up.public_id
+        assert ThreadUpload.query.filter_by(id=up.id).count() == 0
+
+    def test_orphan_sweep_removes_old_unattached_uploads_only(
+        self, app, db_session, make_user, make_thread, make_thread_member, monkeypatch,
+    ):
+        import datetime
+        from models import ThreadUpload, db
+        from services.jobs.maintenance_jobs import purge_orphan_thread_uploads_job
+        u = make_user()
+        t = _thread(make_thread, make_thread_member, u)
+        old = self._upload(u, t, 1)
+        old.created_at = datetime.datetime.utcnow() - datetime.timedelta(days=2)
+        fresh = self._upload(u, t, 2)
+        used = self._upload(u, t, 3)
+        used.created_at = datetime.datetime.utcnow() - datetime.timedelta(days=2)
+        used.attached_at = datetime.datetime.utcnow()
+        db.session.commit()
+        monkeypatch.setattr("services.direct_message_service.destroy_attachment", lambda ref: True)
+        assert purge_orphan_thread_uploads_job() == 1
+        remaining = {r.id for r in ThreadUpload.query.all()}
+        assert remaining == {fresh.id, used.id}
+
+    def test_clean_filename(self):
+        from services.thread_uploads import clean_filename
+        assert clean_filename("../../etc/passwd") == "passwd"
+        assert clean_filename("a\x00b\x07.png") == "ab.png"
+        assert clean_filename("C:\\dir\\file.txt") == "file.txt"
+        assert clean_filename(None) == "file"
+        assert len(clean_filename("x" * 400)) == 255

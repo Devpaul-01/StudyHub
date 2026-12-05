@@ -289,6 +289,13 @@ def upload_thread_attachment(current_user, thread_id):
         if not cloudinary_storage:
             return error_response("Storage not configured", 503)
 
+        # TH-19: bound how many uploads a user can leave unattached.
+        from services import thread_uploads
+        if thread_uploads.unattached_count(current_user.id) >= thread_uploads.MAX_UNATTACHED_UPLOADS_PER_USER:
+            return error_response(
+                "Too many pending uploads - send or discard your attachments first", 429
+            )
+
         file_category = FilenameService.get_file_category(file.filename)
         now           = datetime.datetime.utcnow()
         token         = secrets.token_hex(8)
@@ -332,13 +339,31 @@ def upload_thread_attachment(current_user, thread_id):
             current_app.logger.error(f"Thread attachment upload failed: {result['error']}")
             return error_response("Failed to upload attachment")
 
+        try:
+            upload = thread_uploads.register_upload(
+                current_user.id, thread_id,
+                public_id=result["public_id"], resource_type=resource_type,
+                url=result["url"], filename=file.filename,
+                category=file_category, size=file_size,
+            )
+        except Exception as reg_err:  # noqa: BLE001
+            db.session.rollback()
+            current_app.logger.error(f"Thread upload registry error: {reg_err}")
+            from services.direct_message_service import destroy_attachment
+            destroy_attachment({
+                "cloudinary_public_id": result.get("public_id"),
+                "type": resource_type if resource_type in ("image", "video") else "file",
+            })
+            return error_response("Failed to upload attachment")
+
         return jsonify({
             "status": "success",
             "data": {
-                "attachment_url":  result["url"],
-                "attachment_name": file.filename,
-                "attachment_type": file_category,
-                "attachment_size": file_size
+                "attachment_url":  upload.url,
+                "attachment_name": upload.filename,
+                "attachment_type": upload.category,
+                "attachment_size": upload.size,
+                "cloudinary_public_id": upload.public_id,
             }
         }), 201
 

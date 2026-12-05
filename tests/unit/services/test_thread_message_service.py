@@ -100,6 +100,14 @@ def test_create_message_attachments_capped(db_session, make_user, make_thread, m
     creator = make_user()
     thread = make_thread(creator)
     make_thread_member(thread, creator)
+    from models import ThreadUpload, db
+    for i in range(tms.MAX_ATTACHMENTS + 3):
+        db.session.add(ThreadUpload(
+            user_id=creator.id, thread_id=thread.id, public_id=f"pid_{i}",
+            resource_type="image", url=f"https://example.com/{i}.jpg",
+            filename=f"{i}.jpg", category="image", size=10,
+        ))
+    db.session.flush()
     attachments = [
         {"attachment_url": f"https://example.com/{i}.jpg"} for i in range(tms.MAX_ATTACHMENTS + 3)
     ]

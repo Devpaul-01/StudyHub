@@ -38,6 +38,7 @@ from sqlalchemy import and_, func, or_
 from extensions import db
 from models import (
     ActivityFeed, AIConversation, EmailVerificationToken, HelpRequest, MessageUpload,
+    ThreadUpload,
     Notification,
     PasswordResetToken, RefreshToken, StudentProfile, User, UserActivity,
 )
@@ -384,6 +385,41 @@ def purge_archived_ai_conversations_job() -> dict:
 MESSAGE_UPLOAD_ORPHAN_AFTER_HOURS = 24
 MESSAGE_UPLOAD_SWEEP_BATCH_SIZE = 200
 MESSAGE_UPLOAD_SWEEP_MAX_BATCHES = 50
+
+
+def purge_orphan_thread_uploads_job():
+    """Delete thread attachment uploads that were never attached to a message.
+
+    Same contract as purge_orphan_message_uploads_job (TH-19): the file is
+    removed from storage first and the tracking row only when the file is gone,
+    so a storage outage leaves the row for the next run. Idempotent, bounded.
+    """
+    from services import thread_uploads
+
+    cutoff = datetime.datetime.utcnow() - datetime.timedelta(hours=MESSAGE_UPLOAD_ORPHAN_AFTER_HOURS)
+    removed_total = 0
+
+    for _ in range(MESSAGE_UPLOAD_SWEEP_MAX_BATCHES):
+        batch = (
+            ThreadUpload.query
+            .filter(ThreadUpload.attached_at.is_(None), ThreadUpload.created_at < cutoff)
+            .order_by(ThreadUpload.id)
+            .limit(MESSAGE_UPLOAD_SWEEP_BATCH_SIZE)
+            .all()
+        )
+        if not batch:
+            break
+        deletable = thread_uploads.purge_files(batch)
+        if not deletable:
+            logger.warning("[THREAD_UPLOAD_SWEEP] storage rejected all %d deletions; stopping", len(batch))
+            break
+        for upload in deletable:
+            db.session.delete(upload)
+        db.session.commit()
+        removed_total += len(deletable)
+
+    logger.info("[THREAD_UPLOAD_SWEEP] removed=%d", removed_total)
+    return removed_total
 
 
 def purge_orphan_message_uploads_job():
