@@ -98,7 +98,7 @@ import json
 # ENDPOINT
 # ═════════════════════════════yj═══════════════════════════════════════
 @posts_crud_bp.route("/posts/feed", methods=["GET"])
-@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=ip_key)
+@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=user_or_ip_key)
 @token_required
 def get_feed(current_user):
     import time
@@ -505,7 +505,7 @@ def upload_post_resource(current_user):
 # Add these endpoints to your posts.py file
 
 @posts_crud_bp.route("/posts/by-type", methods=["GET"])
-@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=ip_key)
+@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=user_or_ip_key)
 @token_required
 def get_posts_by_type(current_user):
     """
@@ -770,7 +770,7 @@ def get_post_options_menu(current_user, post_id):
 
 
 @posts_crud_bp.route("/posts/by-status", methods=["GET"])
-@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=ip_key)
+@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=user_or_ip_key)
 @token_required
 def get_posts_by_status(current_user):
     """
@@ -1658,7 +1658,7 @@ def unfollow_post(current_user, post_id):
 # ============================================================================
 
 @posts_crud_bp.route("/posts/my-posts", methods=["GET"])
-@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=ip_key)
+@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=user_or_ip_key)
 @token_required
 def get_my_posts(current_user):
     """
