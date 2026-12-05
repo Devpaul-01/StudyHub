@@ -1051,3 +1051,46 @@ class TestDeleteThread:
         assert Thread.query.get(tid) is not None
         assert ThreadMessage.query.filter_by(thread_id=tid).count() == 2
         assert Notification.query.filter_by(notification_type="thread_deleted").count() == 0
+
+
+class TestNotificationsAfterCommit:
+    """TH-20: no notification (or unread-counter bump) for a change that failed."""
+
+    def test_failed_leave_sends_no_notification(
+        self, client, db_session, make_user, make_thread, make_thread_member,
+        auth_headers, csrf_headers, monkeypatch,
+    ):
+        from models import ThreadMember, db
+        from services import notification_service
+        creator, member = make_user(), make_user()
+        t = _thread(make_thread, make_thread_member, creator, member_count=2)
+        make_thread_member(t, member)
+        db_session.commit()
+        sent = []
+        monkeypatch.setattr(notification_service, "notify", lambda **k: sent.append(k))
+        real_commit = db.session.commit
+
+        def failing_commit():
+            raise RuntimeError("db went away")
+
+        monkeypatch.setattr(db.session, "commit", failing_commit)
+        resp = client.post(f"{B}/{t.id}/leave",
+                           headers=_hdr(client, auth_headers, csrf_headers, member))
+        monkeypatch.setattr(db.session, "commit", real_commit)
+        assert resp.status_code == 400
+        assert sent == []
+        assert ThreadMember.query.filter_by(thread_id=t.id, student_id=member.id).count() == 1
+
+    def test_successful_join_approval_notifies_exactly_once(
+        self, client, db_session, make_user, make_thread, make_thread_member,
+        auth_headers, csrf_headers,
+    ):
+        from models import Notification, ThreadJoinRequest
+        creator, joiner = make_user(), make_user()
+        t = _thread(make_thread, make_thread_member, creator)
+        client.post(f"{B}/{t.id}/join", json={}, headers=_hdr(client, auth_headers, csrf_headers, joiner))
+        jr = ThreadJoinRequest.query.filter_by(thread_id=t.id, requester_id=joiner.id).first()
+        client.post(f"{B}/{t.id}/requests/{jr.id}/approve",
+                    headers=_hdr(client, auth_headers, csrf_headers, creator))
+        assert Notification.query.filter_by(
+            user_id=joiner.id, notification_type="thread_join_approved").count() == 1

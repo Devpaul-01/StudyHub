@@ -116,7 +116,8 @@ def leave_thread(current_user, thread_id):
         # same values, unchanged behavior otherwise. See
         # notification_service.notify's docstring for why this migration
         # matters (Redis unread-counter accuracy).
-        notification_service.notify(
+        db.session.commit()
+        _send_notifications([dict(
             user_id=thread.creator_id,
             title=f"{current_user.name} left your thread",
             body=f'Thread: "{thread.title}"',
@@ -124,8 +125,7 @@ def leave_thread(current_user, thread_id):
             related_type="thread",
             related_id=thread_id,
             actor_id=current_user.id,
-        )
-        db.session.commit()
+        )])
 
         # TH-02: stop live delivery to the sockets of the member who left and
         # tell the others the roster changed.
@@ -193,7 +193,8 @@ def remove_member(current_user, thread_id, user_id):
         )
 
         # AUDIT ENG-3 FIX: see leave_thread above for full reasoning.
-        notification_service.notify(
+        db.session.commit()
+        _send_notifications([dict(
             user_id=user_id,
             title="You were removed from a thread",
             body=f'Thread: "{thread.title}"',
@@ -201,8 +202,7 @@ def remove_member(current_user, thread_id, user_id):
             related_type="thread",
             related_id=thread_id,
             actor_id=current_user.id,
-        )
-        db.session.commit()
+        )])
 
         # FIX: notify the removed user and all thread members in real-time
         # TH-02: broadcast first (the removed socket is still in the room, so
@@ -455,6 +455,25 @@ def cancel_join_request(current_user, request_id):
         return error_response("Failed to cancel request")
 
 
+def _send_notifications(specs: list) -> None:
+    """
+    Create notifications AFTER the data change has been committed (TH-20).
+    notify() increments the Redis unread counter immediately and cannot be
+    rolled back, so calling it before the commit produced notifications (and
+    counter increments) for changes that then failed. A failure here is logged
+    and never fails the already-committed operation.
+    """
+    if not specs:
+        return
+    try:
+        for spec in specs:
+            notification_service.notify(**spec)
+        db.session.commit()
+    except Exception as exc:  # noqa: BLE001
+        db.session.rollback()
+        current_app.logger.warning(f"[THREAD_NOTIFY_FAILED] count={len(specs)} error={exc!r}")
+
+
 def _reserve_slots(thread_id: int, n: int = 1) -> bool:
     """
     Atomically claim `n` member slots (TH-14). The capacity check and the
@@ -641,7 +660,8 @@ def request_join_thread(current_user, resource_id):
             existing_request.reviewed_at = datetime.datetime.utcnow()
         db.session.commit()
 
-        notification_service.notify(
+        db.session.commit()
+        _send_notifications([dict(
             user_id=thread.creator_id,
             title=f"{current_user.name} joined your thread",
             body=f'Thread: "{thread.title}"',
@@ -649,8 +669,7 @@ def request_join_thread(current_user, resource_id):
             related_type="thread",
             related_id=thread_id,
             actor_id=current_user.id,
-        )
-        db.session.commit()
+        )])
 
         db.session.refresh(thread)
         _announce_new_member(thread, current_user.id)
@@ -723,7 +742,8 @@ def approve_join_request(current_user, thread_id, request_id):
         ))
 
         # AUDIT ENG-3 FIX: see leave_thread above for full reasoning.
-        notification_service.notify(
+        db.session.commit()
+        _send_notifications([dict(
             user_id=user_id,
             title="Join request approved!",
             body=f'You can now participate in "{thread.title}"',
@@ -731,8 +751,7 @@ def approve_join_request(current_user, thread_id, request_id):
             related_type="thread",
             related_id=thread_id,
             actor_id=current_user.id,
-        )
-        db.session.commit()
+        )])
 
         db.session.refresh(thread)
         _announce_new_member(thread, user_id)
@@ -803,15 +822,15 @@ def reject_join_request(current_user, thread_id, request_id):
 
         # TH-28: tell the requester (neutral wording) instead of letting the
         # request silently disappear.
-        notification_service.notify(
+        db.session.commit()
+        _send_notifications([dict(
             user_id=join_request.requester_id,
             title="Your join request was not accepted",
             body=f'Thread: "{thread.title}"',
             notification_type="thread_join_rejected",
             related_type="thread",
             related_id=thread_id,
-        )
-        db.session.commit()
+        )])
         return success_response("Join request rejected")
 
     except AuthorizationError as e:
@@ -881,7 +900,8 @@ def invite_to_thread(current_user, thread_id, user_id):
             ))
 
         # AUDIT ENG-3 FIX: see leave_thread above for full reasoning.
-        notification_service.notify(
+        db.session.commit()
+        _send_notifications([dict(
             user_id=user_id,
             title=f"{current_user.name} invited you to a thread",
             body=f'Thread: "{thread.title}"',
@@ -889,8 +909,7 @@ def invite_to_thread(current_user, thread_id, user_id):
             related_type="thread",
             related_id=thread_id,
             actor_id=current_user.id,
-        )
-        db.session.commit()
+        )])
 
         return success_response(
             "Invitation sent",
@@ -1012,7 +1031,8 @@ def accept_thread_invite(current_user, invite_id):
         ))
 
         # AUDIT ENG-3 FIX: see leave_thread above for full reasoning.
-        notification_service.notify(
+        db.session.commit()
+        _send_notifications([dict(
             user_id=thread.creator_id,
             title=f"{current_user.name} accepted your invitation",
             body=f'Thread: "{thread.title}"',
@@ -1020,8 +1040,7 @@ def accept_thread_invite(current_user, invite_id):
             related_type="thread",
             related_id=thread.id,
             actor_id=current_user.id,
-        )
-        db.session.commit()
+        )])
 
         # Issue 6: Notify existing members and the accepting user via personal room
         try:
@@ -1263,6 +1282,7 @@ def add_members_to_thread(current_user, thread_id):
         thread = Thread.query.get(thread_id)
 
         # ── Add members ──────────────────────────────────────────────────
+        pending_notifications = []
         added = []
         for user in to_add:
             # Cancel any existing pending/rejected join-request or invite row
@@ -1274,8 +1294,7 @@ def add_members_to_thread(current_user, thread_id):
             db.session.add(ThreadMember(
                 thread_id=thread_id, student_id=user.id, role="member"
             ))
-            # AUDIT ENG-3 FIX: see leave_thread above for full reasoning.
-            notification_service.notify(
+            pending_notifications.append(dict(
                 user_id=user.id,
                 title=f"{current_user.name} added you to a thread",
                 body=f'You are now a member of "{thread.title}"',
@@ -1283,10 +1302,11 @@ def add_members_to_thread(current_user, thread_id):
                 related_type="thread",
                 related_id=thread_id,
                 actor_id=current_user.id,
-            )
+            ))
             added.append({"id": user.id, "username": user.username, "name": user.name, "avatar": user.avatar})
 
         db.session.commit()
+        _send_notifications(pending_notifications)
 
         # ── Real-time notifications ──────────────────────────────────────
         try:
