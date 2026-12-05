@@ -492,3 +492,15 @@ from services.connection_service import (  # noqa: E402  (kept below the rest of
     block_connection,
     unblock_connection,
 )
+
+
+def parse_pagination(default_per_page=20, max_per_page=50):
+    """
+    Read ?page= and ?per_page= from the current request and clamp them:
+    page >= 1 (garbage -> 1), 1 <= per_page <= max_per_page (missing/garbage ->
+    default). Without a cap a client could request per_page=100000 and make
+    one request load and serialise a whole table.
+    """
+    page = request.args.get("page", 1, type=int) or 1
+    per_page = request.args.get("per_page", default_per_page, type=int) or default_per_page
+    return max(page, 1), max(1, min(per_page, max_per_page))
