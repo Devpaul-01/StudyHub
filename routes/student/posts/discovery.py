@@ -40,6 +40,7 @@ from routes.student.helpers import (
     save_file, ALLOWED_IMAGE_EXT, ALLOWED_DOCUMENT_EXT
 )
 
+from services.post_service import popular_tags as popular_tags_ranked
 from services.post_service import (
     extract_public_id,
     
@@ -365,35 +366,18 @@ def popular_tags(current_user):
         if not user:
             return error_response("User not found")
 
-        # Load only the tags column for the current user's posts (not full Post objects)
-        user_tags_rows = (
-            Post.query
-            .filter_by(student_id=user.id)
-            .with_entities(Post.tags)
-            .all()
-        )
+        # Tags the current user has used themselves are ranked first.
         user_tags = set()
-        for (tags,) in user_tags_rows:
-            if tags:
-                for tag in tags:
-                    user_tags.add(tag.lower().strip())
+        for (tags,) in (Post.query.filter_by(student_id=user.id)
+                        .with_entities(Post.tags).filter(Post.tags.isnot(None)).all()):
+            if isinstance(tags, list):
+                user_tags.update(t.lower().strip() for t in tags if isinstance(t, str) and t.strip())
 
-        # Load only the tags column for ALL posts — dramatically more memory-efficient
-        # than Post.query.all() which loads every column for every post
-        all_tags_rows = (
-            Post.query
-            .with_entities(Post.tags)
-            .filter(Post.tags.isnot(None))
-            .all()
-        )
-
-        tags_details = {}
-        for (tags,) in all_tags_rows:
-            if tags:
-                for tag in tags:
-                    tag_clean = tag.lower().strip()
-                    if tag_clean:
-                        tags_details[tag_clean] = tags_details.get(tag_clean, 0) + 1
+        # Global ranking comes from the shared, cached aggregate (see
+        # services.post_service.popular_tags) instead of scanning every post.
+        tags_details = {item["tag"]: item["count"] for item in popular_tags_ranked(limit=200)}
+        for tag in user_tags:
+            tags_details.setdefault(tag, 0)
 
         # Sort by count, prioritizing the current user's own tags first
         sorted_tags = sorted(
@@ -401,7 +385,15 @@ def popular_tags(current_user):
             key=lambda x: (x[0] not in user_tags, -x[1])
         )
 
-        return jsonify({"status": "success", "data": dict(sorted_tags[:50])})
+        top = sorted_tags[:50]
+        # `data` keeps its original {tag: count} shape, but Flask sorts object
+        # keys alphabetically when serialising, which discards the ranking;
+        # `ranked` carries the real order.
+        return jsonify({
+            "status": "success",
+            "data": dict(top),
+            "ranked": [{"tag": t, "count": c} for t, c in top],
+        })
     except Exception as e:
         current_app.logger.error("Get tags error", exc_info=True)
         return error_response("Failed to load trending tags", 500)

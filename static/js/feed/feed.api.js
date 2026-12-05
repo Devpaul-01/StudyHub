@@ -137,7 +137,11 @@ export async function loadWidgetData() {
 
   return {
     suggestedConnections: suggestedConnections?.data?.suggestions || suggestedConnections?.data || [],
-    popularTags:          popularTags?.data || {},
+    // `ranked` preserves popularity order (JSON object keys are re-sorted
+    // alphabetically by the server); fall back to the plain object.
+    popularTags:          Array.isArray(popularTags?.ranked)
+      ? Object.fromEntries(popularTags.ranked.map((t) => [t.tag, t.count]))
+      : (popularTags?.data || {}),
     risingStars:          risingStars?.data?.rising_stars         || risingStars?.data         || [],
     openThreads:          openThreads?.data?.recommendations      || openThreads?.data         || [],
     canHelp:              canHelp?.data?.suggestions              || canHelp?.data             || [],

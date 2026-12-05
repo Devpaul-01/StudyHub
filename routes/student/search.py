@@ -21,6 +21,7 @@ from flask import Blueprint, request, jsonify, current_app, render_template
 from sqlalchemy import or_, and_, func, desc
 import datetime
 
+from services.post_service import popular_tags as popular_tags_ranked
 from models import (
     User, StudentProfile, Post, Thread, ThreadMember,
     Comment, PostReaction, Connection,
@@ -704,32 +705,11 @@ def popular_tags():
     No auth required - public endpoint
     """
     try:
-        limit = min(request.args.get("limit", 30, type=int), 100)
+        limit = max(1, min(request.args.get("limit", 30, type=int) or 30, 100))
         
-        # Get all posts with tags
-        posts = Post.query.filter(Post.tags.isnot(None)).all()
-        
-        # Count tag occurrences
-        tag_counts = {}
-        for post in posts:
-            if post.tags:
-                for tag in post.tags:
-                    tag_lower = tag.lower()
-                    if tag_lower in tag_counts:
-                        tag_counts[tag_lower]["count"] += 1
-                    else:
-                        tag_counts[tag_lower] = {
-                            "tag": tag,
-                            "count": 1
-                        }
-        
-        # Sort by popularity
-        popular = sorted(
-            tag_counts.values(),
-            key=lambda x: x["count"],
-            reverse=True
-        )[:limit]
-        
+        # Shared, cached, database-side aggregate (see services.post_service).
+        popular = popular_tags_ranked(limit=limit)
+
         return jsonify({
             "status": "success",
             "data": {
