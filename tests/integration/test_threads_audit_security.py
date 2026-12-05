@@ -1190,3 +1190,100 @@ class TestReadPointer:
         make_thread_member(t, other)
         r = client.get(f"{B}/{t.id}/members", headers=auth_headers(me))
         assert all("last_read_at" not in m for m in r.get_json()["data"]["members"])
+
+
+class TestMeetingNotes:
+    """TH-17: bounded prompt, batched lookups, schema-checked output, cooldown."""
+
+    def _seed(self, make_user, make_thread, make_thread_member, make_thread_message, n=6, text="hello"):
+        u = make_user()
+        t = _thread(make_thread, make_thread_member, u)
+        for i in range(n):
+            make_thread_message(t, u, text_content=f"{text} {i}")
+        from models import db
+        db.session.commit()
+        return u, t
+
+    def _patch_ai(self, monkeypatch, response):
+        import routes.student.threads.ai as ai
+        seen = {}
+
+        def fake(messages, **k):
+            seen["prompt"] = messages[-1]["content"]
+            return response, {}
+
+        monkeypatch.setattr(ai, "call_ai_response", fake)
+        return seen
+
+    def test_output_is_normalised_to_the_documented_shape(
+        self, client, db_session, make_user, make_thread, make_thread_member,
+        make_thread_message, auth_headers, csrf_headers, monkeypatch,
+    ):
+        import json
+        u, t = self._seed(make_user, make_thread, make_thread_member, make_thread_message)
+        self._patch_ai(monkeypatch, json.dumps({"summary": ["not", "a", "string"],
+                                                "action_items": "oops", "extra": "<img>"}))
+        r = client.post(f"{B}/{t.id}/meeting-notes", json={},
+                        headers=_hdr(client, auth_headers, csrf_headers, u))
+        assert r.status_code == 200
+        notes = r.get_json()["data"]["notes"]
+        assert set(notes) == {"topics_discussed", "decisions_made", "action_items", "open_questions", "summary"}
+        assert notes["action_items"] == [] and notes["summary"] == ""
+
+    def test_non_object_model_output_is_a_clean_failure(
+        self, client, db_session, make_user, make_thread, make_thread_member,
+        make_thread_message, auth_headers, csrf_headers, monkeypatch,
+    ):
+        u, t = self._seed(make_user, make_thread, make_thread_member, make_thread_message)
+        self._patch_ai(monkeypatch, "[1, 2, 3]")
+        r = client.post(f"{B}/{t.id}/meeting-notes", json={},
+                        headers=_hdr(client, auth_headers, csrf_headers, u))
+        assert r.status_code == 400
+
+    def test_prompt_is_bounded(
+        self, client, db_session, make_user, make_thread, make_thread_member,
+        make_thread_message, auth_headers, csrf_headers, monkeypatch,
+    ):
+        import json
+        u, t = self._seed(make_user, make_thread, make_thread_member, make_thread_message,
+                          n=60, text="x" * 4000)
+        seen = self._patch_ai(monkeypatch, json.dumps({"summary": "ok"}))
+        client.post(f"{B}/{t.id}/meeting-notes", json={"message_range": 500},
+                    headers=_hdr(client, auth_headers, csrf_headers, u))
+        assert len(seen["prompt"]) < 26_000
+
+    def test_cooldown_blocks_a_second_generation(
+        self, client, db_session, make_user, make_thread, make_thread_member,
+        make_thread_message, auth_headers, csrf_headers, monkeypatch, fakeredis_client,
+    ):
+        import json
+        u, t = self._seed(make_user, make_thread, make_thread_member, make_thread_message)
+        self._patch_ai(monkeypatch, json.dumps({"summary": "ok"}))
+        first = client.post(f"{B}/{t.id}/meeting-notes", json={},
+                            headers=_hdr(client, auth_headers, csrf_headers, u))
+        second = client.post(f"{B}/{t.id}/meeting-notes", json={},
+                             headers=_hdr(client, auth_headers, csrf_headers, u))
+        assert first.status_code == 200 and second.status_code == 429
+
+    def test_bad_limit_does_not_500(
+        self, client, db_session, make_user, make_thread, make_thread_member, auth_headers,
+    ):
+        u = make_user()
+        t = _thread(make_thread, make_thread_member, u)
+        for bad in ("abc", "-3", "0"):
+            assert client.get(f"{B}/{t.id}/meeting-notes?limit={bad}",
+                              headers=auth_headers(u)).status_code == 200
+
+    def test_old_notes_are_trimmed(
+        self, db_session, make_user, make_thread, make_thread_member,
+    ):
+        from models import ThreadMeetingNote, db
+        from routes.student.threads.ai import _trim_old_notes, _MAX_NOTES_PER_THREAD
+        u = make_user()
+        t = _thread(make_thread, make_thread_member, u)
+        for i in range(_MAX_NOTES_PER_THREAD + 5):
+            db.session.add(ThreadMeetingNote(thread_id=t.id, created_by=u.id, message_range=50,
+                                             message_count=5, notes_json={"summary": str(i)}))
+        db.session.commit()
+        _trim_old_notes(t.id)
+        assert ThreadMeetingNote.query.filter_by(thread_id=t.id).count() == _MAX_NOTES_PER_THREAD
