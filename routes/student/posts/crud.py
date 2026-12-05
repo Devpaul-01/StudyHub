@@ -50,6 +50,7 @@ from services.post_validation import (
     clean_tags, clean_resources, clean_bool,
 )
 from services.post_service import (
+    enqueue_asset_cleanup,
     extract_public_id,
     detect_and_create_mentions,
     check_spam,
@@ -1532,9 +1533,12 @@ def delete_post(current_user, post_id):
         # Shared with moderator removal (services/moderation_service.py): cleans
         # up rows the ORM cascades miss (H-3) and detaches any reports so a
         # report can no longer block the author from deleting their post.
-        delete_post_with_dependents(post)
+        assets = delete_post_with_dependents(post)
 
         db.session.commit()
+
+        # Files are removed only once the delete has committed (retryable job).
+        enqueue_asset_cleanup(assets)
         
         return success_response("Post deleted successfully")
         

@@ -688,7 +688,11 @@ class Post(db.Model):
     solved_at = db.Column(db.DateTime)
 
     comments  = db.relationship("Comment",      backref="post", lazy="dynamic", cascade="all, delete-orphan")
-    threads   = db.relationship("Thread",        backref="post", lazy="dynamic", cascade="all, delete-orphan")
+    # A post's discussion thread belongs to its members, not to the post
+    # author: deleting the post must NOT delete the thread (and every
+    # member's messages). The FK is ON DELETE SET NULL; the ORM nulls
+    # thread.post_id for loaded rows as well (no delete cascade here).
+    threads   = db.relationship("Thread",        backref="post", lazy="dynamic", cascade="save-update, merge")
     reactions = db.relationship("PostReaction",  backref="post", lazy="dynamic", cascade="all, delete-orphan")
     bookmarks = db.relationship("Bookmark",      backref="post", lazy="dynamic", cascade="all, delete-orphan")
     # These were previously undeclared, so an ORM-level db.session.delete(post)
@@ -797,7 +801,7 @@ class CommentHelpfulMark(db.Model):
     __tablename__ = "comment_helpful_marks"
 
     id         = db.Column(db.Integer, primary_key=True)
-    comment_id = db.Column(db.Integer, db.ForeignKey("comments.id"), nullable=False, index=True)
+    comment_id = db.Column(db.Integer, db.ForeignKey("comments.id", ondelete="CASCADE"), nullable=False, index=True)
     user_id    = db.Column(db.Integer, db.ForeignKey("users.id"),    nullable=False, index=True)
     marked_at  = db.Column(db.DateTime, default=datetime.datetime.utcnow)
     is_active  = db.Column(db.Boolean, nullable=False, default=True, server_default=db.true())
@@ -880,7 +884,7 @@ class Thread(db.Model):
     __tablename__ = "threads"
 
     id         = db.Column(db.Integer, primary_key=True)
-    post_id    = db.Column(db.Integer, db.ForeignKey("posts.id"), nullable=True, index=True)
+    post_id    = db.Column(db.Integer, db.ForeignKey("posts.id", ondelete="SET NULL"), nullable=True, index=True)
     creator_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
 
     title       = db.Column(db.String(200), nullable=False)
@@ -1438,7 +1442,7 @@ class CommentLike(db.Model):
     __tablename__ = "comment_likes"
 
     id         = db.Column(db.Integer, primary_key=True)
-    comment_id = db.Column(db.Integer, db.ForeignKey("comments.id"), nullable=False, index=True)
+    comment_id = db.Column(db.Integer, db.ForeignKey("comments.id", ondelete="CASCADE"), nullable=False, index=True)
     student_id = db.Column(db.Integer, db.ForeignKey("users.id"),    nullable=False, index=True)
     liked_at   = db.Column(db.DateTime, default=datetime.datetime.utcnow)
 
@@ -1479,7 +1483,7 @@ class PostEvent(db.Model):
     __tablename__ = "post_events"
 
     id              = db.Column(db.Integer, primary_key=True)
-    post_id         = db.Column(db.Integer, db.ForeignKey("posts.id"), nullable=False, index=True)
+    post_id         = db.Column(db.Integer, db.ForeignKey("posts.id", ondelete="CASCADE"), nullable=False, index=True)
     event_type      = db.Column(db.String(50), nullable=False, index=True)
     event_data      = db.Column(MutableDict.as_mutable(db.JSON), default=dict)
     triggered_at    = db.Column(db.DateTime, default=datetime.datetime.utcnow)
@@ -1586,8 +1590,8 @@ class AIConversation(db.Model):
     messages = db.Column(MutableList.as_mutable(db.JSON), default=list)
 
     attachment         = db.Column(db.String(200))
-    related_post_id    = db.Column(db.Integer, db.ForeignKey("posts.id"))
-    related_comment_id = db.Column(db.Integer, db.ForeignKey("comments.id"))
+    related_post_id    = db.Column(db.Integer, db.ForeignKey("posts.id", ondelete="SET NULL"))
+    related_comment_id = db.Column(db.Integer, db.ForeignKey("comments.id", ondelete="SET NULL"))
 
     last_incomplete_message   = db.Column(db.Text, nullable=True)
     is_last_message_complete  = db.Column(db.Boolean, default=True)
@@ -1678,7 +1682,7 @@ class SearchIndex(db.Model):
     __tablename__ = "search_index"
 
     id              = db.Column(db.Integer, primary_key=True)
-    post_id         = db.Column(db.Integer, db.ForeignKey("posts.id"), nullable=False, unique=True, index=True)
+    post_id         = db.Column(db.Integer, db.ForeignKey("posts.id", ondelete="CASCADE"), nullable=False, unique=True, index=True)
     searchable_text = db.Column(db.Text)
     department      = db.Column(db.String(100), index=True)
     post_type       = db.Column(db.String(50),  index=True)

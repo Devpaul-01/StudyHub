@@ -61,3 +61,8 @@ PUSH_DELIVERY_RETRY = Retry(max=2, interval=[10, 60])
 # UNIQUE(user_id, badge_id) constraint), so retrying after a transient DB
 # or Redis blip is always safe.
 BADGE_CHECK_RETRY = Retry(max=3, interval=[10, 60])
+
+# delete_storage_assets_job: removes Cloudinary files of deleted posts/comments.
+# 3 attempts, 30s then 5min backoff — a transient Cloudinary/API failure gets
+# a fair chance; a permanently missing asset is treated as success by the job.
+STORAGE_CLEANUP_RETRY = Retry(max=3, interval=[30, 300])
