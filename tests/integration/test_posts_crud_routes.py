@@ -146,15 +146,17 @@ class TestGetPost:
         assert body["user_interaction"]["is_author"] is True
         assert body["permissions"]["can_edit"] is True
 
-    def test_increments_views_count(self, client, make_user, make_post, auth_headers):
+    def test_get_post_does_not_change_views_count(self, client, make_user, make_post, auth_headers):
+        """Reading a post is not a view; views are recorded via POST /posts/<id>/view."""
         author = make_user()
         post = make_post(author)
         assert post.views_count == 0
 
         client.get(f"/student/posts/{post.id}", headers=auth_headers(author))
+        client.get(f"/student/posts/{post.id}", headers=auth_headers(author))
 
         from models import Post
-        assert Post.query.get(post.id).views_count == 1
+        assert Post.query.get(post.id).views_count == 0
 
     def test_nonexistent_post_returns_404(self, client, make_user, auth_headers):
         user = make_user()
