@@ -225,6 +225,10 @@ async function loadPost() {
 
     render();
     loadComments(postId);
+
+    // Record the view (once per viewer, server-side). Fire-and-forget: a failure
+    // here must never affect the page.
+    api.post(`/posts/${postId}/view`, {}).catch(() => {});
   } catch (error) {
     console.error('[post-view] Failed to load post:', error);
     content.innerHTML = `<div class="postv-error">Something went wrong loading this post. Please try again.</div>`;

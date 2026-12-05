@@ -720,8 +720,10 @@ class PostView(db.Model):
     post_id   = db.Column(db.Integer, db.ForeignKey("posts.id"), nullable=False, index=True)
     viewed_at = db.Column(db.DateTime, default=datetime.datetime.utcnow, index=True)
 
+    # One row per (viewer, post): views_count means *unique viewers*. (The old
+    # constraint included viewed_at, so it never actually de-duplicated.)
     __table_args__ = (
-        db.UniqueConstraint('user_id', 'post_id', 'viewed_at', name='unique_daily_view'),
+        db.UniqueConstraint('user_id', 'post_id', name='uq_post_views_user_post'),
     )
 
 

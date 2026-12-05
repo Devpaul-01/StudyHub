@@ -971,26 +971,34 @@ def get_posts_by_status(current_user):
 @limiter.limit(RateLimitTier.BURST_OK, key_func=user_or_ip_key)
 @token_required
 def view_post(current_user, post_id):
+    """
+    Record that the current user viewed a post. views_count = number of
+    *unique* viewers (the author is not counted). Idempotent and safe under
+    concurrent duplicate requests: the (user_id, post_id) unique constraint
+    decides, and only the request that inserted the row moves the counter.
+    """
     try:
-        user = User.query.get(current_user.id)
-        if not user:
-            return error_response("User not found")
         post = Post.query.get(post_id)
         if not post:
-            return error_response("Post not found")
-        existing = PostView.query.filter_by(user_id=user.id, post_id=post_id).first()
-        if existing:
+            return error_response("Post not found", 404)
+        if post.student_id == current_user.id:
+            return success_response("Own post")
+
+        try:
+            db.session.add(PostView(user_id=current_user.id, post_id=post_id))
+            db.session.flush()
+        except IntegrityError:
+            db.session.rollback()
             return success_response("Already viewed")
-        post_view = PostView(user_id=user.id,post_id=post_id)
-        db.session.add(post_view)
-        post.views_count += 1  # Increment on Post model
+
+        bump(post, "views_count", 1)
         db.session.commit()
-        
         return success_response("Post viewed")
     except Exception as e:
+        db.session.rollback()
         current_app.logger.error(f"View post error: ", exc_info=True)
         return error_response("Failed to view posts", 500)
-        
+
 
 @posts_crud_bp.route("/posts/<int:post_id>/metrics", methods=["GET"])
 @limiter.limit(RateLimitTier.BURST_OK, key_func=user_or_ip_key)
@@ -1310,9 +1318,9 @@ def get_post(current_user, post_id):
         if not post:
             return error_response("Post not found", 404)
         
-        post.views_count += 1
-        db.session.commit()
-        
+        # NOTE: reading a post does not change views_count; views are recorded
+        # (once per viewer) by POST /posts/<id>/view.
+
         # Get author info
         author = User.query.get(post.student_id)
         author_profile = StudentProfile.query.filter_by(user_id=author.id).first() if author else None
