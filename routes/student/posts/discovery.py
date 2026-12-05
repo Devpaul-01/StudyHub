@@ -36,7 +36,7 @@ from models import (
 )
 from extensions import db
 from routes.student.helpers import (
-    token_required, success_response, error_response,
+    token_required, success_response, error_response, parse_pagination,
     save_file, ALLOWED_IMAGE_EXT, ALLOWED_DOCUMENT_EXT
 )
 
@@ -114,8 +114,7 @@ def get_posts_by_tag(current_user, tag):
     Get posts filtered by tag with PAGINATION
     """
     try:
-        page = request.args.get("page", 1, type=int)
-        per_page = request.args.get("per_page", 20, type=int)
+        page, per_page = parse_pagination()
         
         from services.json_filters import json_array_contains
 
