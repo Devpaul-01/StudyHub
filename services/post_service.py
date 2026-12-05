@@ -347,43 +347,75 @@ def check_helpful_milestones(user_id):
             )
 
 
+# How many distinct tags the cached ranking keeps. The cache entry therefore
+# has a fixed, small size no matter how many posts or distinct tags exist.
+POPULAR_TAGS_CACHE_SIZE = 200
+
+_POPULAR_TAGS_SQL_POSTGRES = """
+    SELECT lower(btrim(e #>> '{}')) AS tag, COUNT(*) AS cnt
+    FROM posts p
+    CROSS JOIN LATERAL jsonb_array_elements(
+        CASE WHEN jsonb_typeof(p.tags::jsonb) = 'array' THEN p.tags::jsonb ELSE '[]'::jsonb END
+    ) AS e
+    WHERE p.tags IS NOT NULL AND jsonb_typeof(e) = 'string'
+    GROUP BY 1
+    HAVING lower(btrim(e #>> '{}')) <> ''
+    ORDER BY cnt DESC, tag ASC
+    LIMIT :n
+"""
+
+_POPULAR_TAGS_SQL_SQLITE = """
+    SELECT lower(trim(j.value)) AS tag, COUNT(*) AS cnt
+    FROM posts p, json_each(p.tags) AS j
+    WHERE p.tags IS NOT NULL AND json_valid(p.tags) AND json_type(p.tags) = 'array'
+      AND j.type = 'text'
+    GROUP BY 1
+    HAVING lower(trim(j.value)) <> ''
+    ORDER BY cnt DESC, tag ASC
+    LIMIT :n
+"""
+
+
+def _popular_tags_from_rows(rows):
+    """Portable fallback: count in Python, ignoring anything that isn't a string tag."""
+    counter = Counter()
+    for (tags,) in rows:
+        if not isinstance(tags, list):
+            continue
+        for tag in tags:
+            if isinstance(tag, str) and tag.strip():
+                counter[tag.strip().lower()] += 1
+    return counter.most_common(POPULAR_TAGS_CACHE_SIZE)
+
+
 @cached("popular_tags", ttl_seconds=300)
 def _popular_tags_full():
     """
-    Compute and return the FULL most-used-tags list across all posts,
-    most popular first — every distinct tag, uncapped.
+    The most-used tags across all posts (top POPULAR_TAGS_CACHE_SIZE), most
+    popular first, as [{"tag": str, "count": int}, ...].
 
-    This is the function actually wrapped in @cached, deliberately taking
-    no arguments: caching a superset once and letting callers slice it
-    (see popular_tags() below) means every caller shares one cache entry
-    regardless of what `limit` they asked for, which is both correct and
-    the cheapest way to serve this per Document 4 §2.2's caching design.
-    (An earlier version of this function accepted `limit` directly under
-    the cache decorator — that made `limit` inert on a cache hit, since
-    the decorator returns whatever was stored on the first call without
-    re-slicing. Splitting the uncapped compute from the slice step fixes
-    that correctness gap.)
+    The ranking is computed by the database (one aggregate query returning at
+    most POPULAR_TAGS_CACHE_SIZE rows) instead of loading every post's tag
+    list into Python, and is cached in Redis for 5 minutes so all workers
+    share one entry. Because the query is a single bounded aggregate, a cache
+    miss stampede costs a handful of cheap queries rather than N full scans.
 
-    Post.tags is a JSON list column (MutableList.as_mutable(db.JSON));
-    there's no normalized tags table to GROUP BY against yet (Document 4
-    §4 (C-3) notes a normalized post_tags table as a future improvement,
-    deferred rather than built this phase), so this pulls tag lists and
-    counts them in Python — the same approach the pre-existing
-    implementations in posts.py/search.py used.
+    Anything that is not a string tag (legacy rows can hold numbers/objects)
+    is ignored, so one bad row can never break the endpoints.
     """
-    counter = Counter()
-
-    rows = db.session.query(Post.tags).filter(Post.tags.isnot(None)).all()
-    for (tags,) in rows:
-        if not tags:
-            continue
-        for tag in tags:
-            if not tag:
-                continue
-            counter[tag.strip().lower()] += 1
-
-    most_common = counter.most_common()
-    return [{"tag": tag, "count": count} for tag, count in most_common]
+    dialect = db.engine.dialect.name
+    try:
+        if dialect == "postgresql":
+            result = db.session.execute(db.text(_POPULAR_TAGS_SQL_POSTGRES), {"n": POPULAR_TAGS_CACHE_SIZE})
+        elif dialect == "sqlite":
+            result = db.session.execute(db.text(_POPULAR_TAGS_SQL_SQLITE), {"n": POPULAR_TAGS_CACHE_SIZE})
+        else:
+            raise NotImplementedError(dialect)
+        pairs = [(row[0], int(row[1])) for row in result]
+    except Exception:
+        db.session.rollback()
+        pairs = _popular_tags_from_rows(db.session.query(Post.tags).filter(Post.tags.isnot(None)).all())
+    return [{"tag": tag, "count": count} for tag, count in pairs]
 
 
 def popular_tags(limit=20):
