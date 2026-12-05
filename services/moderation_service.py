@@ -8,12 +8,15 @@ ways, by its author and by a moderator, and both must leave the database in
 the same state.
 """
 
-from sqlalchemy import and_, case, or_
+from sqlalchemy import and_, case, func, or_
 
 from extensions import db
 from models import (
-    Comment, Mention, Post, PostFollow, PostReport, PostView, User,
+    AIConversation, Bookmark, BookmarkFolder, Comment, CommentHelpfulMark, Mention,
+    Notification, Post, PostFollow, PostReport, PostView, User,
 )
+from services.counter_service import bump
+from services.post_service import collect_cloudinary_assets
 
 # How much of the reported content a report keeps. The moderation queue
 # shows a shorter preview; the snapshot only has to be enough to judge the
@@ -51,7 +54,11 @@ def delete_post_with_dependents(post):
     moderator removal, so the two cannot drift apart.
 
     Cascade deletes (via SQLAlchemy relationship cascade="all, delete-orphan"):
-    comments, reactions/likes, bookmarks, associated threads.
+    comments, reactions/likes, bookmarks.
+
+    The post's discussion thread is NOT deleted: it belongs to its members
+    (their messages live in it), so it survives with post_id NULL — the ORM
+    does that for loaded rows and the FK is ON DELETE SET NULL.
 
     Cleaned up here because the ORM cascades above do not cover them (H-3):
     - PostView / PostFollow: real foreign keys to posts.id, but neither
@@ -60,6 +67,14 @@ def delete_post_with_dependents(post):
       post, a comment or a thread message), so it can never be a real
       ForeignKey and the database cannot clean it up. Removed for the post
       itself and for every comment that is about to be cascade-deleted.
+    - CommentHelpfulMark / AIConversation references: removed / detached so
+      they cannot block the delete where foreign keys are enforced.
+    - Notifications pointing at the post or its comments (they would 404).
+    - BookmarkFolder.bookmark_count: the bookmark rows are cascade-deleted, so
+      each folder's denormalised counter is lowered by what it loses.
+    - Cloudinary files referenced by the post and its comments: the list is
+      RETURNED so the caller can schedule their removal after the commit
+      (services.post_service.enqueue_asset_cleanup).
     - PostReport: detached (post_id -> NULL), not deleted. The report keeps
       its content_snapshot so the decision record survives. The database
       does the same through ON DELETE SET NULL; doing it here as well keeps
@@ -67,10 +82,13 @@ def delete_post_with_dependents(post):
     """
     post_id = post.id
 
-    comment_ids = [
-        row[0] for row in
-        db.session.query(Comment.id).filter_by(post_id=post_id).all()
-    ]
+    comment_rows = db.session.query(Comment.id, Comment.resources).filter_by(post_id=post_id).all()
+    comment_ids = [row[0] for row in comment_rows]
+    assets = collect_cloudinary_assets([post.resources] + [row[1] for row in comment_rows])
+
+    folder_losses = db.session.query(Bookmark.folder_id, func.count(Bookmark.id)).filter(
+        Bookmark.post_id == post_id, Bookmark.folder_id.isnot(None)
+    ).group_by(Bookmark.folder_id).all()
 
     PostView.query.filter_by(post_id=post_id).delete(synchronize_session=False)
     PostFollow.query.filter_by(post_id=post_id).delete(synchronize_session=False)
@@ -88,8 +106,28 @@ def delete_post_with_dependents(post):
         {"post_id": None}, synchronize_session=False
     )
 
+    if comment_ids:
+        CommentHelpfulMark.query.filter(
+            CommentHelpfulMark.comment_id.in_(comment_ids)).delete(synchronize_session=False)
+        AIConversation.query.filter(AIConversation.related_comment_id.in_(comment_ids)).update(
+            {"related_comment_id": None}, synchronize_session=False)
+    AIConversation.query.filter_by(related_post_id=post_id).update(
+        {"related_post_id": None}, synchronize_session=False)
+
+    notif_clauses = [and_(Notification.related_type == "post", Notification.related_id == post_id)]
+    if comment_ids:
+        notif_clauses.append(
+            and_(Notification.related_type == "comment", Notification.related_id.in_(comment_ids)))
+    Notification.query.filter(or_(*notif_clauses)).delete(synchronize_session=False)
+
     author_id = post.student_id
     db.session.delete(post)
+    db.session.flush()
+
+    for folder_id, lost in folder_losses:
+        folder = db.session.get(BookmarkFolder, folder_id)
+        if folder is not None:
+            bump(folder, "bookmark_count", -lost)
 
     # Atomic in SQL (a read-modify-write on the loaded row would lose a
     # concurrent change), never below zero.
@@ -102,6 +140,8 @@ def delete_post_with_dependents(post):
     author = db.session.get(User, author_id)
     if author is not None:
         db.session.expire(author, ["total_posts"])
+
+    return assets
 
 
 # ============================================================================

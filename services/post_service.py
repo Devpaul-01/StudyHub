@@ -73,6 +73,80 @@ def extract_public_id(url):
     return public_id
 
 
+_CLOUDINARY_TYPE = re.compile(r"^/[^/]+/(?P<rtype>image|video|raw)/upload/(?P<tail>.+)$")
+_CLOUDINARY_VERSIONED = re.compile(r"^(?:[^/]+/)*?v\d+/(?P<pid>.+)$")
+
+
+def cloudinary_asset_from_resource(resource):
+    """Map a stored post/comment resource to a Cloudinary asset descriptor.
+
+    Returns {"public_id", "resource_type"} or None when the resource is not a
+    Cloudinary delivery URL (e.g. a /static/ path). Image/video public ids have
+    their file extension stripped; raw assets keep it (Cloudinary stores raw
+    public ids with the extension).
+    """
+    from urllib.parse import urlparse
+    url = resource.get("url") if isinstance(resource, dict) else resource
+    if not isinstance(url, str):
+        return None
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return None
+    host = (parsed.hostname or "").lower()
+    if not (host == "cloudinary.com" or host.endswith(".cloudinary.com")):
+        return None
+    match = _CLOUDINARY_TYPE.match(parsed.path)
+    if not match:
+        return None
+    tail = match.group("tail")
+    versioned = _CLOUDINARY_VERSIONED.match(tail)  # skips optional transformation segments
+    public_id = versioned.group("pid") if versioned else tail
+    resource_type = match.group("rtype")
+    if resource_type != "raw":
+        public_id = re.sub(r"\.[^./]+$", "", public_id)
+    return {"public_id": public_id, "resource_type": resource_type}
+
+
+def collect_cloudinary_assets(resource_lists):
+    """Unique Cloudinary assets referenced by any of the given resource lists."""
+    seen, assets = set(), []
+    for resources in resource_lists:
+        for resource in resources or []:
+            asset = cloudinary_asset_from_resource(resource)
+            if asset and (asset["public_id"], asset["resource_type"]) not in seen:
+                seen.add((asset["public_id"], asset["resource_type"]))
+                assets.append(asset)
+    return assets
+
+
+def enqueue_asset_cleanup(assets):
+    """Delete storage assets after the DB commit that removed their owners.
+
+    Preferred path is the durable RQ maintenance queue (retried per
+    STORAGE_CLEANUP_RETRY). If the queue/Redis is unavailable, fall back to a
+    single best-effort inline attempt so files are not leaked just because
+    Redis is down. Never raises: a storage problem must not fail the request
+    whose DB work already committed.
+    """
+    if not assets:
+        return
+    import logging
+    log = logging.getLogger(__name__)
+    from services.jobs.storage_jobs import delete_storage_assets_job
+    try:
+        from services.job_queue import maintenance_queue
+        from services.jobs.job_specs import STORAGE_CLEANUP_RETRY
+        maintenance_queue.enqueue(delete_storage_assets_job, assets, retry=STORAGE_CLEANUP_RETRY)
+        return
+    except Exception:
+        log.warning("[STORAGE_CLEANUP_ENQUEUE_FAILED] falling back to inline delete", exc_info=True)
+    try:
+        delete_storage_assets_job(assets)
+    except Exception:
+        log.error("[STORAGE_CLEANUP_INLINE_FAILED] %d asset(s) may be orphaned", len(assets), exc_info=True)
+
+
 def detect_and_create_mentions(text_content, created_by_id, content_type, content_id):
     """
     Detect @username mentions in text and create Mention records

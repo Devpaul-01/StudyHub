@@ -262,6 +262,7 @@ from sqlalchemy import or_
 from models import db, PostReport, MessageReport, UserWarning, User, Post, Message
 from datetime import datetime
 from services.audit_log import admin_audit
+from services.post_service import enqueue_asset_cleanup
 from services.moderation_service import delete_post_with_dependents, issue_warning, WARNING_SEVERITIES
 
 
@@ -538,6 +539,7 @@ def resolve_moderation_report(current_user, report_type, report_id):
         lookups = _load_lookups([(report_type, report)])
         subject_id, related_type, related_id = _report_subject(report, report_type, lookups)
         warning = None
+        cleanup_assets = []  # storage files to remove after the commit
 
         if action_taken == "warning_issued":
             subject = db.session.get(User, subject_id) if subject_id else None
@@ -572,13 +574,14 @@ def resolve_moderation_report(current_user, report_type, report_id):
             if report_type == "post":
                 post = lookups["posts"].get(report.post_id)
                 if post:
-                    delete_post_with_dependents(post)
+                    cleanup_assets.extend(delete_post_with_dependents(post))
             else:
                 message = lookups["messages"].get(report.message_id)
                 if message and not message.is_deleted:
                     message.is_deleted = True
 
         db.session.commit()
+        enqueue_asset_cleanup(cleanup_assets)
         _audit(
             "moderation_resolve", current_user, report_type=report_type, report_id=report_id,
             action=action_taken, content_id=related_id, warning_id=warning.id if warning else None,
