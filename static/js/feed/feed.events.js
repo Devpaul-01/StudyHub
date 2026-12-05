@@ -1226,7 +1226,7 @@ function setupPostTags() {
 export async function handleCreatePost(event, triggerTarget) {
   event.preventDefault();
   const memberIds = [];
-  
+
   const postTitle = document.getElementById("post-title")?.value || '';
   const postContent = document.getElementById("post-content")?.value;
   const postTags = feedState.getPostTags();
@@ -1237,7 +1237,7 @@ export async function handleCreatePost(event, triggerTarget) {
   if (memberId) {
     memberIds.push(memberId);
   }
-  
+
   if (!postContent || !postContent.trim()) {
     showToast("Please enter post content", "warning");
     return;
@@ -1316,8 +1316,11 @@ export async function handleCreatePost(event, triggerTarget) {
       if (previewArea) previewArea.innerHTML = "";
       
       const currentFilter = feedState.getCurrentFilter();
-      const { posts } = await feedApi.loadPostsByFilter(currentFilter);
+      const { posts, nextCursor, hasMore } = await feedApi.loadPostsByFilter(currentFilter);
       feedState.setPosts(currentFilter, posts);
+      // The reload replaced the list with page 1, so the stored cursor must
+      // be reset too or infinite scroll would continue from a stale page.
+      feedState.setPaginationState(currentFilter, { nextCursor, hasMore, loading: false });
       await renderFeed(currentFilter);
     } else {
       showToast(response?.message || "Failed to create post", 'error');
