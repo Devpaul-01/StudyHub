@@ -413,60 +413,102 @@ def update_thread(current_user, thread_id):
 @limiter.limit(RateLimitTier.WRITE_HEAVY, key_func=user_or_ip_key)
 @token_required
 def delete_thread(current_user, thread_id):
-    """Delete thread (creator only). Cascade deletes all members, messages, requests."""
+    """
+    Delete a thread (creator only).
+
+    TH-24 / TH-20: rows are removed with set-based DELETEs (no per-message ORM
+    cascade loading), everything happens in ONE transaction, and notifications,
+    the realtime broadcast, room closing and file removal only run AFTER the
+    commit - a failed delete can no longer tell members that the thread is gone.
+    """
     try:
+        from sqlalchemy import select
+        from models import (
+            Mention, ThreadJoinRequest, ThreadMeetingNote, ThreadMessage,
+            ThreadMessageAttachment, ThreadMessageReaction,
+            ThreadMessageReadReceipt, ThreadUpload,
+        )
+
         thread = Thread.query.get(thread_id)
         if not thread:
             return error_response("Thread not found", 404)
         if thread.creator_id != current_user.id:
             return error_response("Only creator can delete thread", 403)
 
-        members = ThreadMember.query.filter_by(thread_id=thread_id).all()
-        for member in members:
-            if member.student_id != current_user.id:
-                # AUDIT ENG-3 FIX: migrated off a direct Notification(...)
-                # construction to notification_service.notify() — same
-                # fields, same values, unchanged behavior otherwise.
-                # notification_service.notify() has no FK relationship to
-                # Thread (Notification.related_id/related_type is a loose
-                # polymorphic pointer, not an actual foreign key), so the
-                # db.session.delete(thread) a few lines below cannot
-                # cascade into or otherwise disturb these — confirmed
-                # before migrating, since this function relies on that
-                # ordering (notify before delete) already.
+        title = thread.title
+        other_member_ids = [
+            row[0] for row in db.session.query(ThreadMember.student_id)
+            .filter(ThreadMember.thread_id == thread_id,
+                    ThreadMember.student_id != current_user.id).all()
+        ]
+        # Registered files, captured before the rows disappear.
+        file_refs = [
+            {"cloudinary_public_id": u.public_id,
+             "type": u.resource_type if u.resource_type in ("image", "video") else "file"}
+            for u in ThreadUpload.query.filter_by(thread_id=thread_id).all()
+        ]
+
+        msg_ids = select(ThreadMessage.id).where(ThreadMessage.thread_id == thread_id)
+        ThreadMessageReaction.query.filter(
+            ThreadMessageReaction.message_id.in_(msg_ids)).delete(synchronize_session=False)
+        ThreadMessageAttachment.query.filter(
+            ThreadMessageAttachment.message_id.in_(msg_ids)).delete(synchronize_session=False)
+        ThreadMessageReadReceipt.query.filter(
+            ThreadMessageReadReceipt.message_id.in_(msg_ids)).delete(synchronize_session=False)
+        Mention.query.filter(
+            Mention.mentioned_in_type == "thread_message",
+            Mention.mentioned_in_id.in_(msg_ids),
+        ).delete(synchronize_session=False)
+        ThreadMessage.query.filter_by(thread_id=thread_id).delete(synchronize_session=False)
+        ThreadJoinRequest.query.filter_by(thread_id=thread_id).delete(synchronize_session=False)
+        ThreadMeetingNote.query.filter_by(thread_id=thread_id).delete(synchronize_session=False)
+        ThreadUpload.query.filter_by(thread_id=thread_id).delete(synchronize_session=False)
+        ThreadMember.query.filter_by(thread_id=thread_id).delete(synchronize_session=False)
+        Thread.query.filter_by(id=thread_id).delete(synchronize_session=False)
+        # The row is gone after the bulk DELETE: detach the stale ORM instance so
+        # the commit does not try to refresh it.
+        db.session.expunge(thread)
+        db.session.commit()
+
+        # ---- everything below is best effort: the delete is already durable ----
+        try:
+            for member_id in other_member_ids:
                 notification_service.notify(
-                    user_id=member.student_id,
+                    user_id=member_id,
                     title="Thread deleted",
-                    body=f'The thread "{thread.title}" has been deleted',
+                    body=f'The thread "{title}" has been deleted',
                     notification_type="thread_deleted",
                     related_type="thread",
                     related_id=thread_id,
                 )
+            db.session.commit()
+        except Exception as notify_err:  # noqa: BLE001
+            db.session.rollback()
+            current_app.logger.warning(f"[THREAD_DELETE_NOTIFY_FAILED] {notify_err!r}")
 
-        # FIX: broadcast BEFORE delete so WS manager can still find the room
         try:
             from services.websocket_threads import thread_ws_manager
             thread_ws_manager.broadcast_to_thread(thread_id, "thread_deleted", {
                 "thread_id": thread_id,
-                "title":     thread.title,
+                "title":     title,
             })
-        except Exception:
-            pass
-
-        db.session.delete(thread)
-        db.session.commit()
-
-        # TH-02: the room outlives the thread unless it is closed explicitly.
-        try:
-            from services.websocket_threads import thread_ws_manager
+            # TH-02: the room outlives the thread unless it is closed.
             thread_ws_manager.revoke_thread_access(thread_id, None, reason="deleted")
-        except Exception:  # noqa: BLE001 - realtime is best effort after commit
+        except Exception:  # noqa: BLE001
             pass
+
+        try:
+            from services.direct_message_service import destroy_attachment
+            for ref in file_refs:
+                destroy_attachment(ref)
+        except Exception:  # noqa: BLE001
+            pass
+
         return success_response("Thread deleted successfully")
 
     except Exception as e:
         db.session.rollback()
-        current_app.logger.error(f"Delete thread error: {str(e)}")
+        current_app.logger.error(f"Delete thread error: {str(e)}", exc_info=True)
         return error_response("Failed to delete thread")
 
 

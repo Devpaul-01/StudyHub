@@ -987,3 +987,67 @@ class TestAttachmentRegistry:
         assert clean_filename("C:\\dir\\file.txt") == "file.txt"
         assert clean_filename(None) == "file"
         assert len(clean_filename("x" * 400)) == 255
+
+
+class TestDeleteThread:
+    """TH-24 / TH-20: one transaction, side effects only after the commit."""
+
+    def _populate(self, make_user, make_thread, make_thread_member, make_thread_message):
+        from models import ThreadMessageReaction, ThreadJoinRequest, ThreadMeetingNote, db
+        creator, member, applicant = make_user(), make_user(), make_user()
+        t = _thread(make_thread, make_thread_member, creator, member_count=2)
+        make_thread_member(t, member)
+        m1 = make_thread_message(t, member, text_content="hello")
+        m2 = make_thread_message(t, creator, text_content="reply")
+        m2.reply_to_id = m1.id
+        db.session.add(ThreadMessageReaction(message_id=m1.id, user_id=creator.id, emoji="👍"))
+        db.session.add(ThreadJoinRequest(thread_id=t.id, requester_id=applicant.id, status="pending"))
+        db.session.flush()
+        return creator, member, t
+
+    def test_delete_removes_everything_and_notifies_members_after_commit(
+        self, client, db_session, make_user, make_thread, make_thread_member,
+        make_thread_message, auth_headers, csrf_headers, monkeypatch,
+    ):
+        from models import (Thread, ThreadMember, ThreadMessage, ThreadMessageReaction,
+                            ThreadJoinRequest, Notification)
+        creator, member, t = self._populate(make_user, make_thread, make_thread_member, make_thread_message)
+        tid = t.id
+        db_session.commit()
+        resp = client.delete(f"{B}/{tid}", headers=_hdr(client, auth_headers, csrf_headers, creator))
+        assert resp.status_code == 200
+        assert Thread.query.get(tid) is None
+        for model in (ThreadMember, ThreadMessage, ThreadJoinRequest):
+            assert model.query.filter_by(thread_id=tid).count() == 0
+        assert ThreadMessageReaction.query.count() == 0
+        notes = Notification.query.filter_by(user_id=member.id, notification_type="thread_deleted").all()
+        assert len(notes) == 1
+
+    def test_failed_delete_notifies_nobody_and_broadcasts_nothing(
+        self, client, db_session, make_user, make_thread, make_thread_member,
+        make_thread_message, auth_headers, csrf_headers, monkeypatch,
+    ):
+        from models import Thread, Notification, ThreadMessage, db
+        from services.websocket_threads import thread_ws_manager as mgr
+        creator, member, t = self._populate(make_user, make_thread, make_thread_member, make_thread_message)
+        tid = t.id
+        db_session.commit()
+        events = []
+        monkeypatch.setattr(mgr, "broadcast_to_thread", lambda *a, **k: events.append(a))
+        monkeypatch.setattr(mgr, "revoke_thread_access", lambda *a, **k: events.append(a))
+
+        real_commit = db.session.commit
+        state = {"n": 0}
+
+        def failing_commit():
+            state["n"] += 1
+            raise RuntimeError("db went away")
+
+        monkeypatch.setattr(db.session, "commit", failing_commit)
+        resp = client.delete(f"{B}/{tid}", headers=_hdr(client, auth_headers, csrf_headers, creator))
+        monkeypatch.setattr(db.session, "commit", real_commit)
+        assert resp.status_code == 400
+        assert events == []
+        assert Thread.query.get(tid) is not None
+        assert ThreadMessage.query.filter_by(thread_id=tid).count() == 2
+        assert Notification.query.filter_by(notification_type="thread_deleted").count() == 0
