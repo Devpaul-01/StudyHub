@@ -43,6 +43,7 @@ from routes.student.helpers import (
 )
 
 from services.counter_service import bump
+from services.thread_service import create_thread_for_post
 from services.post_validation import (
     clean_title, clean_text, clean_post_type, clean_department,
     clean_tags, clean_resources, clean_thread_settings, clean_bool,
@@ -1161,15 +1162,7 @@ def create_post(current_user):
         
         # Create thread if enabled
         if thread_enabled:
-            thread = Thread(
-                creator_id=current_user.id,
-                post_id=new_post.id,
-                title=thread_settings["title"] or title,
-                description=thread_settings["description"] or "Study Discussion",
-                max_members=thread_settings["max_members"],
-                requires_approval=thread_settings["requires_approval"]
-            )
-            db.session.add(thread)
+            create_thread_for_post(new_post, current_user.id, thread_settings)
         
         
         # Detect mentions
@@ -1442,8 +1435,12 @@ def edit_post(current_user, post_id):
         
         # Update thread enabled (only if no threads exist yet)
         if "thread_enabled" in data:
-            if post.threads.count() == 0:  # No threads created yet
-                post.thread_enabled = bool(data["thread_enabled"])
+            enable = clean_bool(data["thread_enabled"], "thread_enabled")
+            if post.threads.count() == 0:  # No thread exists yet
+                if enable:
+                    # Enabling creates the thread (same rules as create_post)
+                    create_thread_for_post(post, current_user.id, clean_thread_settings(data))
+                post.thread_enabled = enable
                 changes.append("thread_enabled")
         
         if changes:
