@@ -1802,6 +1802,33 @@ class UserWarning(db.Model):
         return f"<Warning: User {self.user_id} - {self.severity} [{self.reason}]>"
 
 
+class ThreadUpload(db.Model):
+    """A file uploaded through /threads/<id>/messages/upload.
+
+    Tracked server-side so that (a) a thread message can only attach files its
+    sender actually uploaded to THAT thread - the stored attachment fields come
+    from this row, never from the client (TH-19), and (b) uploads that were
+    never attached to a message (and files of deleted messages/threads) can be
+    removed from storage.
+    """
+    __tablename__ = "thread_uploads"
+
+    id            = db.Column(db.Integer, primary_key=True)
+    user_id       = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
+    thread_id     = db.Column(db.Integer, db.ForeignKey("threads.id", ondelete="CASCADE"), nullable=False, index=True)
+    public_id     = db.Column(db.String(255), nullable=False, unique=True)
+    resource_type = db.Column(db.String(20), nullable=False)    # cloudinary kind: image|video|raw
+    url           = db.Column(db.String(2048), nullable=False)
+    filename      = db.Column(db.String(255))
+    category      = db.Column(db.String(20))                    # image|video|document (attachment_type)
+    size          = db.Column(db.Integer)
+    created_at    = db.Column(db.DateTime, default=datetime.datetime.utcnow, nullable=False, index=True)
+    attached_at   = db.Column(db.DateTime, index=True)          # NULL until used by a message
+
+    def __repr__(self):
+        return f"<ThreadUpload {self.id} user={self.user_id} thread={self.thread_id}>"
+
+
 class MessageUpload(db.Model):
     """A file uploaded through /messages/resources/upload.
 
