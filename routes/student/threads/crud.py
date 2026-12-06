@@ -59,11 +59,12 @@ def threads_page(current_user):
 
 def _created_response(current_user, created, message, standalone):
     """Shared success path for both creation endpoints (commit + notify)."""
-    from services.thread_service import notify_added_members
+    from services.thread_service import invalidate_department_stats, notify_added_members
 
     thread = created.thread
     db.session.commit()
     notify_added_members(current_user, created)
+    invalidate_department_stats()
 
     record_live_activity(
         current_user.id,
@@ -284,6 +285,8 @@ def close_thread(current_user, thread_id):
 
         thread.is_open = False
         db.session.commit()
+        from services.thread_service import invalidate_department_stats
+        invalidate_department_stats()
         return success_response("Thread closed - no more join requests will be accepted")
 
     except Exception as e:
@@ -307,6 +310,8 @@ def reopen_thread(current_user, thread_id):
 
         thread.is_open = True
         db.session.commit()
+        from services.thread_service import invalidate_department_stats
+        invalidate_department_stats()
         return success_response("Thread reopened - now accepting join requests")
 
     except Exception as e:
@@ -394,7 +399,6 @@ def update_thread(current_user, thread_id):
                 memberships = ThreadMember.query.filter_by(thread_id=thread_id).all()
                 for m in memberships:
                     thread_ws_manager.notify_user(m.student_id, "thread_updated", update_payload)
-                thread_ws_manager.broadcast_to_thread(thread_id, "thread_updated", update_payload)
             except Exception as ws_err:
                 current_app.logger.warning(
                     f"[UPDATE_THREAD_WS_FAILED] thread_id={thread_id} error={ws_err!r}"
@@ -467,6 +471,9 @@ def delete_thread(current_user, thread_id):
         # the commit does not try to refresh it.
         db.session.expunge(thread)
         db.session.commit()
+
+        from services.thread_service import invalidate_department_stats
+        invalidate_department_stats()
 
         # ---- everything below is best effort: the delete is already durable ----
         try:
@@ -558,7 +565,7 @@ def upload_thread_avatar(current_user, thread_id):
         except ValidationError as e:
             return error_response(str(e))
 
-        folder, filename = FilenameService.get_avatar_path(
+        _unused_folder, filename = FilenameService.get_avatar_path(
             f"thread_{thread_id}", file.filename
         )
         folder = "threads/avatars"
@@ -569,8 +576,14 @@ def upload_thread_avatar(current_user, thread_id):
         if not result["success"]:
             return error_response("Avatar upload failed")
 
-        thread.avatar = result["url"]
+        previous_avatar = thread.avatar
+        thread.avatar   = result["url"]
         db.session.commit()
+
+        # TH-24: the replaced avatar would otherwise stay in storage forever.
+        if previous_avatar and previous_avatar != result["url"]:
+            from services.thread_uploads import delete_stored_file
+            delete_stored_file(previous_avatar)
 
         # Issue 6: Broadcast avatar change to all member personal rooms
         try:
@@ -586,9 +599,10 @@ def upload_thread_avatar(current_user, thread_id):
                 "requires_approval": None,
             }
             memberships = ThreadMember.query.filter_by(thread_id=thread_id).all()
+            # One delivery per member (personal room). The extra room broadcast
+            # delivered the same event twice to members viewing the thread.
             for m in memberships:
                 thread_ws_manager.notify_user(m.student_id, "thread_updated", avatar_payload)
-            thread_ws_manager.broadcast_to_thread(thread_id, "thread_updated", avatar_payload)
         except Exception as ws_err:
             current_app.logger.warning(
                 f"[AVATAR_UPLOAD_WS_FAILED] thread_id={thread_id} error={ws_err!r}"

@@ -76,14 +76,13 @@ export function initThreadWebSocket(socket, threadId) {
     setUserActiveThread(threadState.currentUser.id, threadId);
   }
 
-  socket.emit(THREAD_WS.JOIN_ROOM, { token, thread_id: threadId });
+  socket.emit(THREAD_WS.JOIN_ROOM, { thread_id: threadId });
 }
 
 export function disconnectThreadWebSocket(threadId) {
   if (!_socket) return;
 
-  const token = api.getToken();
-  _socket.emit(THREAD_WS.LEAVE_ROOM, { token, thread_id: threadId });
+  _socket.emit(THREAD_WS.LEAVE_ROOM, { thread_id: threadId });
 
   for (const [event, handler] of Object.entries(_threadHandlers)) {
     _socket.off(event, handler);
@@ -122,7 +121,6 @@ export function sendMessage(payload) {
 
   const clientTempId = `tmp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const { currentUser, activeThreadId } = threadState;
-  const token = api.getToken();
 
   const optimistic = _buildOptimistic(payload, clientTempId, currentUser, activeThreadId);
   addPendingMessage(optimistic);
@@ -133,7 +131,6 @@ export function sendMessage(payload) {
 
   _armAckTimeout(clientTempId);
   _socket.emit(THREAD_WS.SEND, {
-    token,
     thread_id:       activeThreadId,
     text_content:    payload.text_content    ?? '',
     client_temp_id:  clientTempId,
@@ -174,7 +171,6 @@ export function resendMessage(msg) {
   threadState.pendingMessages.set?.(msg.client_temp_id, msg);
   _armAckTimeout(msg.client_temp_id);
   _socket.emit(THREAD_WS.SEND, {
-    token:           api.getToken(),
     thread_id:       msg.thread_id ?? threadState.activeThreadId,
     text_content:    msg.text_content ?? '',
     client_temp_id:  msg.client_temp_id,
@@ -190,21 +186,20 @@ export function resendMessage(msg) {
 
 export function emitTypingStart(threadId) {
   threadState.typingThreadId = threadId;
-  _socket?.emit(THREAD_WS.TYPING_START, { token: api.getToken(), thread_id: threadId });
+  _socket?.emit(THREAD_WS.TYPING_START, { thread_id: threadId });
 }
 
 export function emitTypingStop(threadId) {
-  _socket?.emit(THREAD_WS.TYPING_STOP, { token: api.getToken(), thread_id: threadId });
+  _socket?.emit(THREAD_WS.TYPING_STOP, { thread_id: threadId });
   threadState.typingThreadId = null;
 }
 
 export function emitMarkRead(threadId) {
-  _socket?.emit(THREAD_WS.MARK_READ, { token: api.getToken(), thread_id: threadId });
+  _socket?.emit(THREAD_WS.MARK_READ, { thread_id: threadId });
 }
 
 export function emitDelivered(messageId) {
   _socket?.emit(THREAD_WS.MESSAGE_DELIVERED, {
-    token:      api.getToken(),
     message_id: messageId,
   });
 }
@@ -595,7 +590,7 @@ function _registerThreadHandlers(socket, threadId, token) {
   // catch up on anything sent in the gap.
   _threadHandlers[THREAD_WS.ROOM_RESYNC] = (data) => {
     if (data.thread_id !== threadId) return;
-    socket.emit(THREAD_WS.JOIN_ROOM, { token: api.getToken(), thread_id: threadId });
+    socket.emit(THREAD_WS.JOIN_ROOM, { thread_id: threadId });
     import('./thread.events.js')
       .then((m) => m.handleCatchUpMessages?.(threadId))
       .catch(() => {});

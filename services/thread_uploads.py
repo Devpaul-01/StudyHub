@@ -155,3 +155,37 @@ def message_attachment_urls(message_ids: list[int]) -> list[str]:
             ThreadMessage.id.in_(message_ids), ThreadMessage.attachment_url.isnot(None)).all()
     )
     return list(urls)
+
+
+_CLOUDINARY_URL_RE = re.compile(
+    r"^https://res\.cloudinary\.com/[^/]+/(image|video|raw)/upload/(?:v\d+/)?(.+)$"
+)
+
+
+def cloudinary_ref_from_url(url: str | None) -> dict | None:
+    """
+    Turn a stored Cloudinary delivery URL back into the reference
+    destroy_attachment() expects. Image/video public ids have no extension;
+    raw ids keep it. Returns None for anything that is not a Cloudinary URL.
+    """
+    if not isinstance(url, str):
+        return None
+    m = _CLOUDINARY_URL_RE.match(url)
+    if not m:
+        return None
+    kind, path = m.group(1), m.group(2)
+    if kind != "raw":
+        path = re.sub(r"\.[A-Za-z0-9]+$", "", path)
+    return {"cloudinary_public_id": path, "type": kind if kind in ("image", "video") else "file"}
+
+
+def delete_stored_file(url: str | None) -> None:
+    """Best-effort removal of a replaced/unused file (e.g. the previous thread avatar)."""
+    ref = cloudinary_ref_from_url(url)
+    if not ref:
+        return
+    try:
+        from services.direct_message_service import destroy_attachment
+        destroy_attachment(ref)
+    except Exception:  # noqa: BLE001
+        pass

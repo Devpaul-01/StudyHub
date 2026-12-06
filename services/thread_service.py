@@ -309,3 +309,16 @@ def notify_added_members(creator: User, created: CreatedThread) -> None:
         db.session.commit()
     except Exception:  # noqa: BLE001 - notifications are best effort
         db.session.rollback()
+
+
+def invalidate_department_stats() -> None:
+    """Drop the cached department statistics (thread counts per department).
+
+    The aggregate is cached for 30 minutes; creating, deleting, closing or
+    reopening a thread changes it, so those paths clear it (TH-26). Best effort.
+    """
+    try:
+        from services import cache_service
+        cache_service.delete("sh:1:thread:dept_stats")
+    except Exception:  # noqa: BLE001
+        pass

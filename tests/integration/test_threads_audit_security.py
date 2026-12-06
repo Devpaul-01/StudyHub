@@ -1431,3 +1431,57 @@ class TestSearchAndBatching:
         for bad in ("-1", "0", "abc"):
             assert client.get(f"{B}/{t.id}/messages/search?q=hi&limit={bad}",
                               headers=auth_headers(u)).status_code == 200
+
+
+class TestCleanupAndContracts:
+    """TH-24 / TH-25 / TH-26 / TH-30."""
+
+    def test_cloudinary_url_to_reference(self):
+        from services.thread_uploads import cloudinary_ref_from_url as ref
+        assert ref("https://res.cloudinary.com/demo/image/upload/v1699/threads/avatars/a_1.png") == \
+            {"cloudinary_public_id": "threads/avatars/a_1", "type": "image"}
+        assert ref("https://res.cloudinary.com/demo/raw/upload/v12/threads/2026/doc.pdf") == \
+            {"cloudinary_public_id": "threads/2026/doc.pdf", "type": "file"}
+        assert ref("https://attacker.example/image/upload/x.png") is None
+        assert ref(None) is None
+
+    def test_ai_personality_is_part_of_the_message_payload(
+        self, client, db_session, make_user, make_thread, make_thread_member,
+        make_thread_message, auth_headers,
+    ):
+        from models import db
+        u = make_user()
+        t = _thread(make_thread, make_thread_member, u)
+        m = make_thread_message(t, u, text_content="ai text")
+        m.is_ai_response = True
+        m.ai_personality = "coder"
+        db.session.commit()
+        msgs = client.get(f"{B}/{t.id}/messages", headers=auth_headers(u)).get_json()["data"]["messages"]
+        assert msgs[0]["ai_personality"] == "coder"
+
+    def test_payload_summary_never_contains_credentials(self):
+        from services.websocket_threads import _summarize_payload
+        out = _summarize_payload({"token": "eyJhbGciOiJIUzI1NiJ9.secret", "thread_id": 4})
+        assert "eyJ" not in out and "<redacted>" in out and "thread_id=4" in out
+
+    def test_replacing_the_avatar_deletes_the_old_file(self, monkeypatch):
+        from services import thread_uploads
+        removed = []
+        monkeypatch.setattr("services.direct_message_service.destroy_attachment",
+                            lambda ref: removed.append(ref) or True)
+        thread_uploads.delete_stored_file("https://res.cloudinary.com/d/image/upload/v1/threads/avatars/old.png")
+        thread_uploads.delete_stored_file("https://not-cloudinary.example/x.png")
+        assert removed == [{"cloudinary_public_id": "threads/avatars/old", "type": "image"}]
+
+    def test_department_stats_cache_is_invalidated_on_create_close_reopen_delete(
+        self, client, db_session, make_user, auth_headers, csrf_headers, monkeypatch,
+    ):
+        cleared = []
+        monkeypatch.setattr("services.cache_service.delete", lambda key: cleared.append(key))
+        u = make_user()
+        h = lambda: _hdr(client, auth_headers, csrf_headers, u)
+        tid = client.post(f"{B}/create", json={"title": "Cache group"}, headers=h()).get_json()["data"]["thread"]["id"]
+        client.post(f"{B}/{tid}/close", headers=h())
+        client.post(f"{B}/{tid}/reopen", headers=h())
+        client.delete(f"{B}/{tid}", headers=h())
+        assert cleared.count("sh:1:thread:dept_stats") == 4

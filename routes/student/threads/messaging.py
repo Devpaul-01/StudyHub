@@ -167,6 +167,7 @@ def get_thread_messages(current_user, thread_id):
                 "is_edited":       msg.is_edited,
                 "is_pinned":       msg.is_pinned,
                 "is_ai_response":  msg.is_ai_response,
+                "ai_personality":  msg.ai_personality,
                 "reply_to":        reply_preview,
                 "reply_to_id":     msg.reply_to_id,
                 # Issue 1: attachments array (new) with legacy fallback

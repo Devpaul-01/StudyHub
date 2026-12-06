@@ -364,6 +364,7 @@ def _build_message_payload(msg: "ThreadMessage", sender: "User") -> dict:
             "avatar":   sender.avatar
         },
         "is_ai_response":  msg.is_ai_response,
+        "ai_personality":  msg.ai_personality,
         "is_edited":       msg.is_edited,
         "is_pinned":       msg.is_pinned,
         "reply_to":        reply_preview,

@@ -307,7 +307,9 @@ def _summarize_payload(data: dict, max_text: int = 80) -> str:
         return "{}"
     parts = []
     for key, val in data.items():
-        if key in ("attachment_url", "attachment_data"):
+        if key in ("token", "password", "authorization", "access_token", "refresh_token"):
+            parts.append(f"{key}=<redacted>")            # TH-30: never log credentials
+        elif key in ("attachment_url", "attachment_data"):
             parts.append(f"{key}={'<present>' if val else 'None'}")
         elif key in ("text_content", "question") and isinstance(val, str):
             preview = val[:max_text].replace("\n", " ")
@@ -744,6 +746,8 @@ class ThreadWebSocketManager:
                 "avatar":   bot_user.avatar
             },
             "is_ai_response":  True,
+            "ai_personality":  msg.ai_personality,      # TH-25: the client renders the persona label
+            "reply_to_id":     msg.reply_to_id,
             "is_edited":       False,
             "is_pinned":       False,
             "reply_to":        None,
