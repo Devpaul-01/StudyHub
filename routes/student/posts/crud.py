@@ -1104,9 +1104,20 @@ def report_post(current_user, post_id):
         if not post:
             return error_response("Post not found", 404)
         
+        if post.student_id == current_user.id:
+            return error_response("You can't report your own post", 400)
+
         data = request.get_json(silent=True) or {}
-        reason = (data.get("reason") or "").strip()
-        description = (data.get("description") or "").strip()
+        if not isinstance(data, dict):
+            return error_response("Request body must be a JSON object")
+        reason = data.get("reason") or ""
+        description = data.get("description") or ""
+        if not isinstance(reason, str) or not isinstance(description, str):
+            return error_response("reason and description must be strings")
+        reason = reason.strip()
+        description = description.strip()
+        if len(description) > 2000:
+            return error_response("Description too long (maximum 2000 characters)")
         
         valid_reasons = ["spam", "harassment", "inappropriate", "misinformation", "other"]
         if reason not in valid_reasons:
