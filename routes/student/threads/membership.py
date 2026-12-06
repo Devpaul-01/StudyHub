@@ -168,6 +168,11 @@ def remove_member(current_user, thread_id, user_id):
         if not member:
             return error_response("User is not a member", 404)
 
+        # TH-27: moderators manage regular members; only the creator may remove
+        # another moderator.
+        if member.role == "moderator" and current_membership.role != "creator":
+            return error_response("Only the creator can remove a moderator", 403)
+
         db.session.delete(member)
         # TH-04: remember the removal. A removed user can ask to rejoin, but
         # always needs a moderator's approval (even if the thread is open).
@@ -251,9 +256,10 @@ def get_thread_members(current_user, thread_id):
 
         members      = ThreadMember.query.filter_by(thread_id=thread_id).all()
         members_data = []
+        users_by_id  = _users_by_id(m.student_id for m in members)      # one query (TH-23)
 
         for m in members:
-            user = User.query.get(m.student_id)
+            user = users_by_id.get(m.student_id)
             if not user:
                 continue
             online = bool(
@@ -292,18 +298,25 @@ def get_thread_members(current_user, thread_id):
 def get_pending_requests(current_user):
     """Get all pending join requests for threads you created."""
     try:
-        created_threads = Thread.query.filter_by(creator_id=current_user.id).all()
-        thread_ids      = [t.id for t in created_threads]
+        # TH-27: moderators approve requests too, so they must be able to see them.
+        managed_ids = [
+            row[0] for row in db.session.query(ThreadMember.thread_id).filter(
+                ThreadMember.student_id == current_user.id,
+                ThreadMember.role.in_(("creator", "moderator")),
+            ).all()
+        ]
+        threads_by_id = {t.id: t for t in Thread.query.filter(Thread.id.in_(managed_ids)).all()} if managed_ids else {}
 
         requests = ThreadJoinRequest.query.filter(
-            ThreadJoinRequest.thread_id.in_(thread_ids),
+            ThreadJoinRequest.thread_id.in_(managed_ids or [0]),
             ThreadJoinRequest.status == "pending"
-        ).all()
+        ).order_by(ThreadJoinRequest.requested_at.desc()).limit(200).all()
+        requesters_by_id = _users_by_id(r.requester_id for r in requests)      # TH-23
 
         requests_data = []
         for req in requests:
-            thread    = Thread.query.get(req.thread_id)
-            requester = User.query.get(req.requester_id)
+            thread    = threads_by_id.get(req.thread_id)
+            requester = requesters_by_id.get(req.requester_id)
             if thread and requester:
                 requests_data.append({
                     "request_id": req.id,
@@ -344,8 +357,10 @@ def get_my_join_requests(current_user):
         ).all()
 
         requests_data = []
+        threads_by_id = {t.id: t for t in Thread.query.filter(
+            Thread.id.in_([r.thread_id for r in requests])).all()} if requests else {}
         for req in requests:
-            thread = Thread.query.get(req.thread_id)
+            thread = threads_by_id.get(req.thread_id)
             if thread:
                 requests_data.append({
                     "request_id": req.id,
@@ -373,6 +388,67 @@ def get_my_join_requests(current_user):
 # MEMBER ROLE MANAGEMENT
 # ============================================================================
 
+@threads_membership_bp.route("/threads/<int:thread_id>/transfer-ownership", methods=["POST"])
+@limiter.limit(RateLimitTier.WRITE_HEAVY, key_func=user_or_ip_key)
+@token_required
+def transfer_thread_ownership(current_user, thread_id):
+    """
+    Hand the thread to another member (creator only; TH-27). The creator could
+    previously neither leave nor give the thread away - only delete it. The new
+    owner becomes `creator`, the previous owner a `moderator`.
+    """
+    try:
+        data = request.get_json(silent=True)
+        data = data if isinstance(data, dict) else {}
+        try:
+            new_owner_id = int(data.get("user_id"))
+        except (TypeError, ValueError):
+            return error_response("user_id is required")
+
+        thread = Thread.query.get(thread_id)
+        if not thread:
+            return error_response("Thread not found", 404)
+        if thread.creator_id != current_user.id:
+            return error_response("Only the creator can transfer ownership", 403)
+        if new_owner_id == current_user.id:
+            return error_response("You already own this thread")
+
+        target = ThreadMember.query.filter_by(thread_id=thread_id, student_id=new_owner_id).first()
+        if not target:
+            return error_response("The new owner must be a member of the thread", 404)
+        current = ThreadMember.query.filter_by(thread_id=thread_id, student_id=current_user.id).first()
+
+        target.role       = "creator"
+        thread.creator_id = new_owner_id
+        if current:
+            current.role = "moderator"
+        db.session.commit()
+
+        _send_notifications([dict(
+            user_id=new_owner_id,
+            title="You now own a thread",
+            body=f'{current_user.name} made you the owner of "{thread.title}"',
+            notification_type="thread_ownership_transferred",
+            related_type="thread",
+            related_id=thread_id,
+        )])
+        try:
+            from services.websocket_threads import thread_ws_manager
+            thread_ws_manager.broadcast_to_thread(thread_id, "thread_member_role_updated", {
+                "thread_id": thread_id, "user_id": new_owner_id, "role": "creator",
+            })
+            thread_ws_manager.broadcast_to_thread(thread_id, "thread_member_role_updated", {
+                "thread_id": thread_id, "user_id": current_user.id, "role": "moderator",
+            })
+        except Exception:  # noqa: BLE001
+            pass
+        return success_response("Ownership transferred")
+    except Exception as e:
+        db.session.rollback()
+        current_app.logger.error(f"Transfer ownership error: {e}", exc_info=True)
+        return error_response("Failed to transfer ownership")
+
+
 @threads_membership_bp.route("/threads/<int:thread_id>/members/<int:user_id>/role", methods=["PATCH"])
 @limiter.limit(RateLimitTier.WRITE_HEAVY, key_func=user_or_ip_key)
 @token_required
@@ -391,8 +467,9 @@ def update_member_role(current_user, thread_id, user_id):
         if member.role == "creator":
             return error_response("Cannot change creator role", 403)
 
-        data     = request.get_json()
-        new_role = data.get("role", "").strip().lower()
+        data     = request.get_json(silent=True)
+        data     = data if isinstance(data, dict) else {}
+        new_role = str(data.get("role") or "").strip().lower()
         if new_role not in ["member", "moderator"]:
             return error_response("Role must be 'member' or 'moderator'")
         if member.role == new_role:
@@ -400,6 +477,13 @@ def update_member_role(current_user, thread_id, user_id):
 
         member.role = new_role
         db.session.commit()
+        try:
+            from services.websocket_threads import thread_ws_manager
+            thread_ws_manager.broadcast_to_thread(thread_id, "thread_member_role_updated", {
+                "thread_id": thread_id, "user_id": user_id, "role": new_role,
+            })
+        except Exception:  # noqa: BLE001 - realtime is best effort after commit
+            pass
 
         user = User.query.get(user_id)
         if user:
@@ -452,6 +536,14 @@ def cancel_join_request(current_user, request_id):
         db.session.rollback()
         current_app.logger.error(f"Cancel request error: {str(e)}")
         return error_response("Failed to cancel request")
+
+
+def _users_by_id(ids) -> dict:
+    """One query for a set of user ids (replaces per-row User.query.get, TH-23)."""
+    wanted = {i for i in ids if i}
+    if not wanted:
+        return {}
+    return {u.id: u for u in User.query.filter(User.id.in_(wanted)).all()}
 
 
 def _send_notifications(specs: list) -> None:
@@ -632,15 +724,21 @@ def request_join_thread(current_user, resource_id):
             db.session.commit()
             # Notify after the commit so a failed commit never produces a
             # notification for a request that does not exist (TH-20).
-            notification_service.notify(
-                user_id=thread.creator_id,
+            # TH-27: moderators can approve requests, so they are told too.
+            manager_ids = {thread.creator_id} | {
+                row[0] for row in db.session.query(ThreadMember.student_id).filter(
+                    ThreadMember.thread_id == thread_id,
+                    ThreadMember.role == "moderator",
+                ).limit(10).all()
+            }
+            _send_notifications([dict(
+                user_id=manager_id,
                 title=f"{current_user.name} wants to join your thread",
                 body=f'Thread: "{thread.title}"',
                 notification_type="thread_join_request",
                 related_type="thread",
                 related_id=thread_id,
-            )
-            db.session.commit()
+            ) for manager_id in manager_ids])
             return success_response(
                 "Join request sent",
                 data={"request_id": join_request.id, "joined": False},
@@ -865,15 +963,19 @@ def invite_to_thread(current_user, thread_id, user_id):
         if thread.member_count >= thread.max_members:
             return error_response("Thread is full", 403)
 
+        if not thread.is_open:
+            return error_response("This thread is closed", 403)
+
         invited_user = User.query.get(user_id)
-        if not invited_user:
+        if not invited_user or invited_user.status != "approved":
             return error_response("User not found", 404)
 
         if ThreadMember.query.filter_by(thread_id=thread_id, student_id=user_id).first():
             return error_response("User is already a member", 409)
 
-        data           = request.get_json(silent=True) or {}
-        invite_message = data.get("message", "").strip()
+        data           = request.get_json(silent=True)
+        data           = data if isinstance(data, dict) else {}
+        invite_message = str(data.get("message") or "").strip()[:_MAX_JOIN_MESSAGE_LEN]
         msg_text       = f"[INVITE] {invite_message}" if invite_message else "[INVITED]"
 
         existing = ThreadJoinRequest.query.filter_by(
@@ -943,10 +1045,13 @@ def get_my_invites(current_user):
         ).all()
 
         invites_data = []
+        threads_by_id = {t.id: t for t in Thread.query.filter(
+            Thread.id.in_([i.thread_id for i in invites])).all()} if invites else {}
+        inviters_by_id = _users_by_id(i.reviewed_by for i in invites if i.reviewed_by)
         for invite in invites:
-            thread = Thread.query.get(invite.thread_id)
+            thread = threads_by_id.get(invite.thread_id)
             if thread:
-                inviter = User.query.get(invite.reviewed_by) if invite.reviewed_by else None
+                inviter = inviters_by_id.get(invite.reviewed_by) if invite.reviewed_by else None
                 invites_data.append({
                     "invite_id": invite.id,
                     "thread": {

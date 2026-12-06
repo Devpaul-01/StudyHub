@@ -96,6 +96,7 @@ export const THREAD_WS = {
   MEMBER_REMOVED:    "thread_member_removed",
   THREAD_DELETED:    "thread_deleted",
   MEMBER_LEFT:       "thread_member_left",
+  ROLE_UPDATED:      "thread_member_role_updated",
   ACCESS_REVOKED:    "thread_access_revoked",
   ROOM_RESYNC:       "thread_room_resync",
   ERROR:             "thread_error",

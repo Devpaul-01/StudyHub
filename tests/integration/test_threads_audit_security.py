@@ -1287,3 +1287,72 @@ class TestMeetingNotes:
         db.session.commit()
         _trim_old_notes(t.id)
         assert ThreadMeetingNote.query.filter_by(thread_id=t.id).count() == _MAX_NOTES_PER_THREAD
+
+
+class TestRolesAndOwnership:
+    """TH-27: role hierarchy, moderator visibility and ownership transfer."""
+
+    def test_moderator_cannot_remove_another_moderator_but_creator_can(
+        self, client, db_session, make_user, make_thread, make_thread_member,
+        auth_headers, csrf_headers,
+    ):
+        from models import ThreadMember
+        creator, mod1, mod2 = make_user(), make_user(), make_user()
+        t = _thread(make_thread, make_thread_member, creator, member_count=3)
+        make_thread_member(t, mod1, role="moderator")
+        make_thread_member(t, mod2, role="moderator")
+        db_session.commit()
+        denied = client.delete(f"{B}/{t.id}/remove/{mod2.id}",
+                               headers=_hdr(client, auth_headers, csrf_headers, mod1))
+        assert denied.status_code == 403
+        ok = client.delete(f"{B}/{t.id}/remove/{mod2.id}",
+                           headers=_hdr(client, auth_headers, csrf_headers, creator))
+        assert ok.status_code == 200
+        assert ThreadMember.query.filter_by(thread_id=t.id, student_id=mod2.id).count() == 0
+
+    def test_moderator_sees_and_is_notified_about_join_requests(
+        self, client, db_session, make_user, make_thread, make_thread_member,
+        auth_headers, csrf_headers,
+    ):
+        from models import Notification
+        creator, mod, joiner = make_user(), make_user(), make_user()
+        t = _thread(make_thread, make_thread_member, creator, member_count=2)
+        make_thread_member(t, mod, role="moderator")
+        client.post(f"{B}/{t.id}/join", json={}, headers=_hdr(client, auth_headers, csrf_headers, joiner))
+        assert Notification.query.filter_by(user_id=mod.id, notification_type="thread_join_request").count() == 1
+        r = client.get(f"{B}/pending-requests", headers=auth_headers(mod))
+        assert len(r.get_json()["data"]["pending_requests"]) == 1
+
+    def test_transfer_ownership(
+        self, client, db_session, make_user, make_thread, make_thread_member,
+        auth_headers, csrf_headers,
+    ):
+        from models import Thread, ThreadMember
+        creator, member, outsider = make_user(), make_user(), make_user()
+        t = _thread(make_thread, make_thread_member, creator, member_count=2)
+        make_thread_member(t, member)
+        db_session.commit()
+        for who, target, expect in ((member, member, 403), (creator, outsider, 404), (creator, creator, 400)):
+            r = client.post(f"{B}/{t.id}/transfer-ownership", json={"user_id": target.id},
+                            headers=_hdr(client, auth_headers, csrf_headers, who))
+            assert r.status_code == expect
+        ok = client.post(f"{B}/{t.id}/transfer-ownership", json={"user_id": member.id},
+                         headers=_hdr(client, auth_headers, csrf_headers, creator))
+        assert ok.status_code == 200
+        assert Thread.query.get(t.id).creator_id == member.id
+        roles = {m.student_id: m.role for m in ThreadMember.query.filter_by(thread_id=t.id)}
+        assert roles == {member.id: "creator", creator.id: "moderator"}
+        # the former owner can now leave
+        assert client.post(f"{B}/{t.id}/leave",
+                           headers=_hdr(client, auth_headers, csrf_headers, creator)).status_code == 200
+
+    def test_invite_requires_an_approved_user_and_an_open_thread(
+        self, client, db_session, make_user, make_thread, make_thread_member,
+        auth_headers, csrf_headers,
+    ):
+        creator, pending_user = make_user(), make_user(status="pending")
+        t = _thread(make_thread, make_thread_member, creator)
+        db_session.commit()
+        r = client.post(f"{B}/{t.id}/invite/{pending_user.id}", json={},
+                        headers=_hdr(client, auth_headers, csrf_headers, creator))
+        assert r.status_code == 404

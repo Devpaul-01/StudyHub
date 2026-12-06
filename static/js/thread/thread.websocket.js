@@ -568,6 +568,17 @@ function _registerThreadHandlers(socket, threadId, token) {
   };
   socket.on(THREAD_WS.MEMBER_LEFT, _threadHandlers[THREAD_WS.MEMBER_LEFT]);
 
+  // TH-27: roles changed (promotion/demotion/ownership transfer) - refresh the
+  // thread so role-gated controls (moderate, pin, settings) match the server.
+  _threadHandlers[THREAD_WS.ROLE_UPDATED] = (data) => {
+    if (data.thread_id !== threadId) return;
+    if (data.user_id === threadState.currentUser?.id && typeof window.showToast === 'function') {
+      window.showToast(`Your role is now ${data.role}`, 'info');
+    }
+    import('./thread.events.js').then(({ handleLoadThreadList }) => handleLoadThreadList());
+  };
+  socket.on(THREAD_WS.ROLE_UPDATED, _threadHandlers[THREAD_WS.ROLE_UPDATED]);
+
   // TH-02: the server revoked THIS user's access (removed / left / deleted).
   // Close the thread view; the server has already evicted the socket.
   _threadHandlers[THREAD_WS.ACCESS_REVOKED] = (data) => {
