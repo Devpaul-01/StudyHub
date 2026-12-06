@@ -1356,3 +1356,51 @@ class TestRolesAndOwnership:
         r = client.post(f"{B}/{t.id}/invite/{pending_user.id}", json={},
                         headers=_hdr(client, auth_headers, csrf_headers, creator))
         assert r.status_code == 404
+
+
+class TestDiscovery:
+    """TH-23 / TH-26: pagination, NULL departments, bad limits, batched my-threads."""
+
+    def test_open_threads_are_paginated(
+        self, client, db_session, make_user, make_thread, auth_headers,
+    ):
+        viewer, creator = make_user(), make_user()
+        for _ in range(5):
+            make_thread(creator, is_open=True)
+        first = client.get("/student/threads/open?limit=2", headers=auth_headers(viewer)).get_json()["data"]
+        assert len(first["threads"]) == 2 and first["has_more"] is True and first["next_offset"] == 2
+        last = client.get("/student/threads/open?limit=2&offset=4", headers=auth_headers(viewer)).get_json()["data"]
+        assert len(last["threads"]) == 1 and last["has_more"] is False
+
+    def test_popular_includes_threads_without_a_department_and_validates_limit(
+        self, client, db_session, make_user, make_thread, auth_headers,
+    ):
+        viewer, creator = make_user(), make_user()
+        make_thread(creator, department=None, member_count=5, max_members=10)
+        for bad in ("abc", "-1", "0"):
+            r = client.get(f"/student/threads/popular?limit={bad}&min_members=x", headers=auth_headers(viewer))
+            assert r.status_code == 200
+        assert len(r.get_json()["data"]["threads"]) >= 1
+
+    def test_my_threads_query_count_does_not_grow_with_memberships(
+        self, client, db_session, make_user, make_thread, make_thread_member,
+        make_thread_message, auth_headers,
+    ):
+        from sqlalchemy import event
+        from models import db
+        me, other = make_user(), make_user()
+        for _ in range(8):
+            t = _thread(make_thread, make_thread_member, me, member_count=2)
+            make_thread_member(t, other)
+            make_thread_message(t, other, text_content="hi")
+        db_session.commit()
+        counted = []
+        engine = db.engine
+        listener = lambda conn, cur, stmt, params, ctx, many: counted.append(stmt)
+        event.listen(engine, "before_cursor_execute", listener)
+        try:
+            r = client.get("/student/threads/my-threads", headers=auth_headers(me))
+        finally:
+            event.remove(engine, "before_cursor_execute", listener)
+        assert r.status_code == 200 and len(r.get_json()["data"]["threads"]) == 8
+        assert len(counted) < 20, f"{len(counted)} queries for 8 memberships"

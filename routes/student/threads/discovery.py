@@ -127,8 +127,10 @@ def get_department_stats(current_user):
 def get_popular_threads_by_members(current_user):
     """Get most popular threads by member count (excluding user's department)."""
     try:
-        limit       = min(int(request.args.get('limit', 20)), 50)
-        min_members = int(request.args.get('min_members', 3))
+        limit       = request.args.get('limit', 20, type=int)
+        limit       = 20 if (limit is None or limit < 1) else min(limit, 50)
+        min_members = request.args.get('min_members', 3, type=int)
+        min_members = 3 if min_members is None or min_members < 1 else min(min_members, 50)
 
         profile   = StudentProfile.query.filter_by(user_id=current_user.id).first()
         user_dept = profile.department if profile else None
@@ -141,13 +143,15 @@ def get_popular_threads_by_members(current_user):
             Thread.is_open == True,
             Thread.member_count >= min_members,
             Thread.member_count < Thread.max_members,
-            Thread.department != user_dept if user_dept else True,
+            # TH-26: `department != x` is NULL (not true) for threads without a
+            # department, which silently hid them; they are "other department" too.
+            db.or_(Thread.department.is_(None), Thread.department != user_dept) if user_dept else True,
             ~Thread.id.in_(member_thread_ids) if member_thread_ids else True
         ).order_by(
             Thread.member_count.desc(),
             Thread.message_count.desc(),
             Thread.last_activity.desc()
-        ).limit(limit * 2)
+        ).limit(limit)
 
         threads      = query.all()
         threads_data = []
@@ -263,7 +267,7 @@ def get_recommended_threads(current_user):
             Thread.member_count < Thread.max_members,
             Thread.last_activity >= thirty_days_ago,
             ~Thread.id.in_(member_thread_ids) if member_thread_ids else True
-        ).limit(200).all()
+        ).order_by(Thread.last_activity.desc(), Thread.id.desc()).limit(200).all()
 
         # FIX: preload all friend User objects in a single query to avoid N+1
         friend_user_map = {}
@@ -563,17 +567,28 @@ def get_my_threads(current_user):
         from services import thread_read_state
         unread_by_thread = thread_read_state.unread_counts(current_user.id)   # one query (TH-18/TH-23)
 
+        # TH-23: batch everything the loop needs - threads, the newest message of
+        # each thread and its sender - instead of ~4 queries per membership.
+        from sqlalchemy import func
+        thread_ids = [m.thread_id for m in memberships]
+        threads_by_id = {t.id: t for t in Thread.query.filter(Thread.id.in_(thread_ids)).all()} if thread_ids else {}
+        last_ids = [row[1] for row in db.session.query(
+            ThreadMessage.thread_id, func.max(ThreadMessage.id)
+        ).filter(
+            ThreadMessage.thread_id.in_(thread_ids), ThreadMessage.is_deleted == False  # noqa: E712
+        ).group_by(ThreadMessage.thread_id).all()] if thread_ids else []
+        last_by_thread = {m.thread_id: m for m in ThreadMessage.query.filter(
+            ThreadMessage.id.in_(last_ids)).all()} if last_ids else {}
+        senders_by_id = {u.id: u for u in User.query.filter(
+            User.id.in_({m.sender_id for m in last_by_thread.values()})).all()} if last_by_thread else {}
+
         for membership in memberships:
-            thread = Thread.query.get(membership.thread_id)
+            thread = threads_by_id.get(membership.thread_id)
             if not thread:
                 continue
 
             unread_count = unread_by_thread.get(thread.id, 0)
-
-            # Last message preview
-            last_msg = ThreadMessage.query.filter_by(
-                thread_id=thread.id, is_deleted=False
-            ).order_by(ThreadMessage.sent_at.desc()).first()
+            last_msg     = last_by_thread.get(thread.id)
 
             last_message_preview = None
             if last_msg:
@@ -585,14 +600,14 @@ def get_my_threads(current_user):
                 else:
                     preview_text = last_msg.text_content[:80] if last_msg.text_content else ''
 
-                sender = User.query.get(last_msg.sender_id)
+                sender = senders_by_id.get(last_msg.sender_id)
 
                 last_message_preview = {
                     "text":      preview_text,
                     "sender":    sender.name if sender else "Unknown",
                     "sender_id": last_msg.sender_id,
-                    "sent_at":   last_msg.sent_at.isoformat(),
-                    "status":    last_msg.status   # "seen" | "delivered" | None (not sender)
+                    "sent_at":   last_msg.sent_at.isoformat() + "Z",
+                    "status":    last_msg.status
                 }
 
             threads_data.append({
@@ -641,16 +656,21 @@ def open_thread(current_user):
         profile   = StudentProfile.query.filter_by(user_id=user.id).first()
         user_dept = profile.department if profile else None
 
-        threads = (
+        limit  = request.args.get("limit", 30, type=int)
+        limit  = 30 if (limit is None or limit < 1) else min(limit, 100)
+        offset = max(request.args.get("offset", 0, type=int) or 0, 0)
+
+        # TH-23: bounded + paginated (it used to return every open thread).
+        dept_first = (Thread.department == user_dept).desc() if user_dept else Thread.last_activity.desc()
+        page = (
             Thread.query
             .filter(Thread.is_open == True)
-            .order_by(
-                (Thread.department == user_dept).desc() if user_dept else Thread.last_activity.desc(),
-                Thread.last_activity.desc(),
-                Thread.created_at.desc()
-            )
+            .order_by(dept_first, Thread.last_activity.desc(), Thread.id.desc())
+            .offset(offset).limit(limit + 1)
             .all()
         )
+        has_more = len(page) > limit
+        threads  = page[:limit]
 
         threads_data = []
         for thread in threads:
@@ -668,7 +688,7 @@ def open_thread(current_user):
                 "is_full":           thread.member_count >= thread.max_members
             })
 
-        return jsonify({"status": "success", "data": threads_data})
+        return jsonify({"status": "success", "data": {"threads": threads_data, "has_more": has_more, "next_offset": offset + limit if has_more else None}})
 
     except Exception as e:
         current_app.logger.error(f"Open threads error: {e}")

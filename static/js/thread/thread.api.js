@@ -50,9 +50,10 @@ export async function fetchMyThreads() {
   return res.data?.threads ?? [];
 }
 
-export async function fetchOpenThreads() {
-  const res = await api.get(THREAD_API.OPEN);
-  return res.data ?? [];
+export async function fetchOpenThreads({ limit = 30, offset = 0 } = {}) {
+  const res = await api.get(`${THREAD_API.OPEN}?limit=${limit}&offset=${offset}`);
+  // New paginated envelope {threads, has_more, next_offset}; tolerate the old bare list.
+  return Array.isArray(res.data) ? res.data : (res.data?.threads ?? []);
 }
 
 export async function fetchRecommendedThreads() {

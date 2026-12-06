@@ -171,7 +171,7 @@ class TestOpenThreads:
         resp = client.get("/student/threads/open", headers=auth_headers(viewer))
 
         assert resp.status_code == 200
-        assert len(resp.get_json()["data"]) == 1
+        assert len(resp.get_json()["data"]["threads"]) == 1
 
     def test_full_thread_flagged_is_full(self, client, make_user, make_thread, auth_headers):
         viewer = make_user()
@@ -180,7 +180,7 @@ class TestOpenThreads:
 
         resp = client.get("/student/threads/open", headers=auth_headers(viewer))
 
-        data = resp.get_json()["data"]
+        data = resp.get_json()["data"]["threads"]
         assert data[0]["is_full"] is True
 
 
