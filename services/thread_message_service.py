@@ -421,6 +421,12 @@ def detect_ai_trigger(text_content: str) -> dict | None:
 # CREATE
 # ============================================================================
 
+def _require_active_account(user_id: int) -> None:
+    status = db.session.query(User.status).filter(User.id == user_id).scalar()
+    if status != "approved":
+        raise PermissionDeniedError("Your account is not active")
+
+
 def _clean_client_msg_id(value) -> str | None:
     try:
         return validate_client_temp_id(value)
@@ -516,6 +522,10 @@ def create_thread_message(
         raise ThreadNotFoundError("Thread not found")
     if not thread.is_open:
         raise ThreadClosedError("This thread is closed")
+
+    # TH-32: the socket was authenticated once at connect time and may outlive a
+    # suspension, so account status is re-checked on every send.
+    _require_active_account(user_id)
 
     client_msg_id = _clean_client_msg_id(client_msg_id)
     if client_msg_id:

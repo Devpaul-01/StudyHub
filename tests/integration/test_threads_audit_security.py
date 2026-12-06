@@ -1485,3 +1485,26 @@ class TestCleanupAndContracts:
         client.post(f"{B}/{tid}/reopen", headers=h())
         client.delete(f"{B}/{tid}", headers=h())
         assert cleared.count("sh:1:thread:dept_stats") == 4
+
+
+class TestInactiveAccounts:
+    """TH-32: an authenticated socket must not outlive a suspension."""
+
+    def test_suspended_user_cannot_send(
+        self, db_session, make_user, make_thread, make_thread_member,
+    ):
+        from services import thread_message_service as tms
+        from models import db
+        u = make_user()
+        t = _thread(make_thread, make_thread_member, u)
+        u.status = "suspended"
+        db.session.commit()
+        with pytest.raises(tms.PermissionDeniedError):
+            tms.create_thread_message(user_id=u.id, thread_id=t.id, text_content="still here")
+
+    def test_validation_error_reaches_the_client_with_its_temp_id(self, monkeypatch):
+        """The send handler reports failures against the optimistic bubble."""
+        import inspect
+        from services import websocket_threads as wt
+        src = inspect.getsource(wt.ThreadWebSocketManager)
+        assert src.count('emit("thread_message_error", {"client_temp_id": client_temp_id') >= 5

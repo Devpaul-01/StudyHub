@@ -1035,6 +1035,7 @@ class ThreadWebSocketManager:
                         f"reason=not_a_member client_temp_id={client_temp_id!r}"
                     )
                     self._emit_error(str(e))
+                    emit("thread_message_error", {"client_temp_id": client_temp_id, "message": str(e)})
                     return
                 except _tms.ThreadNotFoundError as e:
                     current_app.logger.warning(
@@ -1042,6 +1043,7 @@ class ThreadWebSocketManager:
                         f"reason=thread_not_found client_temp_id={client_temp_id!r}"
                     )
                     self._emit_error(str(e))
+                    emit("thread_message_error", {"client_temp_id": client_temp_id, "message": str(e)})
                     return
                 except _tms.ThreadClosedError as e:
                     current_app.logger.warning(
@@ -1049,6 +1051,7 @@ class ThreadWebSocketManager:
                         f"reason=thread_closed client_temp_id={client_temp_id!r}"
                     )
                     self._emit_error(str(e))
+                    emit("thread_message_error", {"client_temp_id": client_temp_id, "message": str(e)})
                     return
                 except _tms.ValidationFailedError as e:
                     current_app.logger.warning(
@@ -1056,6 +1059,15 @@ class ThreadWebSocketManager:
                         f"reason={e.message!r} client_temp_id={client_temp_id!r}"
                     )
                     self._emit_error(str(e))
+                    emit("thread_message_error", {"client_temp_id": client_temp_id, "message": str(e)})
+                    return
+                except _tms.PermissionDeniedError as e:
+                    current_app.logger.warning(
+                        f"[MESSAGE_DENIED] user_id={user_id} thread_id={thread_id} "
+                        f"reason=permission_denied client_temp_id={client_temp_id!r}"
+                    )
+                    self._emit_error(str(e))
+                    emit("thread_message_error", {"client_temp_id": client_temp_id, "message": str(e)})
                     return
 
                 msg               = result.message

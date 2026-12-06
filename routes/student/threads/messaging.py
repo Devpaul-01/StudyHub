@@ -550,6 +550,8 @@ def send_thread_message(current_user, thread_id):
             return error_response(str(e), 404)
         except tms.ThreadClosedError as e:
             return error_response(str(e), 403)
+        except tms.PermissionDeniedError as e:
+            return error_response(str(e), 403)
         except tms.ValidationFailedError as e:
             return error_response(str(e))
 

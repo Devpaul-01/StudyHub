@@ -830,8 +830,10 @@ def get_thread(current_user, thread_id):
         if is_member:
             members      = ThreadMember.query.filter_by(thread_id=thread_id).all()
             members_data = []
+            member_users = {u.id: u for u in User.query.filter(
+                User.id.in_([m.student_id for m in members])).all()} if members else {}
             for m in members:
-                u = User.query.get(m.student_id)
+                u = member_users.get(m.student_id)
                 if u:
                     members_data.append({
                         "id":            u.id,
@@ -850,8 +852,10 @@ def get_thread(current_user, thread_id):
                 thread_id=thread_id, status="pending"
             ).all()
             requests_data = []
+            requester_users = {u.id: u for u in User.query.filter(
+                User.id.in_([r.requester_id for r in pending_reqs])).all()} if pending_reqs else {}
             for req in pending_reqs:
-                requester = User.query.get(req.requester_id)
+                requester = requester_users.get(req.requester_id)
                 if requester:
                     requests_data.append({
                         "request_id":   req.id,
