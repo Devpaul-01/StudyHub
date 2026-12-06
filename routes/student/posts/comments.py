@@ -697,6 +697,7 @@ def create_comment(current_user):
                 notification_type="comment",
                 related_type="post",
                 related_id=post_id,
+                actor_id=current_user.id,
             )
 
         # Update activity
