@@ -344,16 +344,14 @@ def apply_refinement(current_user, post_id):
         post.edited_at = datetime.datetime.utcnow()
         
         # Re-detect mentions in refined content
-        Mention.query.filter_by(
-            mentioned_in_type="post",
-            mentioned_in_id=post_id
-        ).delete()
-        
+        # Sync mentions in the refined content (no re-notification of users
+        # who were already mentioned).
         detect_and_create_mentions(
             refined_content,
             current_user.id,
             "post",
-            post_id
+            post_id,
+            remove_stale=True
         )
         
         db.session.commit()

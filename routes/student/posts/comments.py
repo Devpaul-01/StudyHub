@@ -484,16 +484,13 @@ def edit_comment(current_user, comment_id):
         comment.edited_at = datetime.datetime.utcnow()
         
         # Re-detect mentions
-        Mention.query.filter_by(
-            mentioned_in_type="comment",
-            mentioned_in_id=comment_id
-        ).delete()
-        
+        # Sync mentions: only newly mentioned users are notified.
         detect_and_create_mentions(
             new_text,
             current_user.id,
             "comment",
-            comment_id
+            comment_id,
+            remove_stale=True
         )
         
         db.session.commit()

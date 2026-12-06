@@ -1489,17 +1489,14 @@ def edit_post(current_user, post_id):
                 post.text_content = new_content
                 changes.append("content")
                 
-                # Re-detect mentions (delete old, create new)
-                Mention.query.filter_by(
-                    mentioned_in_type="post",
-                    mentioned_in_id=post_id
-                ).delete()
-                
+                # Sync mentions: only newly mentioned users are notified,
+                # users no longer mentioned are dropped.
                 detect_and_create_mentions(
                     new_content,
                     current_user.id,
                     "post",
-                    post_id
+                    post_id,
+                    remove_stale=True
                 )
         
         # Update tags

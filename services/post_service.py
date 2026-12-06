@@ -56,6 +56,7 @@ from collections import Counter
 
 from models import User, Post, Comment, Mention, UserActivity
 from extensions import db
+from services.post_validation import MAX_MENTIONS
 from services import notification_service
 from services.cache_service import cached
 
@@ -148,75 +149,82 @@ def enqueue_asset_cleanup(assets):
         log.error("[STORAGE_CLEANUP_INLINE_FAILED] %d asset(s) may be orphaned", len(assets), exc_info=True)
 
 
-def detect_and_create_mentions(text_content, created_by_id, content_type, content_id):
+def extract_mentioned_usernames(text_content, limit=MAX_MENTIONS):
+    """Unique lower-cased @usernames in order of appearance, at most ``limit``."""
+    seen = []
+    for match in re.finditer(r'@([a-zA-Z0-9_]{3,20})', text_content or ""):
+        name = match.group(1).lower()
+        if name not in seen:
+            seen.append(name)
+            if len(seen) == limit:
+                break
+    return seen
+
+
+def detect_and_create_mentions(text_content, created_by_id, content_type, content_id,
+                               remove_stale=False):
     """
-    Detect @username mentions in text and create Mention records
-    Also creates notifications for mentioned users
+    Detect @username mentions in text, create Mention records and notify the
+    users who are mentioned *for the first time*.
+
+    Idempotent per (content, mentioned user): calling it again with the same
+    text creates nothing and notifies nobody, so editing content (typo fix)
+    does not re-notify people. With ``remove_stale=True`` (edit flows) Mention
+    rows for users no longer mentioned are removed.
+
+    At most MAX_MENTIONS distinct users are processed per call (bounds the
+    notification fan-out a single post/comment can trigger). Users are looked
+    up with one query, existing mentions with one more.
 
     Args:
         text_content: Text to scan for mentions
         created_by_id: ID of user who created the content
         content_type: "post", "comment", or "thread_message"
         content_id: ID of the content (post_id, comment_id, etc)
+
+    Returns the ids of the users newly mentioned by this call.
     """
-    if not text_content:
-        return []
+    names = extract_mentioned_usernames(text_content)
 
-    # Regex pattern to match @username (alphanumeric + underscore)
-    mention_pattern = r'@([a-zA-Z0-9_]{3,20})'
-    matches = re.finditer(mention_pattern, text_content)
+    existing = Mention.query.filter_by(
+        mentioned_in_type=content_type, mentioned_in_id=content_id,
+        mentioned_by_user_id=created_by_id,
+    ).all()
+    existing_ids = {m.mentioned_user_id for m in existing}
 
-    mentioned_users = []
+    users = User.query.filter(User.username.in_(names)).all() if names else []
+    wanted = {u.id: u for u in users if u.id != created_by_id}
+
+    if remove_stale:
+        for m in existing:
+            if m.mentioned_user_id not in wanted:
+                db.session.delete(m)
+
     creator = User.query.get(created_by_id)
+    newly_mentioned = []
+    for user_id in wanted:
+        if user_id in existing_ids:
+            continue
+        db.session.add(Mention(
+            mentioned_in_type=content_type,
+            mentioned_in_id=content_id,
+            mentioned_user_id=user_id,
+            mentioned_by_user_id=created_by_id,
+        ))
+        # notification_service.notify is the single funnel point (settings,
+        # blocks, links and the after-commit push all apply there).
+        notification_service.notify(
+            user_id=user_id,
+            title=f"{creator.name} mentioned you",
+            body=f"{creator.name} mentioned you in a {content_type}",
+            notification_type="mention",
+            related_type=content_type,
+            related_id=content_id,
+            actor_id=created_by_id,
+        )
+        newly_mentioned.append(user_id)
 
-    for match in matches:
-        username = match.group(1).lower()
-
-        # Find user
-        mentioned_user = User.query.filter_by(username=username).first()
-
-        if mentioned_user and mentioned_user.id != created_by_id:
-            # Check if mention already exists (prevent duplicates)
-            existing_mention = Mention.query.filter_by(
-                mentioned_in_type=content_type,
-                mentioned_in_id=content_id,
-                mentioned_user_id=mentioned_user.id,
-                mentioned_by_user_id=created_by_id
-            ).first()
-
-            if not existing_mention:
-                # Create mention record
-                mention = Mention(
-                    mentioned_in_type=content_type,
-                    mentioned_in_id=content_id,
-                    mentioned_user_id=mentioned_user.id,
-                    mentioned_by_user_id=created_by_id
-                )
-                db.session.add(mention)
-
-                # AUDIT ENG-3 FIX: migrated off a direct Notification(...)
-                # construction to notification_service.notify(), the single
-                # funnel point (settings, blocks, links and the after-commit
-                # push all apply there). Same fields, same values, unchanged
-                # behavior otherwise —
-                # content_link was already computed-but-unused in the
-                # pre-migration version (never passed to Notification's
-                # constructor), so it stays unused here too rather than
-                # silently start populating `link` as an unrequested
-                # behavior change.
-                notification_service.notify(
-                    user_id=mentioned_user.id,
-                    title=f"{creator.name} mentioned you",
-                    body=f"{creator.name} mentioned you in a {content_type}",
-                    notification_type="mention",
-                    related_type=content_type,
-                    related_id=content_id,
-                    actor_id=created_by_id,
-                )
-
-                mentioned_users.append(mentioned_user.id)
-
-    return mentioned_users
+    return newly_mentioned
 
 
 def check_spam(user_id, content_type="post"):
