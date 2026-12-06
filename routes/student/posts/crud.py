@@ -46,6 +46,7 @@ from routes.student.helpers import (
 )
 
 from services import feed_cursor
+from routes.student.idempotency import idempotent
 from services.post_validation import (
     clean_title, clean_text, clean_post_type, clean_department,
     clean_tags, clean_resources, clean_bool,
@@ -1159,6 +1160,7 @@ def report_post(current_user, post_id):
 @posts_crud_bp.route("/posts/create", methods=["POST"])
 @limiter.limit(RateLimitTier.WRITE_HEAVY, key_func=user_or_ip_key)
 @token_required
+@idempotent("post-create")
 def create_post(current_user):
     """
     Create a new post

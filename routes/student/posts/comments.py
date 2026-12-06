@@ -39,6 +39,7 @@ from routes.student.helpers import (
     save_file, ALLOWED_IMAGE_EXT, ALLOWED_DOCUMENT_EXT
 )
 
+from routes.student.idempotency import idempotent
 from services.post_validation import clean_text, clean_resources, COMMENT_TEXT_MAX
 from services.post_service import (
     extract_public_id,
@@ -567,6 +568,7 @@ from models import ThreadMember
 @posts_comments_bp.route("/comments/create", methods=["POST"])
 @limiter.limit(RateLimitTier.WRITE_HEAVY, key_func=user_or_ip_key)
 @token_required
+@idempotent("comment-create")
 def create_comment(current_user):
     """
     Create comment/reply with file uploads

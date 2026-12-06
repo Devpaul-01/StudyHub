@@ -446,7 +446,7 @@ async refreshAccessToken() {
   /**
    * POST request - ✅ FIXED: Don't require auth for login/register
    */
-  async post(endpoint, data = {}, isFormData = false) {
+  async post(endpoint, data = {}, isFormData = false, extraHeaders = {}) {
     const url = `${this.baseURL}${endpoint}`;
     const isAuthEndpoint = ['/login', '/register', '/refresh-token', '/verify-email', '/complete-registration', '/reset-password', '/set-password'].some(e => endpoint.includes(e));
 
@@ -456,6 +456,7 @@ async refreshAccessToken() {
       if (!isFormData) {
         headers['Content-Type'] = 'application/json';
       }
+      Object.assign(headers, extraHeaders);
 
       const options = {
         method: 'POST',
