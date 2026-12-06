@@ -259,40 +259,58 @@ def check_spam(user_id, content_type="post"):
     return False, None
 
 
+_ACTIVITY_DELTAS = {
+    # activity_type: (column, score points)
+    "post": ("posts_created", 5),
+    "comment": ("comments_created", 2),
+}
+
+
 def update_user_activity(user_id, activity_type):
     """
-    Update or create daily activity record for user
-    Used for activity heatmap and streak tracking
+    Update or create the user's daily activity record (activity heatmap and
+    streak tracking).
+
+    Concurrency-safe: the row is created with INSERT ... ON CONFLICT DO
+    NOTHING (the table has UNIQUE(user_id, activity_date)), so two requests
+    that are both "the first activity of the day" cannot make one of them fail
+    with an IntegrityError, and the counters are bumped with relative UPDATEs
+    so concurrent increments are not lost. The day is the UTC date, like every
+    other timestamp in the app.
     """
-    today = datetime.date.today()
+    today = datetime.datetime.utcnow().date()
 
-    activity = UserActivity.query.filter_by(
-        user_id=user_id,
-        activity_date=today
-    ).first()
+    dialect = db.engine.dialect.name
+    values = dict(
+        user_id=user_id, activity_date=today, posts_created=0, comments_created=0,
+        threads_joined=0, messages_sent=0, helpful_count=0, activity_score=0,
+    )
+    if dialect == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert as dialect_insert
+    elif dialect == "sqlite":
+        from sqlalchemy.dialects.sqlite import insert as dialect_insert
+    else:  # pragma: no cover - other dialects: best effort
+        dialect_insert = None
 
-    if not activity:
-        activity = UserActivity(
-            user_id=user_id,
-            activity_date=today,
-            posts_created=0,
-            comments_created=0,
-            threads_joined=0,
-            messages_sent=0,
-            helpful_count=0,
-            activity_score=0
+    if dialect_insert is not None:
+        db.session.execute(
+            dialect_insert(UserActivity).values(**values)
+            .on_conflict_do_nothing(index_elements=["user_id", "activity_date"])
         )
-        db.session.add(activity)
+    elif not UserActivity.query.filter_by(user_id=user_id, activity_date=today).first():
+        db.session.add(UserActivity(**values))
+        db.session.flush()
 
-    # Increment counters (now safe because we initialized them)
-    if activity_type == "post":
-        activity.posts_created = (activity.posts_created or 0) + 1
-        activity.activity_score = (activity.activity_score or 0) + 5
-    elif activity_type == "comment":
-        activity.comments_created = (activity.comments_created or 0) + 1
-        activity.activity_score = (activity.activity_score or 0) + 2
+    delta = _ACTIVITY_DELTAS.get(activity_type)
+    if delta:
+        column, points = delta
+        col = getattr(UserActivity, column)
+        UserActivity.query.filter_by(user_id=user_id, activity_date=today).update({
+            column: db.func.coalesce(col, 0) + 1,
+            UserActivity.activity_score: db.func.coalesce(UserActivity.activity_score, 0) + points,
+        }, synchronize_session=False)
 
-    return activity
+    return UserActivity.query.filter_by(user_id=user_id, activity_date=today).first()
 
 
 # How many distinct tags the cached ranking keeps. The cache entry therefore
