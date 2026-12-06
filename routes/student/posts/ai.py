@@ -40,6 +40,7 @@ from routes.student.helpers import (
     save_file, ALLOWED_IMAGE_EXT, ALLOWED_DOCUMENT_EXT
 )
 
+from services.post_validation import clean_title, clean_text
 from services.post_service import (
     extract_public_id,
     
@@ -69,7 +70,7 @@ except Exception as e:
 import base64
 
 posts_ai_bp = Blueprint("posts_ai", __name__)
-@posts_ai_bp.route("/posts/<int:post_id>/ask-learnora", methods=["POST", "GET"])
+@posts_ai_bp.route("/posts/<int:post_id>/ask-learnora", methods=["POST"])
 @limiter.limit(RateLimitTier.AI_EXPENSIVE, key_func=user_or_ip_key)
 @token_required
 def ask_learnora_about_post(current_user, post_id):
@@ -323,13 +324,17 @@ def apply_refinement(current_user, post_id):
         if post.student_id != current_user.id:
             return error_response("Only post author can update post", 403)
         
-        data = request.get_json()
+        data = request.get_json(silent=True)
         
         if not data:
             return error_response("No data provided", 400)
+        if not isinstance(data, dict):
+            return error_response("Request body must be a JSON object", 400)
         
-        refined_title = data.get("title", "").strip()
-        refined_content = data.get("content", "").strip()
+        # Same rules as editing the post by hand (this used to accept a blank
+        # title, any length and non-string values).
+        refined_title = clean_title(data.get("title"))
+        refined_content = clean_text(data.get("content"))
         
         # Store original content for history (optional)
         original_content = {
@@ -367,6 +372,9 @@ def apply_refinement(current_user, post_id):
             }
         )
         
+    except ValueError as e:  # includes ValidationError from the validators
+        db.session.rollback()
+        return error_response(str(e), 400)
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Apply refinement error: ", exc_info=True)
