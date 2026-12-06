@@ -200,3 +200,74 @@ def test_total_posts_mismatch_is_alert_only(db_session, make_user, make_post):
     assert len(drift) == 1 and drift[0].auto_corrected is False
     db_session.refresh(user)
     assert user.total_posts == 5
+
+
+# ----------------------------------------------------------------------------
+# audit F-24: compare-and-set, batching, wider coverage
+# ----------------------------------------------------------------------------
+
+def test_correction_is_skipped_when_the_counter_changed_during_the_run(db_session, make_user, make_post, make_comment):
+    """A like/comment that lands between our read and our write must not be overwritten."""
+    from models import Post
+    user = make_user(total_posts=1)
+    post = make_post(user, comments_count=5)   # stale (actual: 1)
+    make_comment(post, user)
+    db_session.commit()
+
+    original = recon._count_map
+
+    def racing_count_map(model, key_col, ids, *filters, id_col=None):
+        result = original(model, key_col, ids, *filters, id_col=id_col)
+        if model is Comment:
+            # another worker bumps the counter after we read it but before we write
+            db_session.execute(Post.__table__.update().where(Post.id == post.id).values(comments_count=6))
+            db_session.commit()
+        return result
+
+    recon._count_map = racing_count_map
+    try:
+        report = recon.reconcile_denormalized_counts()
+    finally:
+        recon._count_map = original
+    assert Post.query.get(post.id).comments_count == 6     # untouched, not overwritten with 1
+    assert not [d for d in report.drifts_found if d.column == "comments_count"]
+
+
+def test_batches_cover_every_row(db_session, make_user, make_post, monkeypatch):
+    from models import Post
+    monkeypatch.setattr(recon, "_BATCH_SIZE", 3)
+    user = make_user(total_posts=8)
+    posts = [make_post(user, comments_count=9) for _ in range(8)]   # all stale (actual 0)
+    report = recon.reconcile_denormalized_counts()
+    assert report.corrected_count == 8
+    assert all(Post.query.get(p.id).comments_count == 0 for p in posts)
+
+
+def test_comment_like_and_reply_counters_are_reconciled(db_session, make_user, make_post, make_comment):
+    from models import CommentLike
+    user = make_user(total_posts=1)
+    post = make_post(user, comments_count=2)
+    top = make_comment(post, user, likes_count=7, replies_count=3)   # both stale
+    make_comment(post, user, parent_id=top.id, depth_level=1)
+    db_session.add(CommentLike(comment_id=top.id, student_id=user.id))
+    db_session.commit()
+
+    recon.reconcile_denormalized_counts()
+    db_session.expire_all()
+    refreshed = Comment.query.get(top.id)
+    assert (refreshed.likes_count, refreshed.replies_count) == (1, 1)
+
+
+def test_bookmark_folder_counters_are_reconciled(db_session, make_user, make_post):
+    from models import BookmarkFolder
+    user = make_user(total_posts=1)
+    post = make_post(user)
+    folder = BookmarkFolder(user_id=user.id, name="f", bookmark_count=5)   # stale (actual 1)
+    db_session.add(folder)
+    db_session.flush()
+    db_session.add(Bookmark(post_id=post.id, student_id=user.id, folder_id=folder.id))
+    db_session.commit()
+
+    recon.reconcile_denormalized_counts()
+    db_session.expire_all()
+    assert BookmarkFolder.query.get(folder.id).bookmark_count == 1

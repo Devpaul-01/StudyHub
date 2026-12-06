@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from models import (
     Post, Comment, Bookmark, PostView, PostReaction, Thread, ThreadMember, ThreadMessage,
     User, Badge, UserBadge, CommentHelpfulMark, ReputationHistory,
+    CommentLike, BookmarkFolder,
 )
 from extensions import db
 
@@ -114,49 +115,73 @@ _THREAD_DISPLAY_COUNTERS = ["message_count"]
 # treated as actual_value == 0 by the callers below.
 # ============================================================================
 
-def _post_comments_actual():
-    rows = (
-        db.session.query(Comment.post_id, db.func.count(Comment.id))
-        .filter(Comment.is_deleted.is_(False))
-        .group_by(Comment.post_id)
-        .all()
-    )
-    return {post_id: count for post_id, count in rows}
+# Rows are processed in id batches so memory stays flat and each batch is its
+# own short transaction (the old version loaded every post into memory and
+# held one transaction open for all corrections).
+_BATCH_SIZE = 1000
 
 
-def _post_bookmarks_actual():
-    rows = (
-        db.session.query(Bookmark.post_id, db.func.count(Bookmark.id))
-        .group_by(Bookmark.post_id)
-        .all()
-    )
-    return {post_id: count for post_id, count in rows}
+def _count_map(model, key_col, ids, *filters, id_col=None):
+    """{key: COUNT(*)} for rows of `model` whose key_col is in `ids`."""
+    q = db.session.query(key_col, db.func.count(id_col if id_col is not None else model.id)).filter(key_col.in_(ids))
+    for f in filters:
+        q = q.filter(f)
+    return dict(q.group_by(key_col).all())
 
 
-def _post_views_actual():
-    rows = (
-        db.session.query(PostView.post_id, db.func.count(PostView.id))
-        .group_by(PostView.post_id)
-        .all()
-    )
-    return {post_id: count for post_id, count in rows}
-
-
-def _post_positive_reactions_actual():
+def _reconcile_display_counters(report, model, model_name, specs, scope=None):
     """
-    AUDIT §12.1: source-of-truth for Post.positive_reactions_count — counts
-    PostReaction rows with reaction_type="like", matching what
-    react_to_post (routes/student/posts/crud.py) actually writes on every
-    like/unlike. Replaces the old _post_helpful_reactions_actual (removed
-    per §4.2 — reaction_type="helpful" is never written by any live path).
+    Batched, compare-and-set reconciliation of display-only counters.
+
+    specs: {column_name: callable(ids) -> {row_id: actual_count}}
+
+    Each correction is `UPDATE ... SET col = :actual WHERE id = :id AND
+    col = :stored` — it only applies if nobody changed the counter since we
+    read it. Under live traffic the old unconditional UPDATE could overwrite a
+    like/comment that landed between the COUNT and the write; a row that
+    changed underneath us is simply skipped and re-checked next run.
     """
-    rows = (
-        db.session.query(PostReaction.post_id, db.func.count(PostReaction.id))
-        .filter(PostReaction.reaction_type == "like")
-        .group_by(PostReaction.post_id)
-        .all()
-    )
-    return {post_id: count for post_id, count in rows}
+    last_id = 0
+    while True:
+        id_q = db.session.query(model.id).filter(model.id > last_id)
+        if scope is not None:
+            id_q = id_q.filter(scope)
+        ids = [row[0] for row in id_q.order_by(model.id).limit(_BATCH_SIZE).all()]
+        if not ids:
+            break
+        last_id = ids[-1]
+
+        stored_rows = db.session.query(model.id, *[getattr(model, c) for c in specs]).filter(
+            model.id.in_(ids)).all()
+        actuals = {column: fn(ids) for column, fn in specs.items()}
+
+        corrected = False
+        for row in stored_rows:
+            row_id = row[0]
+            for offset, column in enumerate(specs, start=1):
+                stored_value = row[offset] or 0
+                actual_value = actuals[column].get(row_id, 0)
+                report.counters_checked += 1
+                if stored_value == actual_value:
+                    continue
+                col = getattr(model, column)
+                updated = (
+                    model.query.filter(model.id == row_id, db.func.coalesce(col, 0) == stored_value)
+                    .update({column: actual_value}, synchronize_session=False)
+                )
+                if not updated:
+                    logger.info("[Reconciliation] %s %s.%s changed during the run; skipped",
+                                model_name, row_id, column)
+                    continue
+                report.drifts_found.append(CounterDrift(
+                    model=model_name, row_id=row_id, column=column,
+                    stored_value=stored_value, actual_value=actual_value, auto_corrected=True,
+                ))
+                report.corrected_count += 1
+                corrected = True
+        if corrected:
+            db.session.commit()
+        db.session.expire_all()
 
 
 def _thread_members_actual():
@@ -183,57 +208,35 @@ def _thread_messages_actual():
 # ============================================================================
 
 def _reconcile_post_counters(report):
-    comments_actual = _post_comments_actual()
-    bookmarks_actual = _post_bookmarks_actual()
-    views_actual = _post_views_actual()
-    positive_reactions_actual = _post_positive_reactions_actual()
+    """
+    Display-only Post counters (comments, bookmarks, views, likes) against
+    their source rows. views_count == unique viewers == PostView rows;
+    positive_reactions_count == PostReaction rows of type "like".
+    """
+    _reconcile_display_counters(report, Post, "Post", {
+        "comments_count": lambda ids: _count_map(
+            Comment, Comment.post_id, ids, Comment.is_deleted.is_(False)),
+        "bookmark_count": lambda ids: _count_map(Bookmark, Bookmark.post_id, ids),
+        "views_count": lambda ids: _count_map(PostView, PostView.post_id, ids),
+        "positive_reactions_count": lambda ids: _count_map(
+            PostReaction, PostReaction.post_id, ids, PostReaction.reaction_type == "like"),
+    })
 
-    actuals_by_column = {
-        "comments_count": comments_actual,
-        "bookmark_count": bookmarks_actual,
-        "views_count": views_actual,
-        "positive_reactions_count": positive_reactions_actual,
-    }
 
-    posts = Post.query.with_entities(
-        Post.id, Post.comments_count, Post.bookmark_count,
-        Post.views_count, Post.positive_reactions_count,
-    ).all()
+def _reconcile_comment_counters(report):
+    """Comment.likes_count / replies_count (helpful_count has its own reconciler)."""
+    _reconcile_display_counters(report, Comment, "Comment", {
+        "likes_count": lambda ids: _count_map(CommentLike, CommentLike.comment_id, ids),
+        "replies_count": lambda ids: _count_map(
+            Comment, Comment.parent_id, ids, Comment.is_deleted.is_(False)),
+    })
 
-    stored_by_column = {
-        "comments_count": {},
-        "bookmark_count": {},
-        "views_count": {},
-        "positive_reactions_count": {},
-    }
-    for post_id, comments_count, bookmark_count, views_count, positive_reactions_count in posts:
-        stored_by_column["comments_count"][post_id] = comments_count or 0
-        stored_by_column["bookmark_count"][post_id] = bookmark_count or 0
-        stored_by_column["views_count"][post_id] = views_count or 0
-        stored_by_column["positive_reactions_count"][post_id] = positive_reactions_count or 0
 
-    for column in _POST_DISPLAY_COUNTERS:
-        actual_map = actuals_by_column[column]
-        stored_map = stored_by_column[column]
-
-        for post_id, stored_value in stored_map.items():
-            actual_value = actual_map.get(post_id, 0)
-            report.counters_checked += 1
-            if stored_value == actual_value:
-                continue
-
-            drift = CounterDrift(
-                model="Post", row_id=post_id, column=column,
-                stored_value=stored_value, actual_value=actual_value,
-                auto_corrected=True,
-            )
-            report.drifts_found.append(drift)
-            report.corrected_count += 1
-
-            Post.query.filter_by(id=post_id).update({column: actual_value})
-
-    if report.corrected_count:
-        db.session.commit()
+def _reconcile_bookmark_folder_counters(report):
+    """BookmarkFolder.bookmark_count (display-only)."""
+    _reconcile_display_counters(report, BookmarkFolder, "BookmarkFolder", {
+        "bookmark_count": lambda ids: _count_map(Bookmark, Bookmark.folder_id, ids),
+    })
 
 
 # ============================================================================
@@ -396,6 +399,8 @@ def reconcile_denormalized_counts():
     report = ReconciliationReport(checked_at=datetime.datetime.utcnow())
 
     _reconcile_post_counters(report)
+    _reconcile_comment_counters(report)
+    _reconcile_bookmark_folder_counters(report)
     _reconcile_thread_counters(report)
     _reconcile_reputation_and_badge_counters(report)
 
