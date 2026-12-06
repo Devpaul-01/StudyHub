@@ -627,8 +627,10 @@ def get_thread_stats(current_user, thread_id):
 
         members      = ThreadMember.query.filter_by(thread_id=thread_id).all()
         members_stats = []
+        users_by_id = {u.id: u for u in User.query.filter(
+            User.id.in_([m.student_id for m in members])).all()} if members else {}
         for member in members:
-            user = User.query.get(member.student_id)
+            user = users_by_id.get(member.student_id)
             if user:
                 members_stats.append({
                     "user": {

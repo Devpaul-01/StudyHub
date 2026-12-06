@@ -1404,3 +1404,30 @@ class TestDiscovery:
             event.remove(engine, "before_cursor_execute", listener)
         assert r.status_code == 200 and len(r.get_json()["data"]["threads"]) == 8
         assert len(counted) < 20, f"{len(counted)} queries for 8 memberships"
+
+
+class TestSearchAndBatching:
+    """TH-23 / TH-29: literal search, bounded limits, batched lookups."""
+
+    def test_search_treats_percent_and_underscore_literally(
+        self, client, db_session, make_user, make_thread, make_thread_member,
+        make_thread_message, auth_headers,
+    ):
+        u = make_user()
+        t = _thread(make_thread, make_thread_member, u)
+        make_thread_message(t, u, text_content="plain text here")
+        make_thread_message(t, u, text_content="discount 50% off")
+        make_thread_message(t, u, text_content="snake_case name")
+        for q, expected in (("%%", 0), ("50%", 1), ("e_c", 1), ("__", 0), ("plain", 1)):
+            r = client.get(f"{B}/{t.id}/messages/search?q={q}", headers=auth_headers(u))
+            assert r.status_code == 200
+            assert len(r.get_json()["data"]["results"]) == expected, q
+
+    def test_search_bad_limit_is_not_an_error(
+        self, client, db_session, make_user, make_thread, make_thread_member, auth_headers,
+    ):
+        u = make_user()
+        t = _thread(make_thread, make_thread_member, u)
+        for bad in ("-1", "0", "abc"):
+            assert client.get(f"{B}/{t.id}/messages/search?q=hi&limit={bad}",
+                              headers=auth_headers(u)).status_code == 200

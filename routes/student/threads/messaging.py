@@ -374,26 +374,33 @@ def search_thread_messages(current_user, thread_id):
             return error_response("You are not a member of this thread", 403)
 
         q     = (request.args.get("q") or "").strip()
-        limit = min(request.args.get("limit", 20, type=int), 50)
+        limit = request.args.get("limit", 20, type=int)
+        limit = 20 if (limit is None or limit < 1) else min(limit, 50)
 
         if len(q) < 2:
             return error_response("Search term must be at least 2 characters")
+        q = q[:100]
 
+        # TH-23/TH-29: a literal search - '%' and '_' typed by the user must not
+        # act as LIKE wildcards (a query of "%%" used to match every message).
+        escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         matches = (
             ThreadMessage.query
             .filter(
                 ThreadMessage.thread_id == thread_id,
                 ThreadMessage.is_deleted == False,
-                ThreadMessage.text_content.ilike(f"%{q}%")
+                ThreadMessage.text_content.ilike(f"%{escaped}%", escape="\\")
             )
             .order_by(ThreadMessage.id.desc())
             .limit(limit)
             .all()
         )
 
+        senders_by_id = {u.id: u for u in User.query.filter(
+            User.id.in_({m.sender_id for m in matches})).all()} if matches else {}
         results = []
         for msg in matches:
-            sender = User.query.get(msg.sender_id)
+            sender = senders_by_id.get(msg.sender_id)
             results.append({
                 "id":           msg.id,
                 "text_content": msg.text_content,
@@ -430,12 +437,14 @@ def get_pinned_messages(current_user, thread_id):
 
         pinned = ThreadMessage.query.filter_by(
             thread_id=thread_id, is_pinned=True, is_deleted=False
-        ).order_by(ThreadMessage.id.desc()).all()
+        ).order_by(ThreadMessage.id.desc()).limit(50).all()
 
+        user_ids   = {m.sender_id for m in pinned} | {m.pinned_by_id for m in pinned if m.pinned_by_id}
+        users_by_id = {u.id: u for u in User.query.filter(User.id.in_(user_ids)).all()} if user_ids else {}
         results = []
         for msg in pinned:
-            sender    = User.query.get(msg.sender_id)
-            pinned_by = User.query.get(msg.pinned_by_id) if msg.pinned_by_id else None
+            sender    = users_by_id.get(msg.sender_id)
+            pinned_by = users_by_id.get(msg.pinned_by_id) if msg.pinned_by_id else None
             results.append({
                 "id":           msg.id,
                 "text_content": msg.text_content,

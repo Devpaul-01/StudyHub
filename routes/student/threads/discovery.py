@@ -403,7 +403,8 @@ def get_recommended_threads(current_user):
 def get_help_suggestions(current_user):
     """Find users the current user can help based on onboarding details."""
     try:
-        limit = min(int(request.args.get('limit', 10)), 50)
+        limit = request.args.get('limit', 10, type=int)
+        limit = 10 if (limit is None or limit < 1) else min(limit, 50)
 
         user = User.query.get(current_user.id)
         if not user:
@@ -443,7 +444,11 @@ def get_help_suggestions(current_user):
             User.id != current_user.id,
             User.status == 'approved',
             ~User.id.in_(existing_connections) if existing_connections else True
-        ).all()
+        ).order_by(
+            # TH-23: score only the most recently active candidates instead of
+            # loading every approved user (with onboarding + profile) per request.
+            User.last_active.desc().nulls_last(), User.id.desc()
+        ).limit(_HELP_CANDIDATE_CAP).all()
 
         # AUDIT ENG-7b FIX: batch-load every pending Connection between
         # current_user and any candidate up front — previously a
@@ -722,6 +727,9 @@ def view_thread_page(current_user, thread_id):
     profile-view.html and search.html already use.
     """
     return render_template("thread-view.html")
+
+
+_HELP_CANDIDATE_CAP = 500
 
 
 def _join_blocked(thread_id: int, user_id: int) -> bool:
