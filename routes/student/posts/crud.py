@@ -85,6 +85,11 @@ posts_crud_bp = Blueprint("posts_crud", __name__)
 # Trending score, as an integer so keyset comparisons are exact on every
 # database: 20*reactions + 15*comments + views  (== 10 x the old
 # 2*reactions + 1.5*comments + views/10, i.e. the same ranking).
+# Post types that can be marked solved. mark-solved/unmark-solved, the post
+# page permissions and the options menu all use this one definition (the menu
+# used to offer "solve" for discussion posts that the API then rejected).
+SOLVABLE_POST_TYPES = ("question", "problem")
+
 TRENDING_SCORE_SQL = (
     func.coalesce(Post.positive_reactions_count, 0) * 20
     + func.coalesce(Post.comments_count, 0) * 15
@@ -727,7 +732,10 @@ def get_post_options_menu(current_user, post_id):
             ).first()
             
             if connection:
-              has_connection = True
+                connection_status = connection.status
+                # Only an accepted connection counts as connected (get_post
+                # already did this; a pending/rejected request used to count).
+                has_connection = connection.status == "accepted"
                 
         
         # Check thread status
@@ -753,7 +761,7 @@ def get_post_options_menu(current_user, post_id):
                 }
         
         # Determine if post can be marked solved
-        can_solve = post.post_type in ["question", "discussion", "problem"] and post.student_id == current_user.id
+        can_solve = post.post_type in SOLVABLE_POST_TYPES and post.student_id == current_user.id
         
         return jsonify({
             "status": "success",
@@ -1438,7 +1446,7 @@ def get_post(current_user, post_id):
                 "permissions": {
                     "can_edit": is_author,
                     "can_delete": is_author,
-                    "can_mark_solved": is_author and post.post_type in ["question", "problem"],
+                    "can_mark_solved": is_author and post.post_type in SOLVABLE_POST_TYPES,
                     "can_comment": not post.is_locked,
                     "connection_with_author": connection_status
                 }
@@ -1641,14 +1649,15 @@ def unmark_solved(current_user, post_id):
         if post.student_id != current_user.id:
             return error_response("Only post author can unmark as solved", 403)
         
-        if post.post_type not in ["question","problem"]:
+        if post.post_type not in SOLVABLE_POST_TYPES:
             return error_response("Only questions and problems can be unmarked as solved")
         post.is_solved = False
-        post_comments = Comment.query.filter_by(post_id=post.id).all()
-        for comment in post_comments:
-            if comment.is_solution:
-                comment.is_solution = False
-        db.session.commit()  # ADD THIS
+        post.solved_at = None
+        # One UPDATE instead of loading every comment of the post.
+        Comment.query.filter(
+            Comment.post_id == post.id, Comment.is_solution.is_(True)
+        ).update({"is_solution": False}, synchronize_session=False)
+        db.session.commit()
         return success_response("Post unmarked as solved successfully")
     except Exception as e:
         db.session.rollback()
