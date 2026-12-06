@@ -1683,7 +1683,12 @@ def follow_post(current_user, post_id):
             student_id=current_user.id
         )
         db.session.add(follow)
-        db.session.commit()
+        try:
+            db.session.commit()
+        except IntegrityError:
+            # A concurrent request (double click / second tab) followed first.
+            db.session.rollback()
+            return error_response("Already following this post", 409)
         
         return success_response("Now following post"), 201
         
