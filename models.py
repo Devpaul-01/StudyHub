@@ -671,11 +671,9 @@ class Post(db.Model):
     tags       = db.Column(MutableList.as_mutable(JSONB_VARIANT), default=list)
 
     positive_reactions_count = db.Column(db.Integer, default=0)
-    dislikes_count           = db.Column(db.Integer, default=0)
     views_count              = db.Column(db.Integer, default=0)
     comments_count           = db.Column(db.Integer, default=0)
     bookmark_count           = db.Column(db.Integer, default=0)
-    helpful_reactions_count  = db.Column(db.Integer, default=0)
 
     thread_enabled = db.Column(db.Boolean, default=False)
 
@@ -835,7 +833,6 @@ class Bookmark(db.Model):
     notes          = db.Column(db.Text)
     tags           = db.Column(MutableList.as_mutable(db.JSON), default=list)
     bookmarked_at  = db.Column(db.DateTime, default=datetime.datetime.utcnow)
-    last_accessed_at = db.Column(db.DateTime)
 
     __table_args__ = (
         db.UniqueConstraint('post_id', 'student_id', name='unique_bookmark'),
@@ -1482,23 +1479,6 @@ class PostReaction(db.Model):
 
     def __repr__(self):
         return f"<Reaction: {self.reaction_type} on Post {self.post_id}>"
-
-
-class PostEvent(db.Model):
-    """Track post events for badges and analytics."""
-    __tablename__ = "post_events"
-
-    id              = db.Column(db.Integer, primary_key=True)
-    post_id         = db.Column(db.Integer, db.ForeignKey("posts.id", ondelete="CASCADE"), nullable=False, index=True)
-    event_type      = db.Column(db.String(50), nullable=False, index=True)
-    event_data      = db.Column(MutableDict.as_mutable(db.JSON), default=dict)
-    triggered_at    = db.Column(db.DateTime, default=datetime.datetime.utcnow)
-    processed       = db.Column(db.Boolean, default=False, index=True)
-    awarded_badge_id= db.Column(db.Integer, db.ForeignKey("badges.id"))
-
-    __table_args__ = (
-        db.UniqueConstraint('post_id', 'event_type', name='unique_post_event'),
-    )
 
 
 # ============================================================================

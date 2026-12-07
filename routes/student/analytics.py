@@ -809,7 +809,6 @@ def get_post_analytics(current_user, post_id):
                 "metrics": {
                     "views": post.views_count,
                     "reactions": post.positive_reactions_count,
-                    "dislikes": post.dislikes_count,
                     "comments": post.comments_count,
                     "bookmarks": post.bookmark_count,
                     "engagement_rate": engagement_rate
