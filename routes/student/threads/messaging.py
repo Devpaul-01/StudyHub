@@ -690,15 +690,6 @@ def edit_thread_message(current_user, thread_id, message_id):
         except tms.EditWindowExpiredError as e:
             return error_response(str(e), 403)
 
-        # ── REST-specific: mention re-detection (see docstring above) ──
-        # Same implementation as the send path: only newly mentioned members are
-        # notified, mentions removed from the text are dropped (audit NOTIF-06).
-        tms.sync_thread_mentions(
-            thread_id=thread_id, message_id=message_id,
-            sender_id=current_user.id, text_content=result.message.text_content,
-        )
-        db.session.commit()
-
         # ── Broadcast, matching the WS handler's own event/payload exactly ──
         try:
             from services.websocket_threads import thread_ws_manager

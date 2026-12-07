@@ -742,6 +742,12 @@ def edit_thread_message(*, user_id: int, message_id: int, new_text: str) -> Edit
     if not updated:
         db.session.rollback()
         raise MessageNotFoundError("Message not found or already deleted")
+
+    # One implementation for REST and WebSocket edits, in the same transaction
+    # as the edit (TH-22): only newly mentioned members are notified.
+    sync_thread_mentions(
+        thread_id=msg.thread_id, message_id=msg.id, sender_id=user_id, text_content=new_text,
+    )
     db.session.commit()
     db.session.refresh(msg)
 
