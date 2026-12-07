@@ -47,6 +47,7 @@ from extensions import db
 # must not touch — every cache in this plan is a consumer of the Phase 0
 # API, not a modifier of it).
 from services import cache_service
+from services.badge_triggers import schedule_badge_check
 
 logger = logging.getLogger(__name__)
 
@@ -194,8 +195,12 @@ def unblock_connection(unblocker_id, other_id, restore_to_accepted=False):
 # ============================================================================
 
 def accept_pending_connection(connection_id, receiver_id):
-    """pending -> accepted, only by the receiver. Returns rowcount (0 or 1)."""
-    return Connection.query.filter(
+    """pending -> accepted, only by the receiver. Returns rowcount (0 or 1).
+
+    On success both users get a badge evaluation once the caller commits
+    (connection-count badges); every acceptance path goes through here.
+    """
+    accepted = Connection.query.filter(
         Connection.id == connection_id,
         Connection.receiver_id == receiver_id,
         Connection.status == "pending",
@@ -208,6 +213,13 @@ def accept_pending_connection(connection_id, receiver_id):
         },
         synchronize_session=False,
     )
+    if accepted:
+        requester_id = db.session.query(Connection.requester_id).filter(
+            Connection.id == connection_id
+        ).scalar()
+        schedule_badge_check(receiver_id)
+        schedule_badge_check(requester_id)
+    return accepted
 
 
 def reject_pending_connection(connection_id, receiver_id):

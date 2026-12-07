@@ -49,6 +49,7 @@ from services.connection_service import (
 # a named template) rather than constructing Notification(...) directly, so the
 # recipient's setting, blocks, links and the after-commit push apply to all of them.
 from services import notification_service, onboarding_service
+from services.badge_triggers import schedule_badge_check
 from services.activity_service import record_live_activity
 # Phase 5b (Document 4 §1): send/accept/reject requests, help-broadcast/
 # volunteer, block-adjacent actions -> WRITE_HEAVY; mark-seen/status checks
@@ -1408,6 +1409,11 @@ def send_connection_request(current_user, user_id):
             receiver_seen=False,
         )
         db.session.add(connection)
+        if is_instant:
+            # Connection-count badges for both sides, after the commit below
+            # (dropped automatically if the INSERT loses the race).
+            schedule_badge_check(current_user.id)
+            schedule_badge_check(user_id)
 
         # uq_connections_pair can reject this INSERT if the other user's
         # request landed first. Report whatever state actually won the race,
