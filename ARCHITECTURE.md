@@ -426,24 +426,24 @@ sequenceDiagram
 
 ```mermaid
 flowchart LR
-    subgraph Callers
-        A[Post liked/marked helpful]
-        B[Comment marked solution]
-        C[Badge criteria met]
-        D[Login streak]
-        E[Thread milestone]
+    subgraph Callers["Callers (the only three that award today)"]
+        A["Post reaches 10/50/100 likes<br/>(once per post)"]
+        B["Comment marked solution<br/>(reversed on unmark/switch)"]
+        C["Comment marked helpful<br/>(once per marker per comment)"]
     end
-    A & B & C & D & E --> AWARD["award_reputation()<br/>services/reputation_service.py"]
+    A & B & C --> AWARD["award_reputation()<br/>services/reputation_service.py"]
+    AWARD --> LOCK["Lock user row (FOR UPDATE)"]
+    AWARD --> IDEM["idempotency_key -> UNIQUE index<br/>repeat = no-op"]
     AWARD --> FLOOR[Floor reputation at 0]
     AWARD --> TIER["get_reputation_level()<br/>ONE shared lookup table"]
-    AWARD --> HIST[Write ReputationHistory row<br/>before/after values]
-    AWARD --> INVAL["Invalidate this user's<br/>rank/breakdown/analytics cache"]
+    AWARD --> HIST["Write ReputationHistory row<br/>applied delta + before/after"]
+    AWARD -.->|after commit| INVAL["Bump per-user cache version +<br/>invalidate rep/analytics/badge-progress keys"]
     TIER --> LEVELUP{Level changed?}
-    LEVELUP -->|yes| NOTIFY[notify_level_up]
+    LEVELUP -->|yes| NOTIFY["notify_level_up +<br/>schedule badge check (job)"]
     LEVELUP -->|no| DONE[Return, caller commits]
 ```
 
-`award_reputation()` is the only function in the codebase that mutates `User.reputation`. It floors the result at zero, recomputes the user's tier from a single shared lookup table (`services/reputation_levels.py`), and writes an auditable `ReputationHistory` row with the before/after values — all in the same call, so a reputation change and its audit trail can never exist independently of each other.
+`award_reputation()` is the only function in the codebase that mutates `User.reputation`. It floors the result at zero, recomputes the user's tier from a single shared lookup table (`services/reputation_levels.py`), and writes an auditable `ReputationHistory` row with the before/after values and the applied delta — all in the same call, so a reputation change and its audit trail can never exist independently of each other.
 
 The reputation-tier lookup used to exist in up to four separate places across the codebase — and they disagreed at boundary values. `User.update_reputation_level()`'s own docstring documents the specific bug this caused: one implementation used strict `<` comparisons for tier boundaries while the shared table used an inclusive min/max range, and the two disagreed at exactly `reputation == 1000`. Consolidating to one table, read by every module that needs it (badges, leaderboard, the reputation service itself), removes the class of bug entirely rather than fixing the one instance that happened to be caught.
 
@@ -452,6 +452,10 @@ The screenshot below shows the ledger in the actual profile UI — the +189 / -0
 ![Annotated reputation history screenshot showing the immutable ledger the displayed totals are computed from](assets/architecture/annotated-reputation-ledger.png)
 
 **Cache invalidation is deliberately partial, not total.** After a reputation change commits, the acting user's own caches are retired: `award_reputation()` only *schedules* the invalidation and it runs from a session `after_commit` hook (discarded on rollback), because invalidating before the commit lets a concurrent reader re-cache the old value for a full TTL. Per-user leaderboard caches (rank, nearby, standing, connections, breakdown) embed a version counter (`sh:1:ver:{user_id}`, see `cache_service.cached(version_key=...)`), so retiring all of them is a single `INCR` rather than a keyspace `SCAN`. It does **not** invalidate the shared global leaderboard page cache, even though one user's reputation change can in principle shift every other user's rank. Fan-out invalidation on every reputation write across the platform would defeat the cache; the 60-second TTL is the accepted trade-off (§13), and the shared pages use single-flight so an expiry costs one recomputation, not one per concurrent request.
+
+**Taking an award back.** `reverse_reputation()` appends a compensating (negative) ledger row for the newest not-yet-reversed award of an action/object pair (unique key `rev:<award id>`), so history stays append-only. Unmarking or switching a solution uses it; the solution reward's idempotency key carries the marking time, so a replayed request cannot pay twice while a genuine re-mark after an unmark pays again.
+
+**Badges.** Badge definitions (`BADGE_DEFINITIONS`) are data, seeded idempotently on startup and by `flask seed-badges` (opt out of the startup run with `SEED_BADGES_ON_STARTUP=false`). Badges are evaluated by `check_badges_job` on a dedicated RQ queue (`sh:1:rq:badges`); `services/badge_triggers.schedule_badge_check()` enqueues it after the transaction commits for the events that change badge inputs — post created, login, connection made, thread created/joined, helpful mark, reputation level change. `POST /badges/check-all` remains a manual fallback. Awards are race-safe (the insert runs in a SAVEPOINT against `UNIQUE(user_id, badge_id)`, `Badge.awarded_count` is an atomic increment), services never commit, badges are permanent (never revoked when numbers later fall), and "Early Adopter" is measured against `PLATFORM_LAUNCH_DATE` when set (otherwise the earliest `joined_at`). "Reputation Master" requires 1001, the start of the Master tier.
 
 ---
 
