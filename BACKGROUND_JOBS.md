@@ -230,6 +230,15 @@ Four named queues, all consumed by the same `worker.py` process (or several, for
 - **Arguments:** `user_id` only.
 - **Idempotency:** already-earned badges are skipped and a concurrent duplicate award is absorbed by `UNIQUE(user_id, badge_id)`, so retries and double-enqueues are harmless.
 
+### 3.3g `delete_storage_assets_job`
+
+Maintenance queue. Enqueued **after the commit** of a post deletion (author route and moderator
+removal) with the Cloudinary assets (`{public_id, resource_type}`) referenced by the post and its
+comments. Idempotent (an asset that is already gone counts as success); raises if any asset could not
+be deleted so `STORAGE_CLEANUP_RETRY` (3 attempts, 30 s then 5 min) engages. If Redis/the queue is
+unavailable the caller falls back to one best-effort inline attempt so files aren't leaked just because
+Redis is down. Takes plain values only, like every job here.
+
 ### 3.4 Retry configuration (`job_specs.py`)
 
 Retry policy is scoped per job, not a single blanket setting applied to every queue. A low-stakes, easily-repeated job and a user-facing email send don't warrant the same number of attempts or the same backoff curve, and `job_specs.py` exists specifically so that distinction is visible in one place rather than buried at each individual `enqueue()` call:

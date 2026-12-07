@@ -1002,8 +1002,18 @@ Previously generated notes for a thread. **Auth:** required, members-only.
 Main feed, cursor-paginated. `filter`: `all`/`connections`/`department`/`trending`/`unsolved`.
 `limit` max 20. Optional `post_type` filter. **Auth:** required.
 
+`next_cursor` is **opaque** — pass it back unchanged. It encodes the last row's sort key
+(`(posted_at, id)`, or `(score, posted_at, id)` for `trending`), so pages never repeat or skip
+rows. A malformed cursor returns **400**. `filter=department` returns an empty feed when the
+user's profile has no department.
+
+### `PUT` / `DELETE /student/posts/{post_id}/like`
+Idempotent like state: `PUT` ⇒ liked, `DELETE` ⇒ not liked. Repeating a request is a no-op.
+Returns `{ liked, count, changed }` — always the authoritative state. **Auth:** required.
+
 ### `POST /student/posts/{post_id}/react`
-Toggle a like. Returns `201` when newly liked, `200` when unliked. **Auth:** required.
+Toggle a like (legacy; prefer `PUT`/`DELETE …/like`). Returns `201` when newly liked, `200` when
+unliked, with `{ liked, reacted, count, changed }`. Race-safe. **Auth:** required.
 
 ### `POST /student/posts/resource/upload`
 `multipart/form-data`, field `file`. Images/documents content-validated. **Auth:** required.
@@ -1022,8 +1032,9 @@ Questions/problems grouped by solved status, with a `summary` breakdown. **Auth:
 **400** on an invalid `status`.
 
 ### `POST /student/posts/{post_id}/view`
-Idempotent per user — calling this repeatedly doesn't re-increment the view counter (compare to
-`GET /student/posts/{post_id}` below, which does increment every time). **Auth:** required.
+Records a view. `views_count` = number of **unique viewers**; the author is not counted. Idempotent
+per user and safe under concurrent duplicates (unique `(user_id, post_id)`). `GET
+/student/posts/{post_id}` does **not** change the counter. **Auth:** required.
 
 ### `GET /student/posts/{post_id}/metrics`
 Views, reactions, comments, bookmarks, engagement rate, daily view breakdown, trending flag.
@@ -1055,10 +1066,13 @@ Minimal id/title/content lookup — useful for link previews. **Auth:** required
 
 ### `GET /student/posts/{post_id}`
 Full detail — post, stats, author, your interaction state, and edit/delete permissions.
-**Increments the view counter on every call**, unlike `/view` above. **Auth:** required.
+Does not change the view counter (use `/view`). **Auth:** required.
 
 ### `DELETE /student/posts/{post_id}`
-Author-only. Cascades comments/reactions/bookmarks/threads and cleans up views/follows/mentions.
+Author-only. Deletes the post's comments/reactions/bookmarks/views/follows/mentions and the
+notifications pointing at it, detaches reports (they keep a content snapshot), fixes bookmark-folder
+and `total_posts` counters, and removes Cloudinary files after the commit (retryable RQ job). The
+post's **discussion thread is kept** (`post_id` becomes `NULL`) — it belongs to its members.
 **Auth:** required.
 
 ### `PATCH /student/posts/{post_id}/edit`
