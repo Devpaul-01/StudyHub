@@ -21,6 +21,7 @@ import time
 import traceback
 from services.reputation_service import check_and_award_milestone
 from services.atomic_counters import adjust_counter
+from services.badge_triggers import schedule_badge_check
 from sqlalchemy.exc import IntegrityError
 
 import mimetypes
@@ -1221,6 +1222,8 @@ def create_post(current_user):
             synchronize_session=False,
         )
         db.session.expire(current_user, ["total_posts"])  # reload on next read
+        # Evaluate badges (First Post, Prolific Writer...) once this commits.
+        schedule_badge_check(current_user.id)
         
         # Update activity
         update_user_activity(current_user.id, "post")
