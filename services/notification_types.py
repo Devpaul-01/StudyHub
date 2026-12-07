@@ -31,6 +31,8 @@ GROUPS = (
         "thread_invite", "thread_invite_accepted", "thread_join_request",
         "thread_join_approved", "thread_member_added", "thread_member_left",
         "thread_removed", "thread_role_updated", "thread_deleted",
+        "thread_join_rejected", "thread_invite_declined",
+        "thread_member_joined", "thread_ownership_transferred",
     )),
     ("homework", "Homework", (
         "homework_help_offer", "homework_solution_submitted",

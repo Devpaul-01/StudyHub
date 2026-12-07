@@ -431,6 +431,7 @@ def transfer_thread_ownership(current_user, thread_id):
             notification_type="thread_ownership_transferred",
             related_type="thread",
             related_id=thread_id,
+            actor_id=current_user.id,
         )])
         try:
             from services.websocket_threads import thread_ws_manager
@@ -738,6 +739,7 @@ def request_join_thread(current_user, resource_id):
                 notification_type="thread_join_request",
                 related_type="thread",
                 related_id=thread_id,
+                actor_id=current_user.id,
             ) for manager_id in manager_ids])
             return success_response(
                 "Join request sent",
@@ -927,6 +929,7 @@ def reject_join_request(current_user, thread_id, request_id):
             notification_type="thread_join_rejected",
             related_type="thread",
             related_id=thread_id,
+            actor_id=current_user.id,
         )])
         return success_response("Join request rejected")
 
@@ -1258,6 +1261,7 @@ def decline_thread_invite(current_user, invite_id):
                 notification_type="thread_invite_declined",
                 related_type="thread",
                 related_id=thread.id,
+                actor_id=current_user.id,
             )
             db.session.commit()
         return success_response("Invitation declined")
