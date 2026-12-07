@@ -47,7 +47,7 @@ services/reputation_levels.py (routes/student/reputation_levels.py is now
 just a re-export shim); this file imports from the new location.
 """
 
-from enum import Enum
+import logging
 
 from sqlalchemy import event, select
 from sqlalchemy.orm import Session
@@ -57,33 +57,7 @@ from services.reputation_levels import get_reputation_level
 from services import notification_service
 from services import cache_service
 
-
-class ReputationAction(str, Enum):
-    """
-    Document 1 §3.3 B-5 fix: REPUTATION_ACTIONS' keys were previously
-    referenced elsewhere as raw strings (e.g.
-    posts.py::award_reputation(commenter.id, "comment_marked_solution", ...)),
-    so a typo would silently no-op inside award_reputation's
-    `if not action and not custom_points: return None` fallback instead of
-    failing loudly. This enum gives call sites an attribute to reference
-    instead (ReputationAction.COMMENT_MARKED_SOLUTION), so a typo now fails
-    at import/attribute-access time.
-
-    Kept in sync 1:1 with REPUTATION_ACTIONS below — the enum VALUE is the
-    dict key, so `ReputationAction.POST_10_LIKES.value == "post_10_likes"`
-    and `REPUTATION_ACTIONS[ReputationAction.POST_10_LIKES.value]` both work.
-    """
-    POST_10_LIKES = "post_10_likes"
-    POST_50_LIKES = "post_50_likes"
-    POST_100_LIKES = "post_100_likes"
-    COMMENT_MARKED_SOLUTION = "comment_marked_solution"
-    COMMENT_MARKED_HELPFUL = "comment_marked_helpful"
-    POST_MARKED_HELPFUL = "post_marked_helpful"
-    POST_DISLIKED = "post_disliked"
-    CONTENT_REPORTED = "content_reported"
-    HELPFUL_STREAK_7 = "helpful_streak_7"
-    THREAD_CREATED = "thread_created"
-    THREAD_COMPLETED = "thread_completed"
+logger = logging.getLogger(__name__)
 
 
 REPUTATION_ACTIONS = {
@@ -119,6 +93,16 @@ _TIP_TEMPLATES = {
     "post_50_likes": "🏆 Posts reaching 50 likes earn {points} pts",
     "post_100_likes": "🌟 Posts reaching 100 likes earn {points} pts",
 }
+
+
+def awardable_actions():
+    """REPUTATION_ACTIONS restricted to the actions that are really awarded."""
+    return {key: REPUTATION_ACTIONS[key] for key in AWARDED_ACTION_KEYS}
+
+
+def action_points(action_key):
+    """Point value of an action (single source for notification/UI text)."""
+    return REPUTATION_ACTIONS[action_key]["points"]
 
 
 def scoring_tips():
@@ -191,7 +175,12 @@ def award_reputation(user_id, action_key, related_type=None, related_id=None, cu
     or None if the user doesn't exist or no valid action/points were given.
     """
     action = REPUTATION_ACTIONS.get(action_key)
-    if not action and not custom_points:
+    if action is None and custom_points is None:
+        logger.warning("award_reputation: unknown action %r (user_id=%s) -- ignored",
+                       action_key, user_id)
+        return None
+    requested_points = custom_points if custom_points is not None else action["points"]
+    if not requested_points:
         return None
 
     # Lock the user row for the rest of the transaction. The update below is
@@ -226,8 +215,6 @@ def award_reputation(user_id, action_key, related_type=None, related_id=None, cu
         .limit(1)
     ).first():
         return None
-
-    requested_points = custom_points if custom_points else action["points"]
 
     reputation_before = user.reputation or 0
     user.reputation = max(0, reputation_before + requested_points)
@@ -284,41 +271,102 @@ def award_reputation(user_id, action_key, related_type=None, related_id=None, cu
     history.leveled_up = leveled_up
     history.new_level_name = new_level["name"] if leveled_up else None
 
+    logger.info(
+        "reputation_award user_id=%s action=%s requested=%s applied=%s before=%s after=%s "
+        "related=%s:%s key=%s leveled_up=%s",
+        user_id, history.action, requested_points, points_change,
+        reputation_before, user.reputation, related_type, related_id,
+        idempotency_key, leveled_up,
+    )
+
     return history
 
 
+def reverse_reputation(user_id, action_key, related_type, related_id):
+    """
+    Take back the newest not-yet-reversed award of ``action_key`` for the
+    given related object by appending a compensating (negative) ledger row,
+    so the ledger stays append-only.
+
+    Idempotent: each award can be reversed at most once (unique key
+    ``rev:<award row id>``). Returns the new ReputationHistory row, or None
+    if there was nothing to reverse. Does NOT commit.
+    """
+    awards = db.session.execute(
+        select(ReputationHistory)
+        .where(
+            ReputationHistory.user_id == user_id,
+            ReputationHistory.action == action_key,
+            ReputationHistory.related_type == related_type,
+            ReputationHistory.related_id == related_id,
+            ReputationHistory.points_change > 0,
+        )
+        .order_by(ReputationHistory.id.desc())
+    ).scalars().all()
+    for award in awards:
+        history = award_reputation(
+            user_id, f"{action_key}_reversed", related_type, related_id,
+            custom_points=-award.points_change,
+            idempotency_key=f"rev:{award.id}",
+        )
+        if history is not None:       # None == this award was already reversed
+            return history
+    return None
+
+
+# like-count threshold -> action key
 _POST_LIKE_MILESTONES = {10: "post_10_likes", 50: "post_50_likes", 100: "post_100_likes"}
 
 
-def check_and_award_milestone(user_id, post_id=None, comment_id=None):
+def check_and_award_milestone(user_id, post_id=None):
     """
-    Check whether a post/comment interaction just crossed a reputation
-    milestone (post like-count thresholds today) and award reputation if so.
+    Award each like-count milestone the post has reached and not yet been
+    paid for -- exactly once per (post, milestone), ever.
 
-    Does NOT commit — same convention as award_reputation() above (this
-    function only ever calls award_reputation, never touches db.session
-    directly, so it was already commit-free before this move).
+    The trigger is ``count >= threshold`` plus the ledger rather than an
+    equality test on a mutable counter: like/unlike toggling around a
+    boundary cannot re-award (the ledger remembers), and a counter that
+    jumped past a boundary (two simultaneous likes) still pays the milestone
+    it skipped. Rows written before idempotency keys existed are matched on
+    (action, post) via ``once_per_related``.
+
+    Does NOT commit -- same convention as award_reputation(). Returns the
+    list of newly created history rows.
     """
-    if post_id:
-        post = Post.query.get(post_id)
-        if post and post.student_id == user_id:
-            milestone_action = _POST_LIKE_MILESTONES.get(post.positive_reactions_count)
-            if milestone_action:
-                # Like/unlike/like at the threshold used to pay out every time
-                # the count passed through it. Each milestone is one-time per
-                # post. The cheap read first avoids taking the author's row
-                # lock on every like of a popular post.
-                already = db.session.execute(
-                    select(ReputationHistory.id).where(
-                        ReputationHistory.user_id == user_id,
-                        ReputationHistory.action == milestone_action,
-                        ReputationHistory.related_type == "post",
-                        ReputationHistory.related_id == post_id,
-                    ).limit(1)
-                ).first()
-                if not already:
-                    award_reputation(
-                        user_id, milestone_action, "post", post_id,
-                        idempotency_key=f"{milestone_action}:post:{post_id}",
-                        once_per_related=True,
-                    )
+    if not post_id:
+        return []
+    post = Post.query.get(post_id)
+    if not post or post.student_id != user_id:
+        return []
+
+    count = post.positive_reactions_count or 0
+    reached = [action for threshold, action in sorted(_POST_LIKE_MILESTONES.items()) if count >= threshold]
+    if not reached:
+        return []
+
+    # One cheap read first so a popular post's likes do not each take the
+    # author's row lock just to discover everything is already paid.
+    already = {
+        row[0]
+        for row in db.session.execute(
+            select(ReputationHistory.action).where(
+                ReputationHistory.user_id == user_id,
+                ReputationHistory.related_type == "post",
+                ReputationHistory.related_id == post_id,
+                ReputationHistory.action.in_(reached),
+            )
+        )
+    }
+
+    awarded = []
+    for action_key in reached:
+        if action_key in already:
+            continue
+        history = award_reputation(
+            user_id, action_key, "post", post_id,
+            idempotency_key=f"{action_key}:post:{post_id}",
+            once_per_related=True,
+        )
+        if history is not None:
+            awarded.append(history)
+    return awarded

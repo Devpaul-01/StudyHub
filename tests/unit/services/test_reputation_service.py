@@ -198,36 +198,67 @@ def test_check_and_award_milestone_exact_10_likes(db_session, make_user, make_po
     )
 
 
-def test_check_and_award_milestone_exact_50_likes(db_session, make_user, make_post):
+def test_check_and_award_milestone_50_likes_awards_the_50_milestone(db_session, make_user, make_post):
     user = make_user()
     post = make_post(user, positive_reactions_count=50)
     with patch("services.reputation_service.award_reputation") as mock_award:
         reputation_service.check_and_award_milestone(user.id, post_id=post.id)
-    mock_award.assert_called_once_with(
+    mock_award.assert_any_call(
         user.id, "post_50_likes", "post", post.id,
         idempotency_key=f"post_50_likes:post:{post.id}", once_per_related=True,
     )
 
 
-def test_check_and_award_milestone_exact_100_likes(db_session, make_user, make_post):
+def test_check_and_award_milestone_100_likes_awards_the_100_milestone(db_session, make_user, make_post):
     user = make_user()
     post = make_post(user, positive_reactions_count=100)
     with patch("services.reputation_service.award_reputation") as mock_award:
         reputation_service.check_and_award_milestone(user.id, post_id=post.id)
-    mock_award.assert_called_once_with(
+    mock_award.assert_any_call(
         user.id, "post_100_likes", "post", post.id,
         idempotency_key=f"post_100_likes:post:{post.id}", once_per_related=True,
     )
 
 
-def test_check_and_award_milestone_does_not_retrigger_past_threshold(db_session, make_user, make_post):
-    """Exact-equality-on-milestone-value behavior: 11 likes (just past the
-    10-like threshold) must NOT re-trigger post_10_likes."""
+def test_check_and_award_milestone_pays_a_skipped_boundary(db_session, make_user, make_post):
+    """A counter that jumped past 10 (two simultaneous likes) still pays the
+    10-like milestone once; 50 reached means both 10 and 50 are due."""
     user = make_user()
-    post = make_post(user, positive_reactions_count=11)
+    post = make_post(user, positive_reactions_count=50)
     with patch("services.reputation_service.award_reputation") as mock_award:
         reputation_service.check_and_award_milestone(user.id, post_id=post.id)
+    assert [c.args[1] for c in mock_award.call_args_list] == ["post_10_likes", "post_50_likes"]
+
+
+def test_check_and_award_milestone_below_threshold_awards_nothing(db_session, make_user, make_post):
+    user = make_user()
+    post = make_post(user, positive_reactions_count=9)
+    with patch("services.reputation_service.award_reputation") as mock_award:
+        assert reputation_service.check_and_award_milestone(user.id, post_id=post.id) == []
     mock_award.assert_not_called()
+
+
+def test_milestone_toggle_around_boundary_pays_once(db_session, make_user, make_post):
+    """like/unlike/like at the 10-like boundary used to re-award every time."""
+    user = make_user(reputation=0)
+    post = make_post(user, positive_reactions_count=10)
+    for count in (10, 9, 10, 9, 10, 11):
+        post.positive_reactions_count = count
+        reputation_service.check_and_award_milestone(user.id, post_id=post.id)
+        db_session.commit()
+    assert user.reputation == 5
+    assert ReputationHistory.query.filter_by(user_id=user.id, action="post_10_likes").count() == 1
+
+
+def test_milestone_skips_legacy_rows_without_idempotency_key(db_session, make_user, make_post):
+    user = make_user(reputation=5)
+    post = make_post(user, positive_reactions_count=11)
+    db_session.add(ReputationHistory(
+        user_id=user.id, action="post_10_likes", points_change=5,
+        related_type="post", related_id=post.id, reputation_before=0, reputation_after=5))
+    db_session.commit()
+    assert reputation_service.check_and_award_milestone(user.id, post_id=post.id) == []
+    assert user.reputation == 5
 
 
 def test_check_and_award_milestone_ignores_other_users_post(db_session, make_user, make_post):
@@ -333,3 +364,53 @@ def test_awarded_actions_really_have_call_sites():
     for key in reputation_service.AWARDED_ACTION_KEYS:
         wired = key in milestone_actions or f'"{key}"' in route_source
         assert wired, f"{key} is advertised but has no award call site"
+
+
+# ============================================================================
+# reverse_reputation / helpers / unknown actions
+# ============================================================================
+
+def test_reverse_reputation_appends_compensating_row_once(db_session, make_user):
+    user = make_user(reputation=0)
+    reputation_service.award_reputation(user.id, "comment_marked_solution", "comment", 9)
+    assert user.reputation == 15
+
+    rev = reputation_service.reverse_reputation(user.id, "comment_marked_solution", "comment", 9)
+    assert rev.points_change == -15 and user.reputation == 0
+    assert rev.action == "comment_marked_solution_reversed"
+
+    assert reputation_service.reverse_reputation(user.id, "comment_marked_solution", "comment", 9) is None
+    assert user.reputation == 0
+    assert ReputationHistory.query.filter_by(user_id=user.id).count() == 2
+
+
+def test_reverse_reputation_handles_repeated_award_cycles(db_session, make_user):
+    user = make_user(reputation=0)
+    for _ in range(2):
+        reputation_service.award_reputation(user.id, "comment_marked_solution", "comment", 9)
+        reputation_service.reverse_reputation(user.id, "comment_marked_solution", "comment", 9)
+    assert user.reputation == 0
+
+
+def test_reverse_reputation_without_award_returns_none(db_session, make_user):
+    user = make_user(reputation=10)
+    assert reputation_service.reverse_reputation(user.id, "comment_marked_solution", "comment", 1) is None
+    assert user.reputation == 10
+
+
+def test_awardable_actions_matches_awarded_keys_and_points():
+    assert set(reputation_service.awardable_actions()) == set(reputation_service.AWARDED_ACTION_KEYS)
+    assert reputation_service.action_points("comment_marked_solution") == 15
+
+
+def test_unknown_action_warns_and_is_ignored(db_session, make_user, caplog):
+    user = make_user(reputation=5)
+    with caplog.at_level("WARNING"):
+        assert reputation_service.award_reputation(user.id, "typo_action") is None
+    assert "unknown action" in caplog.text and user.reputation == 5
+
+
+def test_zero_custom_points_is_ignored_not_treated_as_unset(db_session, make_user):
+    user = make_user(reputation=5)
+    assert reputation_service.award_reputation(user.id, "comment_marked_helpful", custom_points=0) is None
+    assert user.reputation == 5
