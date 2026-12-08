@@ -28,6 +28,7 @@ from sqlalchemy import and_, or_
 from models import (
     Connection, Post, StudentProfile, Thread, ThreadMember, User, db,
 )
+from services.badge_triggers import schedule_badge_check
 
 MIN_TITLE_LEN        = 5
 MAX_TITLE_LEN        = 200
@@ -286,6 +287,9 @@ def create_thread_row(
     db.session.add(ThreadMember(thread_id=thread.id, student_id=creator.id, role="creator"))
     for user in members:
         db.session.add(ThreadMember(thread_id=thread.id, student_id=user.id, role="member"))
+
+    # Thread-creation badges for the creator, evaluated after the caller commits.
+    schedule_badge_check(creator.id)
 
     return CreatedThread(thread=thread, added_members=members)
 

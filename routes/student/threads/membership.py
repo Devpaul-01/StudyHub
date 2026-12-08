@@ -33,6 +33,7 @@ from routes.student.helpers import (
 from services.ai_provider_service import call_ai_response
 from services.thread_authorization import is_moderator_or_creator, require_moderator_or_creator
 from services import notification_service
+from services.badge_triggers import schedule_badge_check
 from services.activity_service import record_live_activity
 # AUDIT BUG-5 FIX: require_moderator_or_creator raises AuthorizationError
 # (errors.py) on a failed permission check. Every route below wraps its
@@ -584,6 +585,12 @@ def _reserve_slots(thread_id: int, n: int = 1) -> bool:
         },
         synchronize_session=False,
     )
+    if updated == 1:
+        # Member-count badges belong to the thread's creator; evaluated by a
+        # job once the caller commits (every join path claims slots here).
+        schedule_badge_check(
+            db.session.query(Thread.creator_id).filter(Thread.id == thread_id).scalar()
+        )
     return updated == 1
 
 
