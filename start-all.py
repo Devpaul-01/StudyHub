@@ -69,14 +69,14 @@ _shutdown_event = threading.Event()
 
 def _run_worker_thread(app):
     """
-    Runs an RQ SimpleWorker against both queues, inside a background
+    Runs an RQ SimpleWorker against every queue (email, push, badges, maintenance), inside a background
     thread of THIS process. See module docstring for why SimpleWorker
     (no fork) is required here, unlike worker.py's dedicated-process
     use of the default forking Worker.
     """
     from rq import SimpleWorker
     from extensions import redis_client
-    from services.job_queue import email_queue, badge_queue, maintenance_queue
+    from services.job_queue import email_queue, push_queue, badge_queue, maintenance_queue
 
     class _ThreadSafeSimpleWorker(SimpleWorker):
         """
@@ -107,11 +107,11 @@ def _run_worker_thread(app):
 
     with app.app_context():
         worker = _ThreadSafeSimpleWorker(
-            [email_queue, badge_queue, maintenance_queue], connection=redis_client
+            [email_queue, push_queue, badge_queue, maintenance_queue], connection=redis_client
         )
         logger.info(
             "[START_ALL_WORKER_THREAD_STARTED] queues=%s",
-            [q.name for q in [email_queue, badge_queue, maintenance_queue]],
+            [q.name for q in [email_queue, push_queue, badge_queue, maintenance_queue]],
         )
         try:
             # burst=False: keep processing jobs as they arrive, for the
