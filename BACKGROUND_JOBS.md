@@ -157,7 +157,7 @@ flowchart LR
     WK -->|exhausted retries| FAILED["RQ FailedJobRegistry<br/>(inspectable, not silently dropped)"]
 ```
 
-Three named queues, all consumed by the same `worker.py` process (or several, for horizontal scale): `email_queue`, `push_queue` (phone push notifications, §3.3e) and `maintenance_queue`. Separating them by name — rather than one generic queue — means a burst of email sends can't starve maintenance jobs behind it in the same FIFO line, and vice versa.
+Four named queues, all consumed by the same `worker.py` process (or several, for horizontal scale) and by `start-all.py`'s in-process worker thread: `email_queue`, `push_queue` (phone push notifications, §3.3e), `badge_queue` (per-user badge evaluation, §3.3f) and `maintenance_queue`. Separating them by name — rather than one generic queue — means a burst of email sends can't starve maintenance jobs behind it in the same FIFO line, and vice versa.
 
 ### 3.1 `send_email_job`
 
@@ -224,6 +224,12 @@ Three named queues, all consumed by the same `worker.py` process (or several, fo
 - **Outcomes:** `sent`; `no_token`; `unregistered` (the token is dead, so it is removed unless the user registered a newer one while the job ran); a transient failure **raises** so RQ retries it (`PUSH_DELIVERY_RETRY`). After the retries the notification still exists in the app, so giving up is fine.
 - **Needs:** the worker must have `FIREBASE_CREDENTIALS_PATH` (see README); without it the job is never enqueued.
 
+### 3.3f `check_badges_job`
+
+- **Purpose:** Evaluates every active badge for one user and awards what they have earned (`services/jobs/badge_jobs.py`). Enqueued by `badge_triggers.schedule_badge_check()` **after** the triggering transaction commits (post created, login, connection made, thread created/joined, helpful mark, reputation level change); a failed enqueue is logged and swallowed, and the next trigger or `POST /badges/check-all` catches the user up.
+- **Arguments:** `user_id` only.
+- **Idempotency:** already-earned badges are skipped and a concurrent duplicate award is absorbed by `UNIQUE(user_id, badge_id)`, so retries and double-enqueues are harmless.
+
 ### 3.4 Retry configuration (`job_specs.py`)
 
 Retry policy is scoped per job, not a single blanket setting applied to every queue. A low-stakes, easily-repeated job and a user-facing email send don't warrant the same number of attempts or the same backoff curve, and `job_specs.py` exists specifically so that distinction is visible in one place rather than buried at each individual `enqueue()` call:
@@ -238,6 +244,7 @@ Retry policy is scoped per job, not a single blanket setting applied to every qu
 | `purge_orphan_message_uploads_job` | 3 | `[30, 300]` — escalating (`MESSAGE_UPLOAD_SWEEP_RETRY`) |
 | `purge_old_notifications_job` | 3 | `[30, 300]` — escalating (`NOTIFICATION_CLEANUP_RETRY`) |
 | `deliver_push_notification_job` | 2 | `[10, 60]` — escalating (`PUSH_DELIVERY_RETRY`) |
+| `check_badges_job` | 3 | `[10, 60]` (`BADGE_CHECK_RETRY`) — idempotent, so retries are safe |
 
 The email job's tighter initial backoff (10s) reflects that a transient SMTP hiccup is often gone within seconds; the cleanup job's wider spread (30s → 300s) gives more room for whatever caused a batch delete to fail — a lock contention, a transient connection drop — to clear before retrying a heavier operation.
 
@@ -258,7 +265,7 @@ sequenceDiagram
         WP->>Op: Log error, exit(1)
         Note over WP: Prevents this process from also<br/>becoming a scheduler-lock participant
     else SCHEDULER_ENABLED is false/unset
-        WP->>RQ: Instantiate Worker([email_queue, push_queue, maintenance_queue])
+        WP->>RQ: Instantiate Worker([email_queue, push_queue, badge_queue, maintenance_queue])
         RQ->>RQ: work(burst=False) — block, process jobs as they arrive
     end
 ```
