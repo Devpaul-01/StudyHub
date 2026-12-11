@@ -268,7 +268,7 @@ StudyHub has been under active development since JANUARY 2025 . The current git 
 
 ## Project Links
 
-- **Live:** [https://studyhub-two-psi.vercel.app/](https://studyhub-two-psi.vercel.app/)
+
 - **Architecture:** [`ARCHITECTURE.md`](ARCHITECTURE.md)
 - **Product Overview:** [`PRODUCT_OVERVIEW.md`](PRODUCT_OVERVIEW.md)
 - **Background Jobs:** [`BACKGROUND_JOBS.md`](BACKGROUND_JOBS.md)
