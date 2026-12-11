@@ -5,7 +5,7 @@
 
 **Status:** Actively in development. Core features — auth, feed, bookmarks, threads, homework, AI assistant, real-time presence — are deployed and working well; I'm still fixing bugs and implementing new features. Known gaps and planned improvements are documented rather than hidden.
 
-**Live:** [https://studyhub-two-psi.vercel.app/](https://studyhub-two-psi.vercel.app/)
+
 
 Try this:
 - Sign up and complete onboarding to see compatibility-ranked matches
