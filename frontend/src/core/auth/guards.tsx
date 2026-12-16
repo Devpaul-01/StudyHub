@@ -29,6 +29,10 @@ export function RequireAuth() {
     )
   }
   if (!user) {
+    // Guard against a redirect loop if no feature registered the login route.
+    if (location.pathname === AUTH_PATHS.login) {
+      return <ErrorState error={new ApiError({ kind: 'not_found', message: 'The sign-in page is not available.' })} />
+    }
     const next = location.pathname + location.search + location.hash
     const params = new URLSearchParams()
     if (next !== '/') params.set('next', next)
