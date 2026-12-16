@@ -19,4 +19,9 @@ export default tseslint.config(
       'no-restricted-properties': ['error', { object: 'window', property: 'fetch', message: 'Use the shared client from @/core/api instead of fetch.' }],
     },
   },
+  {
+    // The API layer is the one place allowed to talk to the network directly.
+    files: ['src/core/api/**', 'src/test/**', '**/*.test.{ts,tsx}'],
+    rules: { 'no-restricted-globals': 'off', 'no-restricted-properties': 'off' },
+  },
 )
