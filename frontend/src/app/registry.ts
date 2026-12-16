@@ -1,4 +1,6 @@
+import { createElement } from 'react'
 import type { RouteObject } from 'react-router'
+import { LegacyRedirect as LegacyRedirectRoute } from '@/layouts/legacy-redirect'
 import type { FeatureDefinition, HeaderAction, NavItem, RouteHandle, UserMenuItem } from './feature'
 
 export interface FeatureRegistry {
@@ -51,6 +53,12 @@ export function buildRegistry(features: FeatureDefinition[]): FeatureRegistry {
         else if (isPlaceholder(route)) continue // a stand-in never displaces anything
         else zones[zone].push(route) // two real routes: left in place so the duplicate check below reports it
       }
+    }
+  }
+
+  for (const f of features) {
+    for (const r of f.legacyRedirects ?? []) {
+      zones.standaloneRoutes.push({ path: r.from, element: createElement(LegacyRedirectRoute, { to: r.to }) })
     }
   }
 

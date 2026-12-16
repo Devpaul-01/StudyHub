@@ -60,3 +60,16 @@ describe('loadFeatures', () => {
     expect(() => buildRegistry(features)).not.toThrow()
   })
 })
+
+describe('legacy redirects', () => {
+  it('registers redirect routes and still detects collisions with real routes', () => {
+    const r = buildRegistry([defineFeature({ id: 'posts', legacyRedirects: [{ from: '/student/posts/:id', to: '/posts/:id' }] })])
+    expect(r.standaloneRoutes.map((x) => x.path)).toEqual(['/student/posts/:id'])
+    expect(() =>
+      buildRegistry([
+        defineFeature({ id: 'a', legacyRedirects: [{ from: '/student/x', to: '/x' }] }),
+        defineFeature({ id: 'b', appRoutes: [{ path: '/student/x', Component: Page }] }),
+      ]),
+    ).toThrow(/Duplicate route path/)
+  })
+})

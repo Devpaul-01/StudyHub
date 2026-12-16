@@ -58,6 +58,12 @@ export interface UserMenuItem {
  * `src/features/<id>/feature.ts(x)`, whose default export is `defineFeature({...})`.
  * The app discovers it automatically (see registry.ts): nobody edits a shared file.
  */
+/** Redirect an old server-rendered URL to its SPA equivalent: `{ from: '/student/posts/:id', to: '/posts/:id' }`. */
+export interface LegacyRedirect {
+  from: string
+  to: string
+}
+
 export interface FeatureDefinition {
   id: string
   /** Signed-in-only pages, rendered inside the app shell. */
@@ -68,6 +74,11 @@ export interface FeatureDefinition {
   publicRoutes?: RouteObject[]
   /** Pages anyone can open with no layout at all. */
   standaloneRoutes?: RouteObject[]
+  /**
+   * Old `/student/...` URLs that still arrive from emails, notifications, push links and OAuth
+   * redirects. Declare the ones your domain emits so those links keep working.
+   */
+  legacyRedirects?: LegacyRedirect[]
   nav?: NavItem[]
   headerActions?: HeaderAction[]
   userMenu?: UserMenuItem[]

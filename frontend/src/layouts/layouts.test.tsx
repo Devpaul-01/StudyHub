@@ -38,13 +38,13 @@ const registry = buildRegistry([
   }),
 ])
 
-function renderApp(path: string) {
-  const router = createMemoryRouter(buildRouteTree(registry), { initialEntries: [path] })
+function renderApp(path: string, reg = registry) {
+  const router = createMemoryRouter(buildRouteTree(reg), { initialEntries: [path] })
   render(
     <ThemeProvider>
       <QueryClientProvider client={queryClient}>
         <TooltipProvider>
-          <RegistryProvider registry={registry}><RouterProvider router={router} /></RegistryProvider>
+          <RegistryProvider registry={reg}><RouterProvider router={router} /></RegistryProvider>
         </TooltipProvider>
       </QueryClientProvider>
     </ThemeProvider>,
@@ -140,4 +140,20 @@ it('does not loop forever when no login route is registered', async () => {
   const router = createMemoryRouter(buildRouteTree(bare), { initialEntries: ['/'] })
   render(<RegistryProvider registry={bare}><RouterProvider router={router} /></RegistryProvider>)
   expect(await screen.findByRole('alert')).toHaveTextContent(/sign-in page is not available/i)
+})
+
+describe('legacy redirects', () => {
+  it('sends an old server-rendered URL to its new path, keeping params and query', async () => {
+    const reg = buildRegistry([
+      defineFeature({
+        id: 'posts',
+        appRoutes: [{ path: '/posts/:id', element: <h1>Post page</h1> }],
+        legacyRedirects: [{ from: '/student/posts/:id', to: '/posts/:id' }],
+      }),
+    ])
+    useSessionStore.getState().setAuthenticated(user())
+    const router = renderApp('/student/posts/42?comment=7#c7', reg)
+    expect(await screen.findByRole('heading', { name: 'Post page' })).toBeInTheDocument()
+    expect(router.state.location.pathname + router.state.location.search + router.state.location.hash).toBe('/posts/42?comment=7#c7')
+  })
 })

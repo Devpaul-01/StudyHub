@@ -6,6 +6,7 @@ import type { RouteHandle } from '@/app/feature'
 import { useRegistry } from '@/app/registry-context'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useAuth } from '@/core/auth/use-auth'
+import { RealtimeProvider } from '@/core/realtime/realtime'
 import { cn } from '@/lib/cn'
 import { usePersistentState } from '@/lib/use-persistent-state'
 import { useDocumentTitle } from '@/lib/use-document-title'
@@ -67,6 +68,7 @@ export function AppShell() {
   )
 
   return (
+    <RealtimeProvider>
     <div className="min-h-dvh bg-bg">
       <a href="#main" className="sr-only z-[70] rounded-md bg-surface px-4 py-2 font-semibold focus:not-sr-only focus:fixed focus:top-3 focus:left-3">
         Skip to content
@@ -156,5 +158,6 @@ export function AppShell() {
 
       <ScrollRestoration />
     </div>
+    </RealtimeProvider>
   )
 }
