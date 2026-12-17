@@ -51,7 +51,7 @@ and future — is protected by default. See enforce_csrf() below.
 
 from flask import Blueprint, request, current_app,  g
 from errors import ValidationError
-from .helpers import verify_double_submit_csrf
+from .helpers import verify_double_submit_csrf, is_valid_stream_bearer
 
 # ============================================================================
 # CREATE MAIN STUDENT BLUEPRINT
@@ -147,6 +147,17 @@ def enforce_csrf():
         return
 
     if _is_csrf_exempt(request.path):
+        return
+
+    # A request authenticated by a short-lived STREAM token in an
+    # `Authorization: Bearer` header is not forgeable cross-site: a browser
+    # cannot attach that header to a cross-origin request without a CORS
+    # preflight, which this API only grants to CORS_ALLOWED_ORIGINS. The token
+    # is not a cookie, so the double-submit pair does not exist on those direct
+    # calls. role_required authenticates from the bearer FIRST and never falls
+    # back to the cookie when one is present, so this cannot be used to ride a
+    # cookie session. Ordinary access tokens still go through the check below.
+    if is_valid_stream_bearer():
         return
 
     verify_double_submit_csrf()

@@ -570,10 +570,14 @@ class MessageWebSocketManager:
             # it to True, so the cookie path below is the normal one),
             # this falls back to the original auth-payload token exactly as
             # before, so nothing changes until the flag is flipped.
-            if current_app.config.get('ACCESS_TOKEN_HTTPONLY', True):
+            # The frontend (Vercel) and this API (Railway) are different sites, so the
+            # browser's first-party session cookie is NOT sent on the socket handshake.
+            # The client passes a short-lived stream token in the handshake `auth`
+            # payload (minted by POST /student/auth/stream-token). The cookie remains
+            # accepted for same-origin setups (local dev through the Vite proxy, tests).
+            token = auth.get('token') if isinstance(auth, dict) else None
+            if not token:
                 token = request.cookies.get('access_token')
-            else:
-                token = auth.get('token') if auth else None
 
             if not token:
               return False  # returning False disconnects the client

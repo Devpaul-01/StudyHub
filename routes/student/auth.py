@@ -26,13 +26,14 @@ from .helpers import (
     token_required_allow_pending, PENDING_STATUSES,
     success_response, error_response, set_auth_cookies, clear_auth_cookies,
     _build_access_token, public_url,
+    build_stream_token, STREAM_TOKEN_TTL_SECONDS,
 )
 # Phase 5b (Document 4 §1): SENSITIVE_AUTH-tier rate limiting on every
 # pre-auth route in this file (login, register, password-reset trigger,
 # complete-registration) — the specific gap Document 03 §C flagged as
 # unthrottled brute-force/email-enumeration risk. ip_key() since these are
 # all pre-authentication (no user identity yet to key on).
-from services.rate_limit_service import limiter, RateLimitTier, ip_key, allow_action, reset_action
+from services.rate_limit_service import limiter, RateLimitTier, ip_key, user_or_ip_key, allow_action, reset_action
 # Activity/streak recording and password finalization now live in
 # services/auth_service.py (Document 2 §3.10); notification construction
 # goes through services/notification_service.py (Document 2 §3.9).
@@ -206,6 +207,7 @@ def _clear_google_oauth_session():
 # GOOGLE OAUTH
 # ============================================================================
 @auth_bp.route("users/me", methods=["GET"])
+@limiter.limit(RateLimitTier.BURST_OK, key_func=user_or_ip_key)
 @token_required_allow_pending
 def current_user(current_user):
     existing_user = User.query.get(current_user.id)
@@ -449,7 +451,27 @@ def clear_session():
 # ============================================================================
 # MISC AUTH ROUTES
 # ============================================================================
+@auth_bp.route("/auth/stream-token", methods=["POST"])
+@limiter.limit(RateLimitTier.BURST_OK, key_func=user_or_ip_key)
+@token_required
+def stream_token(current_user):
+    """
+    Mint a short-lived bearer token for calls the browser makes directly to
+    this API origin (Socket.IO, SSE streams, large uploads), which cannot use
+    the first-party session cookie because the frontend is a different site.
+
+    Authenticated by the normal cookie session (CSRF applies). The token is
+    only accepted by the endpoints in STREAM_TOKEN_ENDPOINTS and by the socket
+    handshake, and expires after STREAM_TOKEN_TTL_SECONDS.
+    """
+    return success_response(
+        "Stream token issued",
+        data={"token": build_stream_token(current_user), "expires_in": STREAM_TOKEN_TTL_SECONDS},
+    )
+
+
 @auth_bp.route("/auth/me", methods=["GET"])
+@limiter.limit(RateLimitTier.BURST_OK, key_func=user_or_ip_key)
 @token_required_allow_pending
 def get_current_user(current_user):
     return jsonify({

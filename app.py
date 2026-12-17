@@ -107,6 +107,10 @@ def create_app(config_class=None):
         x_for=int(app.config.get("TRUSTED_PROXY_COUNT") or 0),
         x_proto=1,
         x_host=1,
+        # The Vercel rewrite exposes this API under /api and sends
+        # X-Forwarded-Prefix: /api so url_for(_external=True) (OAuth redirect URIs)
+        # points at the public path. Absent header = no effect.
+        x_prefix=1,
     )
 
 
@@ -158,6 +162,8 @@ def create_app(config_class=None):
         app,
         origins=app.config.get("CORS_ALLOWED_ORIGINS", ["*"]),
         supports_credentials=True,
+        max_age=600,                      # cache preflights for 10 minutes
+        expose_headers=["Retry-After"],   # lets the SPA read rate-limit hints on direct calls
     )
 
     # Startup diagnostic (moved here from the old inline Config class body,

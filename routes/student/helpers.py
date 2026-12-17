@@ -16,6 +16,29 @@ from models import User
 from extensions import db
 from errors import AuthorizationError, ValidationError
 
+# Lifetimes shared by the auth cookies (seconds).
+ACCESS_TOKEN_MAX_AGE  = 30 * 60
+REFRESH_TOKEN_MAX_AGE = 7 * 24 * 60 * 60
+
+# Stream tokens: short-lived bearer tokens for the calls a browser makes DIRECTLY to this API
+# origin because they cannot go through the Vercel proxy (Socket.IO, SSE streams, large
+# uploads). The frontend and the API live on different sites, so the first-party session cookie
+# is not sent on those calls. The token is minted from the cookie-authenticated session by
+# POST /student/auth/stream-token and is valid ONLY for the endpoints listed below.
+STREAM_TOKEN_TTL_SECONDS = 5 * 60
+STREAM_TOKEN_SCOPE = "stream"
+STREAM_TOKEN_ENDPOINTS = frozenset({
+    "student.learnora.chat",
+    "student.learnora.upload_post_attachment",
+    "student.posts_ai.refine_post",
+    "student.posts_crud.upload_post_resource",
+    "student.connections_compatibility.get_connection_overview",
+    "student.student_messages.upload_message_resource",
+    "student.student_profile.upload_avatar",
+    "student.threads_crud.upload_thread_avatar",
+    "student.threads_messaging.upload_thread_attachment",
+})
+
 # File upload settings
 ALLOWED_IMAGE_EXT    = {"png", "jpg", "jpeg"}
 ALLOWED_DOCUMENT_EXT = {"pdf", "doc", "docx", "txt", "ppt", "pptx"}
@@ -54,6 +77,29 @@ def _build_access_token(user) -> str:
         access_token = access_token.decode("utf-8")
 
     return access_token
+
+
+def build_stream_token(user) -> str:
+    """Short-lived, endpoint-scoped bearer token for direct-to-API calls (see STREAM_TOKEN_* above)."""
+    payload = {
+        "user_id": user.id,
+        "role":    user.role,
+        "scope":   STREAM_TOKEN_SCOPE,
+        "exp":     datetime.datetime.utcnow() + datetime.timedelta(seconds=STREAM_TOKEN_TTL_SECONDS),
+    }
+    return jwt.encode(payload, current_app.config["SECRET_KEY"], algorithm="HS256")
+
+
+def is_valid_stream_bearer() -> bool:
+    """True when the request carries a valid, unexpired stream token in `Authorization: Bearer`."""
+    header = request.headers.get("Authorization", "")
+    if not header.startswith("Bearer "):
+        return False
+    try:
+        payload = decode_token(header.split(" ", 1)[1].strip())
+    except jwt.InvalidTokenError:
+        return False
+    return payload.get("scope") == STREAM_TOKEN_SCOPE
 
 
 def generate_tokens_for_user(user):
@@ -192,6 +238,7 @@ def role_required(*allowed_roles: str, allow_pending: bool = False):
                 return jsonify({
                     "status":  "error",
                     "message": "Authentication required. Please login.",
+                    "code":    "auth_required",
                 }), 401
 
             try:
@@ -199,7 +246,14 @@ def role_required(*allowed_roles: str, allow_pending: bool = False):
                 user    = User.query.get(payload.get("user_id"))
 
                 if not user:
-                    return jsonify({"status": "error", "message": "User not found."}), 401
+                    return jsonify({"status": "error", "message": "User not found.", "code": "user_not_found"}), 401
+
+                if payload.get("scope") == STREAM_TOKEN_SCOPE and request.endpoint not in STREAM_TOKEN_ENDPOINTS:
+                    return jsonify({
+                        "status":  "error",
+                        "message": "This token cannot be used for this request.",
+                        "code":    "token_scope",
+                    }), 403
 
                 if user.role not in allowed_roles:
                     raise AuthorizationError("Access denied for this role")
@@ -225,9 +279,9 @@ def role_required(*allowed_roles: str, allow_pending: bool = False):
                     pass
 
             except jwt.ExpiredSignatureError:
-                return jsonify({"status": "error", "message": "Token expired. Please refresh your session."}), 401
+                return jsonify({"status": "error", "message": "Token expired. Please refresh your session.", "code": "token_expired"}), 401
             except jwt.InvalidTokenError:
-                return jsonify({"status": "error", "message": "Invalid token."}), 401
+                return jsonify({"status": "error", "message": "Invalid token.", "code": "invalid_token"}), 401
 
             return f(user, *args, **kwargs)
         return decorated
@@ -327,23 +381,30 @@ def set_auth_cookies(response, access_token, refresh_token=None, *, secure=None)
 
     response.set_cookie(
         "access_token", access_token,
-        httponly=access_httponly, secure=secure, samesite="Lax", max_age=30 * 60,
+        httponly=access_httponly, secure=secure, samesite="Lax", max_age=ACCESS_TOKEN_MAX_AGE,
     )
 
     if refresh_token is not None:
         response.set_cookie(
             "refresh_token", refresh_token,
-            httponly=True, secure=secure, samesite="Lax", max_age=7 * 24 * 60 * 60,
+            httponly=True, secure=secure, samesite="Lax", max_age=REFRESH_TOKEN_MAX_AGE,
         )
 
     if access_httponly:
         # Document 3 §2.1: csrf_token is deliberately NOT httponly (must be
-        # JS-readable for the double-submit pattern) and matches
-        # access_token's lifetime, reissued every time access_token is.
+        # JS-readable for the double-submit pattern), reissued every time
+        # access_token is.
+        #
+        # It lives as long as the REFRESH token, not the access token. The
+        # refresh call is itself a CSRF-protected POST, so a csrf cookie that
+        # expired with the 30-minute access token made every session older
+        # than 30 minutes unrecoverable. It also gives the SPA a cheap
+        # "is there a session at all?" signal (the HttpOnly cookies are
+        # invisible to JS).
         csrf_token = secrets.token_urlsafe(32)
         response.set_cookie(
             "csrf_token", csrf_token,
-            httponly=False, secure=secure, samesite="Lax", max_age=30 * 60,
+            httponly=False, secure=secure, samesite="Lax", max_age=REFRESH_TOKEN_MAX_AGE,
         )
 
     return response

@@ -334,6 +334,16 @@ class TestCSRFEnforcement:
         # cookie/header don't match or are missing.
         assert resp.status_code == 403
 
+    def test_cookie_session_without_csrf_header_is_rejected(self, client, make_user):
+        """The browser's real auth mode: an access_token COOKIE. Without the matching
+        X-CSRF-Token header the mutation must be refused."""
+        from routes.student.helpers import _build_access_token
+
+        user = make_user(status="approved")
+        client.set_cookie("access_token", _build_access_token(user))
+        resp = client.post("/student/profile/skills", json={"skill": "Python"})
+        assert resp.status_code == 403
+
     def test_exempt_path_login_is_never_csrf_gated(self, client, make_user):
         """
         /student/login is explicitly in CSRF_EXEMPT_PATHS — a POST here
