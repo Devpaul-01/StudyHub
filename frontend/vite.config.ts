@@ -26,7 +26,23 @@ export default defineConfig(({ mode }) => {
         },
       },
     },
-    build: { sourcemap: true, target: 'es2023' },
+    build: {
+      sourcemap: true,
+      target: 'es2023',
+      rolldownOptions: {
+        output: {
+          // Stable vendor chunks: feature work changes app code far more often than these
+          // libraries, so browsers keep them cached across deploys.
+          codeSplitting: {
+            groups: [
+              { name: 'vendor-react', test: /node_modules[\\/](react|react-dom|react-router|scheduler)[\\/]/, priority: 30 },
+              { name: 'vendor-radix', test: /node_modules[\\/](radix-ui|@radix-ui|@floating-ui)[\\/]/, priority: 20 },
+              { name: 'vendor-data', test: /node_modules[\\/](@tanstack|zustand|zod|react-hook-form|@hookform|socket\.io-client|engine\.io-client|socket\.io-parser)[\\/]/, priority: 10 },
+            ],
+          },
+        },
+      },
+    },
     test: {
       environment: 'jsdom',
       globals: true,
