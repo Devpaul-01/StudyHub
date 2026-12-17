@@ -20,8 +20,17 @@ function clearClientState() {
   queryClient.clear()
 }
 
-/** Resolve the initial auth state. Safe to call more than once. */
-export async function initializeSession(): Promise<void> {
+let initializing: Promise<void> | null = null
+
+/** Resolve the initial auth state. Concurrent calls (React StrictMode, retries) share one request. */
+export function initializeSession(): Promise<void> {
+  initializing ??= runInitialization().finally(() => {
+    initializing = null
+  })
+  return initializing
+}
+
+async function runInitialization(): Promise<void> {
   const store = useSessionStore.getState()
   if (!hasSessionHint()) {
     store.setUnauthenticated()
