@@ -62,7 +62,7 @@ frontend/
     lib/                     small pure helpers (format, forms, safe-redirect, hooks)
     features/                one folder per feature; foundation seeds `foundation` and `auth`
     styles/                  tokens.css (design tokens), index.css (Tailwind wiring)
-    test/                    MSW server and test setup
+    test/                    MSW server, test setup, renderWithProviders + makeUser
 ```
 
 ---
@@ -350,6 +350,8 @@ The sidebar groups items by `section` (`main`, `secondary` "More", `staff`), sor
 
 ## 11. Shared utilities (`src/lib`)
 
+Test helpers (`src/test/render.tsx`): `renderWithProviders(ui, { route, path, user })` mounts a page with theme, a test `QueryClient`, tooltips, a memory router and a seeded session; `makeUser()` builds a complete `CurrentUser`; `server` / `API` from `src/test/server.ts` register MSW handlers.
+
 `cn` (class merging); `format.ts` (`parseServerDate`, `formatDate`, `formatDateTime`, `formatRelativeTime`, `formatNumber`, `formatCompact`, `formatBytes`); `forms.ts` (`applyApiErrors`); `safe-redirect.ts`; `use-debounced-value.ts`; `use-document-title.ts`; `use-persistent-state.ts` (localStorage, wrapped in try/catch, for per-viewer preferences only).
 
 ---
@@ -362,7 +364,7 @@ Run from a working tree of this branch; the numbers are from real runs.
 |---|---|
 | `tsc -b --noEmit` | clean |
 | `eslint .` | clean |
-| `vitest run` | **156 tests, 12 files, all passing**: contrast (both themes), API client (success, error kinds, retries, timeouts, abort, CSRF, 401 refresh, direct transport), SSE parser, upload, query helpers, formatting, safe redirect, auth store and guards, registry validation, layouts, realtime, paths |
+| `vitest run` | **157 tests, 12 files, all passing**: contrast (both themes), API client (success, error kinds, retries, timeouts, abort, CSRF, 401 refresh, direct transport), SSE parser, upload, query helpers, formatting, safe redirect, auth store and guards, registry validation, layouts, realtime, paths |
 | `vite build` | succeeds; main chunk 77 kB plus three vendor chunks (react 320 kB, data 189 kB, radix 103 kB; 100 / 57 / 34 kB gzipped) |
 | `vercel build` (real CLI, offline, `VERCEL=1`, `API_ORIGIN` set) | succeeds; generated `config.json` contains the `/api` proxy with the `x-forwarded-prefix` transform |
 | Backend `pytest tests/unit tests/integration` | 2840 passed, 63 skipped |
