@@ -1,8 +1,24 @@
-import { defineFeature } from '@/app/feature'
+import { UserRound } from 'lucide-react'
+import { defineFeature, handle } from '@/app/feature'
+import { patterns, paths } from '@/app/paths'
 
-/**
- * Profile feature (Agent C). Routes, the user-menu entries and the `/student/profile/*` legacy
- * redirects are added together with the screens that back them, so the shared branch never links
- * to a page that does not exist yet. `public.ts` is already live for other features.
- */
-export default defineFeature({ id: 'profile' })
+export default defineFeature({
+  id: 'profile',
+  appRoutes: [
+    {
+      path: patterns.profile,
+      lazy: async () => ({ Component: (await import('./pages/profile')).ProfilePage }),
+      handle: handle({ title: 'Profile' }),
+    },
+    {
+      path: paths.myProfile,
+      lazy: async () => ({ Component: (await import('./pages/profile')).MyProfilePage }),
+      handle: handle({ title: 'My profile' }),
+    },
+  ],
+  userMenu: [{ id: 'profile.me', label: 'Profile', to: paths.myProfile, icon: UserRound, order: 100 }],
+  legacyRedirects: [
+    { from: '/student/profile/view/:username', to: patterns.profile },
+    { from: '/student/profile/me', to: paths.myProfile },
+  ],
+})
