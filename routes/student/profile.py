@@ -104,6 +104,11 @@ def get_my_profile_data(current_user):
                 },
                 "skills":         current_user.skills or [],
                 "learning_goals": current_user.learning_goals or [],
+                # Readable counterpart of POST /connections/settings, so the
+                # settings screen can show the current state of the toggle.
+                "connection_settings": {
+                    "enable_sound": bool((current_user.connection_settings or {}).get("enable_sound", True)),
+                },
             },
         })
 
