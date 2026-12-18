@@ -69,7 +69,7 @@ class Config:
         # PgBouncer. Disabling it is the documented approach for using
         # psycopg2 through PgBouncer in transaction mode.
         "connect_args": {
-            "sslmode": "require",
+            "sslmode": os.environ.get("DB_SSLMODE", "require"),  # "disable" for a local Postgres without TLS
             "connect_timeout": 10,
             "options": "-c statement_timeout=15000",
         },
