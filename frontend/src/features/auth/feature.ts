@@ -1,4 +1,5 @@
 import { defineFeature, handle } from '@/app/feature'
+import { patterns } from '@/app/paths'
 
 /**
  * Auth feature (owned by the "Entry & Community" agent). The foundation seeds it with the login
@@ -13,9 +14,37 @@ export default defineFeature({
       lazy: async () => ({ Component: (await import('./pages/login')).LoginPage }),
       handle: handle({ title: 'Sign in' }),
     },
+    {
+      path: '/register',
+      lazy: async () => ({ Component: (await import('./pages/register')).RegisterPage }),
+      handle: handle({ title: 'Create your account' }),
+    },
+    {
+      path: '/forgot-password',
+      lazy: async () => ({ Component: (await import('./pages/forgot-password')).ForgotPasswordPage }),
+      handle: handle({ title: 'Reset your password' }),
+    },
   ],
-  // Old server-rendered URLs that still arrive from emails, OAuth redirects and bookmarks. Targets
-  // that are not built yet land on the not-found page until their slice merges.
+  // Reachable signed in or out: the emailed links open here, and a half-registered user is signed in
+  // but must not be bounced away as if they were done (which is what a guest route would do).
+  publicRoutes: [
+    {
+      path: patterns.verifyEmail,
+      lazy: async () => ({ Component: (await import('./pages/verify-email')).VerifyEmailPage }),
+      handle: handle({ title: 'Confirm your email' }),
+    },
+    {
+      path: patterns.resetPassword,
+      lazy: async () => ({ Component: (await import('./pages/reset-password')).ResetPasswordPage }),
+      handle: handle({ title: 'Choose a new password' }),
+    },
+    {
+      path: '/complete-registration',
+      lazy: async () => ({ Component: (await import('./pages/complete-registration')).CompleteRegistrationPage }),
+      handle: handle({ title: 'Finish signing up' }),
+    },
+  ],
+  // Old server-rendered URLs that still arrive from emails, OAuth redirects and bookmarks.
   legacyRedirects: [
     { from: '/student/login', to: '/login' },
     { from: '/student/register', to: '/register' },
