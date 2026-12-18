@@ -865,6 +865,7 @@ def view_profile(current_user, username):
                 "comments_count": p.comments_count,
                 "posted_at":      p.posted_at.isoformat(),
                 "is_solved":      p.is_solved,
+                "is_pinned":      bool(p.is_pinned),
             }
             for p in recent_posts
         ]
