@@ -11,6 +11,6 @@ describe('profile feature', () => {
   })
 
   it('redirects the old server-rendered profile URLs', () => {
-    expect(registry.standaloneRoutes.map((r) => r.path).sort()).toEqual(['/student/profile/me', '/student/profile/view/:username'])
+    expect(registry.standaloneRoutes.map((r) => r.path).sort()).toEqual(['/student/profile/homepage', '/student/profile/me', '/student/profile/view/:username'])
   })
 })

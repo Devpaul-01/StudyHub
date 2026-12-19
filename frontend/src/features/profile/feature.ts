@@ -20,5 +20,6 @@ export default defineFeature({
   legacyRedirects: [
     { from: '/student/profile/view/:username', to: patterns.profile },
     { from: '/student/profile/me', to: paths.myProfile },
+    { from: '/student/profile/homepage', to: paths.home },
   ],
 })
