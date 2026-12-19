@@ -1,15 +1,24 @@
 import { MessagesSquare } from 'lucide-react'
-import { defineFeature } from '@/app/feature'
+import { defineFeature, handle } from '@/app/feature'
 import { patterns, paths } from '@/app/paths'
+import { ThreadsRealtime } from './components/threads-realtime'
 
 /**
- * Study threads (owned by the Collaboration & Messaging agent). Routes (`/threads`,
- * `/threads/new`, `/threads/:threadId` and settings) arrive with the threads slice; this
- * registers the nav entry and the old server-rendered URLs that still arrive from emails and push.
+ * Study threads (owned by the Collaboration & Messaging agent): the threads page (mine, discover,
+ * invites, requests), the nav entry, the socket wiring and the old server-rendered URLs that still
+ * arrive from emails and push. Create, room and settings are registered as they are built.
  */
 export default defineFeature({
   id: 'threads',
   nav: [{ id: 'threads.list', label: 'Threads', to: paths.threads, icon: MessagesSquare, order: 210, mobile: true }],
+  appRoutes: [
+    {
+      path: '/threads',
+      lazy: async () => ({ Component: (await import('./pages/threads')).ThreadsPage }),
+      handle: handle({ title: 'Study threads' }),
+    },
+  ],
+  headerActions: [{ id: 'threads.realtime', order: 292, component: ThreadsRealtime }],
   legacyRedirects: [
     { from: '/student/', to: paths.threads },
     { from: '/student/threads/view/:threadId', to: patterns.thread },
