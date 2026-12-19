@@ -1,7 +1,22 @@
-import { defineFeature } from '@/app/feature'
+import { Activity, BookOpenCheck } from 'lucide-react'
+import { defineFeature, handle } from '@/app/feature'
+import { paths } from '@/app/paths'
 
-/**
- * Growth & AI feature (Agent C). Routes, nav items and legacy redirects are added together with
- * the screens that back them, so the shared branch never links to a page that does not exist yet.
- */
-export default defineFeature({ id: 'homework' })
+export default defineFeature({
+  id: 'homework',
+  appRoutes: [
+    {
+      path: paths.homework,
+      lazy: async () => ({ Component: (await import('./pages/homework')).HomeworkPage }),
+      handle: handle({ title: 'Homework' }),
+    },
+    {
+      path: paths.activity,
+      lazy: async () => ({ Component: (await import('./pages/activity')).ActivityPage }),
+      handle: handle({ title: 'Activity' }),
+    },
+  ],
+  nav: [{ id: 'homework', label: 'Homework', to: paths.homework, icon: BookOpenCheck, order: 300, mobile: true },
+    { id: 'activity', label: 'Activity', to: paths.activity, icon: Activity, order: 305, section: 'secondary' },
+  ],
+})
