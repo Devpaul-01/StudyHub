@@ -28,7 +28,7 @@ import datetime as _dt
 from flask import Blueprint, request, jsonify, current_app
 from sqlalchemy import or_, and_, func, desc
 from sqlalchemy.orm import joinedload
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from models import (
     User, Assignment, HomeworkSubmission, Connection,
@@ -52,6 +52,18 @@ homework_bp = Blueprint("student_homework", __name__)
 # ============================================================================
 # PURE / NO-DB HELPERS
 # ============================================================================
+
+def _parse_due_date(value: str) -> datetime:
+    """ISO 8601 -> naive UTC, the form the due_date column stores.
+
+    Browsers send a trailing Z; leaving it timezone-aware broke the
+    comparison with datetime.utcnow() and the priority calculation.
+    """
+    parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    return parsed
+
 
 def _parse_pagination_params() -> tuple[int, str | None]:
     """Route-layer wrapper: pulls limit/cursor out of request.args, then
@@ -621,7 +633,7 @@ def create_assignment(current_user):
             return error_response("Due date is required")
 
         try:
-            due_date = datetime.fromisoformat(due_date_str.replace('Z', '+00:00'))
+            due_date = _parse_due_date(due_date_str)
         except ValueError:
             return error_response("Invalid due date format (use ISO 8601)")
 
@@ -712,7 +724,10 @@ def update_assignment(current_user, assignment_id):
         if "description" in data:
             assignment.description = data["description"].strip()
         if "due_date" in data:
-            assignment.due_date = datetime.fromisoformat(data["due_date"].replace('Z', '+00:00'))
+            try:
+                assignment.due_date = _parse_due_date(data["due_date"])
+            except (ValueError, TypeError):
+                return error_response("Invalid due date format (use ISO 8601)")
         if "difficulty" in data:
             assignment.difficulty = data["difficulty"]
         if "estimated_hours" in data:
