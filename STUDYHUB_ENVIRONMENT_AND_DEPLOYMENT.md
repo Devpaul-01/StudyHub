@@ -47,6 +47,7 @@ Set in *Project → Settings → Environment Variables*, for Production (and Pre
 | `API_ORIGIN` | **Yes.** The build fails without it on Vercel | `https://studyhub-api.up.railway.app` | Origin the `/api/*` rewrite forwards to; also added to the CSP `connect-src` (https and wss). No trailing slash, no path. |
 | `VITE_DIRECT_API_ORIGIN` | **Yes** for realtime, streams and uploads | `https://studyhub-api.up.railway.app` | Where the browser connects directly for Socket.IO, SSE and uploads. Normally identical to `API_ORIGIN`. Public. |
 | `VITE_API_BASE_PATH` | No | `/api` (default) | Prefix of the proxy. Change only together with the rewrite in `vercel.ts`. |
+| `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, `VITE_FIREBASE_APP_ID`, `VITE_FIREBASE_VAPID_KEY` | No (push only) | from Firebase console | Firebase **web** config for push notifications. Public by design. All five are needed together, with the same values as the backend's `FIREBASE_*` variables; if any is missing the push opt-in is hidden. `VITE_FIREBASE_AUTH_DOMAIN` and `VITE_FIREBASE_STORAGE_BUCKET` are optional. |
 
 Build settings: *Root Directory* `frontend`; *Framework preset* Vite (auto-detected); *Install* `npm ci`; *Build* `npm run build`; *Output* `dist`; Node 22.x (the project requires ≥ 22.22).
 

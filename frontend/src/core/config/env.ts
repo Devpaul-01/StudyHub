@@ -19,6 +19,18 @@ const schema = z.object({
     .union([z.literal(''), z.url()])
     .default('')
     .transform((v) => v.replace(/\/+$/, '')),
+  /**
+   * Firebase WEB config for push notifications (Firebase console -> Project settings). These values
+   * are public by design. Push stays off unless API key, project id, sender id, app id and the
+   * VAPID key are all set (the same rule as services/push_config.py on the server).
+   */
+  VITE_FIREBASE_API_KEY: z.string().trim().default(''),
+  VITE_FIREBASE_AUTH_DOMAIN: z.string().trim().default(''),
+  VITE_FIREBASE_PROJECT_ID: z.string().trim().default(''),
+  VITE_FIREBASE_STORAGE_BUCKET: z.string().trim().default(''),
+  VITE_FIREBASE_MESSAGING_SENDER_ID: z.string().trim().default(''),
+  VITE_FIREBASE_APP_ID: z.string().trim().default(''),
+  VITE_FIREBASE_VAPID_KEY: z.string().trim().default(''),
 })
 
 export type PublicEnv = z.infer<typeof schema>
