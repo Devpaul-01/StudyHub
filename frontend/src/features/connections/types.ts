@@ -7,6 +7,22 @@ export interface ConnectionUser {
   username: string
   name: string
   avatar: string | null
+  bio?: string | null
+  department?: string | null
+  class_level?: string | null
+  reputation?: number
+  reputation_level?: string | null
+  is_online?: boolean
+  last_active?: string | null
+}
+
+/** Subjects and study style shown on cards (subset of the onboarding details). */
+export interface OnboardingPreview {
+  subjects?: string[]
+  strong_subjects?: string[]
+  help_subjects?: string[]
+  learning_style?: string | null
+  study_style?: string | null
 }
 
 /** GET /student/connections/list item. */
@@ -14,12 +30,22 @@ export interface ConnectionRow {
   /** The connection's id (not the user's). */
   id: number
   user: ConnectionUser
+  onboarding_details?: OnboardingPreview
+  connected_at?: string | null
+  health_score?: number
+  suggestion?: string
+  shared_threads?: number
 }
 
 /** GET /student/connections/requests/received and /sent item. */
 export interface RequestRow {
   request_id: number
   user: ConnectionUser
+  onboarding_details?: OnboardingPreview
+  message?: string | null
+  requested_at?: string
+  time_ago?: string
+  mutuals_count?: number
 }
 
 /** GET /student/connections/blocked/list item. */
@@ -38,4 +64,82 @@ export interface SendRequestResult {
   connection_id?: number | null
   is_instant?: boolean
   connection_status?: string
+}
+
+/** GET /student/connections/suggestions: `data.study_partners` and `data.mentors`. */
+export interface SuggestionEntry {
+  category: 'study_partner' | 'mentor'
+  user: ConnectionUser
+  onboarding_details?: OnboardingPreview
+  mutuals_count: number
+  match_score: number
+  reasons: string[]
+}
+
+export interface Suggestions {
+  study_partners: SuggestionEntry[]
+  mentors: SuggestionEntry[]
+  total: number
+}
+
+export type HelpStatus = 'active' | 'expired' | 'resolved' | 'closed' | (string & {})
+
+/** GET /student/connections/help/<id>. */
+export interface HelpRequest {
+  id: number
+  subject: string
+  message: string | null
+  status: HelpStatus
+  expires_at: string | null
+  is_requester: boolean
+  requester: { id: number; name: string; username: string; avatar: string | null } | null
+  total_volunteers: number
+  has_volunteered: boolean
+}
+
+export interface Volunteer {
+  user_id: number
+  name: string
+  username: string
+  avatar: string | null
+  volunteered_at: string | null
+}
+
+/** GET /student/connections/help/<id>/volunteers (requester only). */
+export interface HelpVolunteers {
+  help_request_id: number
+  subject: string
+  status: HelpStatus
+  volunteers: Volunteer[]
+  total_volunteers: number
+  expires_at: string | null
+}
+
+/** POST /student/connections/help/broadcast. */
+export interface BroadcastResult {
+  help_request_id: number
+  notified_count: number
+  expires_at: string
+  message?: string
+}
+
+/** POST /student/connections/help/find: one suggested helper. */
+export interface HelperMatch {
+  user: ConnectionUser
+  expertise_score: number
+  expertise_level: number
+  reason: string
+}
+
+export interface FindHelpResult {
+  helpers: HelperMatch[]
+  subject: string
+  total: number
+}
+
+/** Socket `help_volunteer_joined` payload. */
+export interface HelpVolunteerJoined {
+  help_request_id: number
+  volunteer: { user_id: number; name: string; username: string; avatar: string | null }
+  total_volunteers: number
 }
