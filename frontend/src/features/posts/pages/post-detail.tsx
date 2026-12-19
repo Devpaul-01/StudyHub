@@ -1,4 +1,4 @@
-import { Bell, BellOff, Bookmark, CheckCircle2, Flag, Heart, Link2, MoreHorizontal, Pencil, Trash2, Undo2 } from 'lucide-react'
+import { Bell, BellOff, Bookmark, CheckCircle2, Flag, Heart, Link2, MoreHorizontal, Pencil, Sparkles, Trash2, Undo2, Wand2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { paths } from '@/app/paths'
@@ -19,6 +19,7 @@ import { postsApi } from '../api'
 import { CommentForm } from '../comments/comment-form'
 import { CommentThread } from '../comments/comment-thread'
 import { ResourceList } from '../components/resource-list'
+import { AskLearnoraDialog, RefinePostDialog } from '../components/post-ai-dialogs'
 import { ReportDialog } from '../components/report-dialog'
 import { RichText } from '../components/rich-text'
 import { useComments, useCreateComment } from '../hooks/use-comments'
@@ -66,6 +67,8 @@ function PostView({ detail }: { detail: PostDetail }) {
   const del = useDeletePost(post.id)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [reporting, setReporting] = useState(false)
+  const [asking, setAsking] = useState(false)
+  const [refining, setRefining] = useState(false)
 
   const liked = mine.reaction !== null
   const solvable = SOLVABLE.includes(post.post_type)
@@ -155,6 +158,14 @@ function PostView({ detail }: { detail: PostDetail }) {
             <DropdownMenuItem onSelect={() => void copyLink()}>
               <Link2 aria-hidden="true" /> Copy link
             </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setAsking(true)}>
+              <Sparkles aria-hidden="true" /> Ask Learnora
+            </DropdownMenuItem>
+            {mine.is_author ? (
+              <DropdownMenuItem onSelect={() => setRefining(true)}>
+                <Wand2 aria-hidden="true" /> Refine with AI
+              </DropdownMenuItem>
+            ) : null}
             {permissions.can_edit ? (
               <DropdownMenuItem onSelect={() => navigate(paths.editPost(post.id))}>
                 <Pencil aria-hidden="true" /> Edit
@@ -185,6 +196,8 @@ function PostView({ detail }: { detail: PostDetail }) {
       <CommentsSection postId={post.id} commentsCount={stats.comments_count} canComment={permissions.can_comment && !post.is_locked} canPickSolution={permissions.can_mark_solved && solvable} />
 
       <ReportDialog postId={post.id} open={reporting} onOpenChange={setReporting} />
+      <AskLearnoraDialog postId={post.id} open={asking} onOpenChange={setAsking} />
+      {mine.is_author ? <RefinePostDialog postId={post.id} original={{ title: post.title, content: post.text_content }} open={refining} onOpenChange={setRefining} /> : null}
       <ConfirmDialog
         open={confirmDelete}
         onOpenChange={setConfirmDelete}
