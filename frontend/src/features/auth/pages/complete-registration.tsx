@@ -55,10 +55,17 @@ export function CompleteRegistrationPage() {
     refetchOnWindowFocus: false,
   })
   const email = knownEmail ?? google.data?.email ?? undefined
+  const fromGoogle = !knownEmail && Boolean(google.data?.email)
 
   const form = useForm<CompleteRegistrationValues>({
     resolver: zodResolver(completeRegistrationSchema),
     defaultValues: { username: '', password: '', confirm_password: '' },
+  })
+  const cancelGoogle = useMutation({
+    mutationFn: authFlowApi.clearSession,
+    // Whatever the server says, the visitor leaves: a stale proof expires by itself.
+    onSettled: () => navigate(paths.login, { replace: true }),
+    meta: { errorToast: false },
   })
   const complete = useMutation({ mutationFn: authFlowApi.completeRegistration, meta: { errorToast: false } })
 
@@ -98,7 +105,8 @@ export function CompleteRegistrationPage() {
 
   const finish = async () => {
     await adoptServerSession()
-    navigate(paths.home, { replace: true })
+    // Everyone lands on the optional "people you may know" step first; it has a skip.
+    navigate(paths.onboarding, { replace: true })
   }
 
   const onSubmit = form.handleSubmit(async (values) => {
@@ -139,6 +147,11 @@ export function CompleteRegistrationPage() {
           <Input type="password" autoComplete="new-password" {...form.register('confirm_password')} />
         </Field>
         <Button type="submit" size="lg" loading={complete.isPending}>Finish sign-up</Button>
+        {fromGoogle ? (
+          <Button type="button" variant="ghost" loading={cancelGoogle.isPending} onClick={() => cancelGoogle.mutate()}>
+            Not you? Cancel
+          </Button>
+        ) : null}
       </form>
     </AuthCard>
   )

@@ -35,7 +35,7 @@ describe('CompleteRegistrationPage', () => {
     await user.type(screen.getByLabelText('Password'), 'secret1')
     await user.type(screen.getByLabelText('Repeat password'), 'secret1')
     await user.click(screen.getByRole('button', { name: 'Finish sign-up' }))
-    await waitFor(() => expect(router.state.location.pathname).toBe('/'))
+    await waitFor(() => expect(router.state.location.pathname).toBe('/onboarding'))
     expect(body).toEqual({ email: 'ada@example.edu', username: 'ada99', password: 'secret1', confirm_password: 'secret1' })
   })
 
@@ -80,6 +80,25 @@ describe('CompleteRegistrationPage', () => {
     server.use(http.get(`${API}/student/google_temp_info`, () => HttpResponse.json({ status: 'success', email: 'gina@gmail.com', name: 'Gina' })))
     mount('/complete-registration', null)
     expect(await screen.findByText('gina@gmail.com')).toBeInTheDocument()
+  })
+
+  it('lets a Google visitor cancel, which clears the server-side proof and goes to sign-in', async () => {
+    let cleared = 0
+    server.use(
+      http.get(`${API}/student/google_temp_info`, () => HttpResponse.json({ status: 'success', email: 'gina@gmail.com', name: 'Gina' })),
+      http.post(`${API}/student/clear-session`, () => ((cleared += 1), HttpResponse.json({ status: 'success' }))),
+    )
+    const user = userEvent.setup()
+    const { router } = mount('/complete-registration', null)
+    await user.click(await screen.findByRole('button', { name: 'Not you? Cancel' }))
+    await waitFor(() => expect(router.state.location.pathname).toBe('/login'))
+    expect(cleared).toBe(1)
+  })
+
+  it('does not offer cancel to someone who is signed in or arrived by email link', async () => {
+    mount('/complete-registration?email=a%40b.edu', null)
+    await screen.findByText('a@b.edu')
+    expect(screen.queryByRole('button', { name: 'Not you? Cancel' })).not.toBeInTheDocument()
   })
 
   it('explains itself when no account can be identified', async () => {
