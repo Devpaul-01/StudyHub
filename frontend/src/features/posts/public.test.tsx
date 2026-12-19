@@ -15,7 +15,9 @@ describe('PostCard', () => {
     expect(screen.getByRole('link', { name: 'How do limits work?' })).toHaveAttribute('href', '/posts/9')
     expect(screen.getByRole('link', { name: 'Bob Lee' })).toHaveAttribute('href', '/u/bob')
     expect(screen.getByText('Solved')).toBeInTheDocument()
-    expect(screen.getByText(/3 comments/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '3 comments' })).toHaveAttribute('href', '/posts/9')
+    // No viewer data in the payload: no like or bookmark buttons on an embed.
+    expect(screen.queryByRole('button')).not.toBeInTheDocument()
   })
 
   it('renders with only the guaranteed fields', () => {

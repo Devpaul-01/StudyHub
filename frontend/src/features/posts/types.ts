@@ -43,11 +43,14 @@ export interface PostCardData {
   is_author?: boolean
   connection_status?: string | null
   author?: PostAuthor | null
+  /** Up to a few latest comments; empty until someone comments. */
+  comments_preview?: unknown[]
   user_interactions?: {
     user_reacted: boolean
     reaction_type: string | null
     user_followed: boolean
-    requested_thread: boolean
+    /** `null` when the post has no thread to request. */
+    requested_thread: boolean | null
     is_thread_member: boolean
     bookmarked: boolean
     bookmark_folder_id: number | null
