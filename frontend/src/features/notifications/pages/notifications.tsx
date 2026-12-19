@@ -10,6 +10,7 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { LoadMore } from '@/components/ui/pagination'
 import { PageHeader } from '@/components/ui/page-header'
 import { NotificationRow } from '../components/notification-row'
+import { PushPrompt } from '../components/push-prompt'
 import { useDeleteAllNotifications, useMarkAllRead } from '../hooks/use-notification-actions'
 import { useNotificationList } from '../hooks/use-notification-list'
 import { useUnreadNotificationCount } from '../hooks/use-unread-notification-count'
@@ -47,6 +48,8 @@ export function NotificationsPage() {
           </>
         }
       />
+
+      <PushPrompt />
 
       <div className="mb-4 grid gap-3">
         <div role="group" aria-label="Filter by type" className="flex flex-wrap gap-2">

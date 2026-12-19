@@ -37,3 +37,7 @@ export const markAllNotificationsRead = (type?: string) => api.post('/student/pr
 export const deleteNotification = (id: number) => api.delete(`/student/profile/notifications/${id}`)
 export const deleteAllNotifications = () => api.delete('/student/profile/notifications/delete-all')
 export const updateNotificationSetting = (setting: SettingName, value: boolean) => api.post('/student/profile/notifications/settings', { setting, value })
+
+/** Save this device's push token. The server keeps one token per user (see docs/handoff/b-backend-gaps.md). */
+export const saveFcmToken = (token: string) => api.post('/student/profile/fcm-token', { token })
+export const clearFcmToken = () => api.delete('/student/profile/fcm-token')
