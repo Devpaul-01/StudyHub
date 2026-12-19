@@ -92,3 +92,26 @@ export interface ThreadListUpdate {
   last_message: LastMessagePreview
   last_activity: string
 }
+
+export interface CreateThreadBody {
+  title: string
+  description?: string
+  tags: string[]
+  max_members: number
+  requires_approval: boolean
+  member_ids: number[]
+}
+
+/** POST /student/threads/create(-standalone) (`data`). */
+export interface CreatedThread {
+  thread: { id: number; title: string; max_members: number; member_count: number; created_at: string }
+  added_members: Array<{ id: number; username: string; name: string }>
+}
+
+/** A connection you can add when creating a thread. */
+export interface InvitableConnection {
+  id: number
+  name: string
+  username: string
+  avatar: string | null
+}

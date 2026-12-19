@@ -1,6 +1,6 @@
 import { api } from '@/core/api'
 import { createQueryKeys } from '@/core/query/keys'
-import type { JoinResult, MyThread, PendingJoinRequest, SentJoinRequest, ThreadInvite, ThreadSummary } from './types'
+import type { CreateThreadBody, CreatedThread, InvitableConnection, JoinResult, MyThread, PendingJoinRequest, SentJoinRequest, ThreadInvite, ThreadSummary } from './types'
 
 export const threadKeys = createQueryKeys('threads')
 export const myThreadsKey = () => threadKeys.sub('mine')
@@ -41,3 +41,15 @@ export const declineInvite = (inviteId: number) => api.post(`/student/threads/in
 export const cancelJoinRequest = (requestId: number) => api.delete(`/student/threads/requests/${requestId}/cancel`)
 export const approveJoinRequest = (threadId: number, requestId: number) => api.post(`/student/threads/${threadId}/requests/${requestId}/approve`)
 export const rejectJoinRequest = (threadId: number, requestId: number) => api.post(`/student/threads/${threadId}/requests/${requestId}/reject`)
+
+/** Create a thread. With `postId` it is attached to that post (you must be its author); without, it is a standalone study group. */
+export const createThread = (body: CreateThreadBody, postId?: number) =>
+  postId
+    ? api.post<CreatedThread>('/student/threads/create', { ...body, post_id: postId })
+    : api.post<CreatedThread>('/student/threads/create-standalone', body)
+
+export const connectionsForInvite = async (signal?: AbortSignal): Promise<InvitableConnection[]> => {
+  const body = await api.raw.get<{ data?: Array<{ user: InvitableConnection }> }>('/student/connections/list', { signal, query: { limit: 200 } })
+  return (body.data ?? []).map((c) => ({ id: c.user.id, name: c.user.name, username: c.user.username, avatar: c.user.avatar }))
+}
+export const inviteCandidatesKey = () => threadKeys.sub('invite-candidates')
