@@ -6,6 +6,7 @@ import { Breadcrumbs } from '@/components/ui/breadcrumbs'
 import { PageHeader } from '@/components/ui/page-header'
 import { paths } from '@/app/paths'
 import { getNotificationSettings, notificationSettingsKey } from '../api'
+import { PushSettings } from '../components/push-settings'
 import { useUpdateNotificationSetting } from '../hooks/use-notification-actions'
 import type { SettingName } from '../types'
 
@@ -42,6 +43,7 @@ export function NotificationSettingsPage() {
           </QueryBoundary>
         </CardBody>
       </Card>
+      <PushSettings />
     </div>
   )
 }
