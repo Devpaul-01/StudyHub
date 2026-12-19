@@ -40,9 +40,12 @@ export const clearConversation = (partnerId: number) => api.delete(`/student/mes
 export const reportMessage = (messageId: number, values: { reason: string; description?: string }) =>
   api.post(`/student/messages/report/${messageId}`, values)
 
-/** Upload one attachment. The result goes straight into `send_message`'s `resources`. */
+/**
+ * Upload one attachment. The result goes straight into `send_message`'s `resources`. Uploads go
+ * straight to the API origin (the Vercel proxy caps request bodies) with a stream token.
+ */
 export function uploadMessageResource(file: File, signal?: AbortSignal) {
   const form = new FormData()
   form.append('file', file)
-  return api.post<Resource>('/student/messages/resources/upload', form, { signal })
+  return api.post<Resource>('/student/messages/resources/upload', form, { signal, transport: 'direct', timeoutMs: 120_000 })
 }
