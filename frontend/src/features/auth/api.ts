@@ -24,6 +24,8 @@ export interface ResetTokenResult {
 }
 
 export const authFlowApi = {
+  /** Drops the Google sign-in proof held by the server session (the "cancel" of the Google path). */
+  clearSession: () => api.post<unknown>('/student/clear-session', undefined, quiet),
   register: (input: { full_name: string; email: string }) => api.raw.post<MessageBody>('/student/register', input, quiet),
   resendVerification: (email: string) => api.raw.post<MessageBody>('/student/resend-verification', { email }, quiet),
   verifyEmail: (token: string) => api.post<VerifyEmailResult>(`/student/verify-email/${encodeURIComponent(token)}`, undefined, quiet),
@@ -37,4 +39,46 @@ export const authFlowApi = {
     api.post<{ username: string }>('/student/complete-registration', input, quiet),
   /** Top-level `{status, email, name}` (not under `data`). `email` is null when there is no fresh Google proof. */
   googleTempInfo: (signal?: AbortSignal) => api.raw.get<{ email: string | null; name: string | null }>('/student/google_temp_info', { signal }),
+}
+
+// --- onboarding (signed in) --------------------------------------------------------------
+
+export interface OnboardingAnswers {
+  department: string
+  class_level: string
+  subjects: string[]
+  help_subjects: string[]
+  strong_subjects: string[]
+  learning_style: string
+  study_preferences: string[]
+  session_length: string
+}
+
+export interface SuggestedPerson {
+  user: {
+    id: number
+    username: string | null
+    name: string
+    avatar: string | null
+    reputation?: number
+    reputation_level?: string | null
+    department: string | null
+    class_level: string | null
+  }
+  /** `null` when nobody matched and the server fell back to active members. */
+  match_score: number | null
+  reasons: string[]
+}
+
+export interface ConnectResult {
+  sent: number[]
+  accepted: number[]
+  skipped: { id: number; reason: string }[]
+}
+
+export const onboardingApi = {
+  saveAnswers: (email: string, answers: OnboardingAnswers) => api.post<unknown>(`/student/onboard/${encodeURIComponent(email)}`, answers),
+  suggestions: (signal?: AbortSignal) => api.get<{ matches?: SuggestedPerson[] }>('/student/connections/onboarding/suggestions', { signal }),
+  connect: (userId: number) => api.post<ConnectResult>(`/student/connections/onboarding/connect/${userId}`),
+  connectAll: (ids: number[]) => api.post<ConnectResult & { requested_count: number }>('/student/connections/onboarding/connect-all', { ids }),
 }
