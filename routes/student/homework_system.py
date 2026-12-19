@@ -1667,7 +1667,8 @@ def get_homework_chart_data(current_user):
         REACTION_LABELS = {
             "thanks": "Thanks 🙏",
             "lifesaver": "Lifesaver 🔥",
-            "mind_blown": "Mind Blown 🧠",
+            "mindblown": "Mind Blown 🧠",   # the key give-feedback stores
+            "mind_blown": "Mind Blown 🧠",  # kept for rows written with the older spelling
             "perfect": "Perfect ⭐",
         }
 
