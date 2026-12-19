@@ -1478,7 +1478,7 @@ def edit_post(current_user, post_id):
     """
     Edit your own post
     
-    Can update: title, text_content, tags, thread_enabled
+    Can update: title, text_content, tags, resources, thread_enabled
     Cannot change: post_type, department (for integrity)
     """
     try:
@@ -1524,6 +1524,12 @@ def edit_post(current_user, post_id):
         if "tags" in data:
             post.tags = clean_tags(data["tags"])
             changes.append("tags")
+
+        if "resources" in data:
+            new_resources = clean_resources(data["resources"])
+            if new_resources != (post.resources or []):
+                post.resources = new_resources
+                changes.append("resources")
         
         # Update thread enabled (only if no threads exist yet)
         if "thread_enabled" in data:
