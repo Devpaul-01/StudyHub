@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useSocketEvent } from '@/core/realtime/realtime'
 import { useOnReconnect } from '@/lib/use-on-reconnect'
-import { connectionKeys } from './api'
+import { connectionKeys, helpKeys } from './api'
 
 /** Notification types (services/notification_types.py) that mean a connection list has changed. */
 const CONNECTION_NOTIFICATIONS = new Set(['connection_request', 'connection_accepted', 'instant_connection'])
@@ -12,10 +12,18 @@ const CONNECTION_NOTIFICATIONS = new Set(['connection_request', 'connection_acce
  */
 export function useConnectionsRealtime() {
   const qc = useQueryClient()
-  const refresh = () => void qc.invalidateQueries({ queryKey: connectionKeys.all })
+  const refresh = () => {
+    void qc.invalidateQueries({ queryKey: connectionKeys.all })
+    void qc.invalidateQueries({ queryKey: helpKeys.all })
+  }
 
   useSocketEvent<{ type?: string }>('new_notification', (n) => {
-    if (n.type && CONNECTION_NOTIFICATIONS.has(n.type)) refresh()
+    if (n.type && CONNECTION_NOTIFICATIONS.has(n.type)) void qc.invalidateQueries({ queryKey: connectionKeys.all })
+  })
+  // The requester sees volunteers arrive on the open request page.
+  useSocketEvent<{ help_request_id: number }>('help_volunteer_joined', ({ help_request_id }) => {
+    void qc.invalidateQueries({ queryKey: helpKeys.detail(help_request_id) })
+    void qc.invalidateQueries({ queryKey: helpKeys.sub('volunteers', help_request_id) })
   })
   useOnReconnect(refresh)
 }
