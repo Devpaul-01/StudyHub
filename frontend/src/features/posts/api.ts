@@ -29,3 +29,14 @@ export const postsApi = {
   /** Counts a unique view. Fire and forget: the page never depends on it. */
   recordView: (postId: number) => api.post<unknown>(`/student/posts/${postId}/view`),
 }
+
+export interface RefinedPost {
+  title: string
+  content: string
+}
+
+export const postAiApi = {
+  ask: (postId: number, question: string) =>
+    api.post<{ question: string; answer: string }>(`/student/posts/${postId}/ask-learnora`, question ? { question } : {}, { timeoutMs: 90_000 }),
+  applyRefinement: (postId: number, refined: RefinedPost) => api.patch<{ edited_at?: string }>(`/student/posts/${postId}/apply-refinement`, refined),
+}
