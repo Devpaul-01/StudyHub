@@ -51,14 +51,10 @@ from services import cache_service
 
 analytics_bp = Blueprint("student_analytics", __name__)
 
-# ---------------------------------------------------------------------------
-# SQLite's strftime('%w', …) returns 0=Sunday … 6=Saturday.
-# Python's calendar.day_name is 0=Monday … 6=Sunday — a different mapping.
-# This explicit list avoids that off-by-one entirely.
-# ---------------------------------------------------------------------------
-_SQLITE_WEEKDAY_NAMES = [
-    "Sunday", "Monday", "Tuesday", "Wednesday",
-    "Thursday", "Friday", "Saturday",
+# datetime.weekday(): 0 = Monday … 6 = Sunday.
+_WEEKDAY_NAMES = [
+    "Monday", "Tuesday", "Wednesday", "Thursday",
+    "Friday", "Saturday", "Sunday",
 ]
 
 # Allowed values for the export endpoint's ?type= query parameter.
@@ -74,40 +70,40 @@ def generate_insights(user_id):
         return insights
 
     # Insight 1: Best posting day
-    posts_by_day = db.session.query(
-        func.strftime('%w', Post.posted_at).label('day'),
-        func.count(Post.id).label('count'),
-        func.avg(Post.positive_reactions_count).label('avg_likes')
-    ).filter(
+    # Grouped in Python: the SQL date functions (strftime, extract) differ between SQLite and PostgreSQL.
+    recent_posts = db.session.query(Post.posted_at, Post.positive_reactions_count).filter(
         Post.student_id == user_id,
         Post.posted_at >= datetime.datetime.utcnow() - datetime.timedelta(days=30)
-    ).group_by('day').all()
+    ).all()
+    by_weekday = {}
+    for posted_at, reactions in recent_posts:
+        if posted_at is None or reactions is None:
+            continue
+        by_weekday.setdefault(posted_at.weekday(), []).append(reactions)
+    valid_days = [(day, sum(r) / len(r)) for day, r in by_weekday.items()]
+    if valid_days:
+        best_weekday, best_avg = max(valid_days, key=lambda d: d[1])
+        day_name = _WEEKDAY_NAMES[best_weekday]
+        avg_likes_overall = sum(avg for _, avg in valid_days) / len(valid_days)
+        pct_above = int(best_avg / avg_likes_overall * 100) if avg_likes_overall else 0
+        insights.append({
+            "type": "timing",
+            "icon": "📅",
+            "title": "Best Posting Day",
+            "message": f"Your posts get {best_avg:.1f} likes on {day_name}s - {pct_above}% above average!",
+            "actionable": f"Try posting more on {day_name}s"
+        })
 
-    if posts_by_day:
-        # Filter out rows where avg_likes is None before any math
-        valid_days = [p for p in posts_by_day if p.avg_likes is not None]
-        if valid_days:
-            best_day = max(valid_days, key=lambda x: x.avg_likes)
-            # FIX: use _SQLITE_WEEKDAY_NAMES — strftime('%w') gives 0=Sunday…6=Saturday,
-            # which does NOT match Python's calendar.day_name (0=Monday…6=Sunday).
-            day_name = _SQLITE_WEEKDAY_NAMES[int(best_day.day)]
-            avg_likes_overall = sum(p.avg_likes for p in valid_days) / len(valid_days)
-            pct_above = int(best_day.avg_likes / avg_likes_overall * 100) if avg_likes_overall else 0
-            insights.append({
-                "type": "timing",
-                "icon": "📅",
-                "title": "Best Posting Day",
-                "message": f"Your posts get {best_day.avg_likes:.1f} likes on {day_name}s - {pct_above}% above average!",
-                "actionable": f"Try posting more on {day_name}s"
-            })
-
-    avg_response_time = db.session.query(
-        func.avg(
-            func.julianday(Comment.posted_at) - func.julianday(Post.posted_at)
-        ) * 24
-    ).join(Post, Comment.post_id == Post.id).filter(
-        Comment.student_id == user_id
-    ).scalar()
+    # Hours between a post and this user's comment on it, averaged in Python (julianday is SQLite-only).
+    reply_pairs = db.session.query(Comment.posted_at, Post.posted_at).join(
+        Post, Comment.post_id == Post.id
+    ).filter(Comment.student_id == user_id).limit(1000).all()
+    gaps = [
+        (c_at - p_at).total_seconds() / 3600
+        for c_at, p_at in reply_pairs
+        if c_at is not None and p_at is not None
+    ]
+    avg_response_time = sum(gaps) / len(gaps) if gaps else None
 
     if avg_response_time is not None and avg_response_time < 3:
         insights.append({

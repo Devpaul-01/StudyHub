@@ -338,6 +338,36 @@ class TestInsights:
         types = [i["type"] for i in data["insights"]]
         assert "consistency" in types
 
+    def test_best_posting_day_names_the_weekday_with_the_most_likes(self, client, make_user, make_post, auth_headers):
+        import calendar
+        import datetime
+
+        user = make_user()
+        quiet = datetime.datetime.utcnow().replace(hour=12, minute=0, second=0, microsecond=0) - datetime.timedelta(days=4)
+        busy = quiet - datetime.timedelta(days=1)
+        make_post(user, posted_at=quiet, positive_reactions_count=1)
+        make_post(user, posted_at=busy, positive_reactions_count=9)
+
+        resp = client.get("/student/analytics/insights", headers=auth_headers(user))
+
+        assert resp.status_code == 200
+        timing = [i for i in resp.get_json()["data"]["insights"] if i["type"] == "timing"]
+        assert len(timing) == 1
+        assert f"on {calendar.day_name[busy.weekday()]}s" in timing[0]["message"]
+
+    def test_quick_replies_produce_an_engagement_insight(self, client, make_user, make_post, make_comment, auth_headers):
+        import datetime
+
+        author, replier = make_user(), make_user()
+        posted = datetime.datetime.utcnow() - datetime.timedelta(hours=5)
+        post = make_post(author, posted_at=posted)
+        make_comment(post, replier, posted_at=posted + datetime.timedelta(minutes=30))
+
+        resp = client.get("/student/analytics/insights", headers=auth_headers(replier))
+
+        assert resp.status_code == 200
+        assert "engagement" in [i["type"] for i in resp.get_json()["data"]["insights"]]
+
 
 # ============================================================================
 # GET /analytics/comparison
