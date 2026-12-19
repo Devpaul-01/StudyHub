@@ -1,0 +1,43 @@
+import { api } from '@/core/api'
+import { createQueryKeys } from '@/core/query/keys'
+import type { JoinResult, MyThread, PendingJoinRequest, SentJoinRequest, ThreadInvite, ThreadSummary } from './types'
+
+export const threadKeys = createQueryKeys('threads')
+export const myThreadsKey = () => threadKeys.sub('mine')
+export const recommendedKey = () => threadKeys.sub('recommended')
+export const popularKey = () => threadKeys.sub('popular')
+export const openThreadsKey = () => threadKeys.sub('open')
+export const invitesKey = () => threadKeys.sub('invites')
+export const sentRequestsKey = () => threadKeys.sub('requests', 'sent')
+export const pendingRequestsKey = () => threadKeys.sub('requests', 'pending')
+
+export const getMyThreads = async (signal?: AbortSignal) => (await api.get<{ threads: MyThread[] }>('/student/threads/my-threads', { signal }))?.threads ?? []
+export const getRecommended = async (signal?: AbortSignal) =>
+  (await api.get<{ recommendations: ThreadSummary[] }>('/student/threads/recommended', { signal, query: { limit: 10 } }))?.recommendations ?? []
+export const getPopular = async (signal?: AbortSignal) =>
+  (await api.get<{ threads: ThreadSummary[] }>('/student/threads/popular', { signal, query: { limit: 10 } }))?.threads ?? []
+
+/** Open threads are offset-paged: `offset` in, `next_offset` out. */
+export interface OpenThreadsPage {
+  threads: ThreadSummary[]
+  hasMore: boolean
+  nextOffset: number | null
+}
+export async function getOpenThreads(offset: number, signal?: AbortSignal): Promise<OpenThreadsPage> {
+  const d = await api.get<{ threads: ThreadSummary[]; has_more: boolean; next_offset: number | null }>('/student/threads/open', { signal, query: { limit: 20, offset } })
+  return { threads: d?.threads ?? [], hasMore: d?.has_more ?? false, nextOffset: d?.next_offset ?? null }
+}
+
+export const getInvites = async (signal?: AbortSignal) => (await api.get<{ invites: ThreadInvite[] }>('/student/threads/invites', { signal }))?.invites ?? []
+export const getSentRequests = async (signal?: AbortSignal) =>
+  (await api.get<{ my_requests: SentJoinRequest[] }>('/student/threads/my-requests', { signal }))?.my_requests ?? []
+export const getPendingRequests = async (signal?: AbortSignal) =>
+  (await api.get<{ pending_requests: PendingJoinRequest[] }>('/student/threads/pending-requests', { signal }))?.pending_requests ?? []
+
+export const joinThread = (threadId: number, message?: string) =>
+  api.post<JoinResult>(`/student/threads/${threadId}/join`, message ? { message } : undefined)
+export const acceptInvite = (inviteId: number) => api.post<{ thread_id: number }>(`/student/threads/invites/${inviteId}/accept`)
+export const declineInvite = (inviteId: number) => api.post(`/student/threads/invites/${inviteId}/decline`)
+export const cancelJoinRequest = (requestId: number) => api.delete(`/student/threads/requests/${requestId}/cancel`)
+export const approveJoinRequest = (threadId: number, requestId: number) => api.post(`/student/threads/${threadId}/requests/${requestId}/approve`)
+export const rejectJoinRequest = (threadId: number, requestId: number) => api.post(`/student/threads/${threadId}/requests/${requestId}/reject`)
