@@ -1,5 +1,5 @@
 import { FileText, Paperclip, X } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { errorMessage } from '@/core/api/errors'
 import { uploadPostResource } from '../hooks/use-post-editor'
@@ -24,7 +24,9 @@ export function ResourceUploader({ value, onChange }: ResourceUploaderProps) {
   const input = useRef<HTMLInputElement>(null)
   const next = useRef(1)
   const latest = useRef(value)
-  latest.current = value
+  useEffect(() => {
+    latest.current = value
+  }, [value])
   const [busy, setBusy] = useState<Uploading[]>([])
   const slots = MAX_RESOURCES - value.length - busy.filter((b) => !b.error).length
 
