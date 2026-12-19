@@ -23,12 +23,17 @@ if (isVercelBuild && !apiOrigin) {
   throw new Error('API_ORIGIN is not set. Add it to the Vercel project environment (e.g. https://studyhub-api.up.railway.app).')
 }
 
+// Push notifications load Firebase's SDK from Google's CDN (no npm dependency) and talk to its
+// registration endpoints. Nothing else is opened up.
+const firebaseScripts = 'https://www.gstatic.com'
+const firebaseConnect = 'https://firebaseinstallations.googleapis.com https://fcmregistrations.googleapis.com https://fcm.googleapis.com'
+
 // The browser may talk directly to the API origin for sockets, streams and uploads.
-const connectSrc = ["'self'", apiOrigin, apiOrigin.replace(/^http/, 'ws')].filter(Boolean).join(' ')
+const connectSrc = ["'self'", apiOrigin, apiOrigin.replace(/^http/, 'ws'), firebaseConnect].filter(Boolean).join(' ')
 
 const csp = [
   "default-src 'self'",
-  "script-src 'self'",
+  `script-src 'self' ${firebaseScripts}`,
   "style-src 'self' 'unsafe-inline'", // sonner injects its stylesheet at runtime
   "img-src 'self' data: blob: https:", // avatars and post images come from Cloudinary / Google
   "font-src 'self' data:",
@@ -62,6 +67,8 @@ export const config: VercelConfig = {
     },
     // Hashed build assets never change.
     { src: '/assets/(.*)', headers: { 'Cache-Control': 'public, max-age=31536000, immutable' }, continue: true },
+    // The push service worker must always be revalidated so a fix reaches every browser.
+    { src: '/firebase-messaging-sw.js', headers: { 'Cache-Control': 'no-cache' }, continue: true },
     // The API proxy. Responses are per-user: never cacheable by the CDN or the browser.
     {
       src: '/api/(.*)',
