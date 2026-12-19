@@ -1,3 +1,4 @@
+import { Bookmark } from 'lucide-react'
 import { defineFeature, handle } from '@/app/feature'
 import { patterns, paths } from '@/app/paths'
 
@@ -8,6 +9,11 @@ import { patterns, paths } from '@/app/paths'
 export default defineFeature({
   id: 'posts',
   appRoutes: [
+    {
+      path: paths.bookmarks,
+      lazy: async () => ({ Component: (await import('./bookmarks/bookmarks-page')).BookmarksPage }),
+      handle: handle({ title: 'Bookmarks' }),
+    },
     {
       path: paths.newPost,
       lazy: async () => ({ Component: (await import('./pages/post-composer')).NewPostPage }),
@@ -24,5 +30,6 @@ export default defineFeature({
       handle: handle({ title: 'Post' }),
     },
   ],
+  nav: [{ id: 'posts.bookmarks', label: 'Bookmarks', to: paths.bookmarks, icon: Bookmark, section: 'secondary', order: 120 }],
   legacyRedirects: [{ from: '/student/posts/view/:postId', to: '/posts/:postId' }],
 })
