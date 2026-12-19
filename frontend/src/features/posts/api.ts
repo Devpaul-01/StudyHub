@@ -20,4 +20,12 @@ export const postsApi = {
   unlike: (postId: number) => api.delete<LikeResult>(`/student/posts/${postId}/like`),
   bookmark: (postId: number) => api.put<BookmarkResult>(`/student/posts/${postId}/bookmark`, {}),
   unbookmark: (postId: number) => api.delete<BookmarkResult>(`/student/posts/${postId}/bookmark`),
+  follow: (postId: number) => api.post<unknown>(`/student/posts/${postId}/follow`),
+  unfollow: (postId: number) => api.delete<unknown>(`/student/posts/${postId}/unfollow`),
+  markSolved: (postId: number) => api.post<unknown>(`/student/posts/${postId}/mark-solved`),
+  unmarkSolved: (postId: number) => api.post<unknown>(`/student/posts/${postId}/unmark-solved`),
+  remove: (postId: number) => api.delete<unknown>(`/student/posts/${postId}`),
+  report: (postId: number, input: { reason: string; description?: string }) => api.raw.post<{ message?: string }>(`/student/posts/${postId}/report`, input),
+  /** Counts a unique view. Fire and forget: the page never depends on it. */
+  recordView: (postId: number) => api.post<unknown>(`/student/posts/${postId}/view`),
 }

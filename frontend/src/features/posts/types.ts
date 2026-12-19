@@ -96,3 +96,40 @@ export interface PostDetail {
     connection_with_author: string
   }
 }
+
+export interface CommentAuthor {
+  /** `null` for a deleted comment. */
+  id: number | null
+  name: string
+  username: string | null
+  avatar: string | null
+}
+
+/**
+ * A comment as the SPA uses it. The three comment endpoints disagree on field names
+ * (`has_liked` / `liked`, `is_you` / `is_author`); `normalizeComment` in `comments/api.ts` maps
+ * all of them to this one shape.
+ */
+export interface PostComment {
+  id: number
+  post_id: number
+  parent_id: number | null
+  text_content: string
+  resources: PostResource[]
+  likes_count: number
+  replies_count: number
+  helpful_count: number
+  is_solution: boolean
+  is_deleted: boolean
+  /** Written by the post's author. */
+  is_op: boolean
+  /** Written by the signed-in user. */
+  is_you: boolean
+  depth_level: number
+  can_reply: boolean
+  posted_at: string
+  author: CommentAuthor
+  liked: boolean
+  marked_helpful: boolean
+  replies: PostComment[]
+}
