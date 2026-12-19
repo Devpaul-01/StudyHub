@@ -188,6 +188,26 @@ class TestEditPost:
         from models import Post
         assert Post.query.get(post.id).title == "New valid title"
 
+    def test_owner_replaces_resources(self, client, make_user, make_post, auth_headers, csrf_headers):
+        author = make_user()
+        post = make_post(author)
+        headers = {**auth_headers(author), **csrf_headers(client)}
+        resources = [{"url": "https://res.cloudinary.com/demo/raw/upload/notes.pdf", "type": "document", "filename": "notes.pdf"}]
+
+        resp = client.patch(f"/student/posts/{post.id}/edit", json={"resources": resources}, headers=headers)
+
+        assert resp.status_code == 200
+        assert resp.get_json()["data"]["changes"] == ["resources"]
+        from models import Post
+        assert Post.query.get(post.id).resources[0]["filename"] == "notes.pdf"
+
+        # Sending the same list again is "no changes", and an empty list removes them.
+        again = client.patch(f"/student/posts/{post.id}/edit", json={"resources": resources}, headers=headers)
+        assert again.get_json()["message"] == "No changes made"
+        cleared = client.patch(f"/student/posts/{post.id}/edit", json={"resources": []}, headers=headers)
+        assert cleared.get_json()["data"]["changes"] == ["resources"]
+        assert Post.query.get(post.id).resources == []
+
     def test_non_owner_cannot_edit(self, client, make_user, make_post, auth_headers, csrf_headers):
         author = make_user()
         other = make_user()
