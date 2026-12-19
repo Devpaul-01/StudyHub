@@ -71,7 +71,7 @@ describe('ProfilePage', () => {
 
     await screen.findByRole('heading', { level: 1, name: 'Bob Smith' })
     expect(screen.queryByText(/streak/i)).not.toBeInTheDocument()
-    expect(screen.queryByText(/active .* ago/i)).not.toBeInTheDocument()
+    expect(screen.getByText(/^Joined /)).not.toHaveTextContent(/active/i)
   })
 
   it('shows the short private view and no stats', async () => {
