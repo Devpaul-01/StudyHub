@@ -79,6 +79,7 @@ function Composer({ mode, detail }: ComposerProps) {
   const threadWasEnabled = editing && detail.post.thread_enabled
   const threadOn = useWatch({ control: form.control, name: 'thread_enabled' })
   const textLength = (useWatch({ control: form.control, name: 'text_content' }) ?? '').length
+  const postType = useWatch({ control: form.control, name: 'post_type' })
   const pending = create.isPending || edit.isPending
 
   const onSubmit = form.handleSubmit(async (values) => {
@@ -114,7 +115,7 @@ function Composer({ mode, detail }: ComposerProps) {
     }
   })
 
-  const typeHint = POST_TYPES.find((t) => t.value === useWatch({ control: form.control, name: 'post_type' }))?.hint
+  const typeHint = POST_TYPES.find((t) => t.value === postType)?.hint
 
   return (
     <div className="mx-auto max-w-3xl">
