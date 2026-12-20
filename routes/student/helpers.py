@@ -165,6 +165,20 @@ def decode_token(token):
     return jwt.decode(token, secret, algorithms=["HS256"])
 
 
+def site_path(endpoint: str, **values) -> str:
+    """
+    Path of a *site* page (one the SPA owns, e.g. the login screen) without the
+    API mount prefix. Behind the Vercel rewrite the API lives under /api
+    (X-Forwarded-Prefix), so plain url_for() yields /api/student/login, which the
+    rewrite sends to the API again instead of the SPA. Strip the script root.
+    """
+    path = url_for(endpoint, _external=False, **values)
+    root = request.script_root or ""
+    if root and path.startswith(root):
+        path = path[len(root):] or "/"
+    return path
+
+
 def public_url(endpoint: str, **values) -> str:
     """
     Absolute URL for links that are emailed to people (verification, reset).
@@ -176,7 +190,7 @@ def public_url(endpoint: str, **values) -> str:
     as a fallback when PUBLIC_BASE_URL is unset (local development; the
     production config refuses to start without it).
     """
-    path = url_for(endpoint, _external=False, **values)
+    path = site_path(endpoint, **values)
     base = current_app.config.get("PUBLIC_BASE_URL") or request.host_url
     return base.rstrip("/") + path
 
