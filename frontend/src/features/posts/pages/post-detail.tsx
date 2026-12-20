@@ -229,7 +229,7 @@ function CommentsSection({ postId, commentsCount, canComment, canPickSolution }:
       <h2 id="comments-heading" className="text-lg font-bold">
         {commentsCount === 1 ? '1 comment' : `${commentsCount} comments`}
       </h2>
-      {canComment ? <CommentForm label="Add a comment" submitLabel="Comment" onSubmit={(text) => create.mutateAsync({ text_content: text })} /> : <p className="text-sm text-muted">Comments are turned off for this post.</p>}
+      {canComment ? <CommentForm label="Add a comment" submitLabel="Comment" onSubmit={(text, resources) => create.mutateAsync({ text_content: text, ...(resources.length ? { resources } : {}) })} /> : <p className="text-sm text-muted">Comments are turned off for this post.</p>}
 
       {thread.isPending ? (
         <div className="grid gap-3" role="status" aria-label="Loading comments">

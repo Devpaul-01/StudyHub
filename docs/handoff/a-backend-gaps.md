@@ -89,7 +89,6 @@ reports it in `changes`. Test: `tests/integration/test_posts_crud_routes.py::tes
 | --- | --- |
 | `GET /bookmarks/stats` | The first list page already returns `total` and `folders`. |
 | Post options-menu, quick-view and metrics endpoints | No screen in the plan uses them. |
-| Comment attachments | No upload UI specified; comments are text only. |
 | Bookmark notes editing | Notes are shown, not edited. |
 
 ## 11. Checked against a real backend, and what was not

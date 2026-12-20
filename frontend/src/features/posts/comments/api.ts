@@ -1,5 +1,5 @@
 import { api } from '@/core/api'
-import type { PostComment } from '../types'
+import type { PostComment, PostResource } from '../types'
 
 /** Loose shape covering the list, replies and create responses. */
 interface RawComment {
@@ -62,13 +62,13 @@ export const commentsApi = {
     return { comments: (data?.comments ?? []).map(normalizeComment), page: data?.pagination?.page ?? page, hasMore: data?.pagination?.has_more ?? false, total: data?.pagination?.total ?? 0 }
   },
   /** The server de-duplicates on the idempotency key, so a double click posts once. */
-  create: async (input: { post_id: number; text_content: string; parent_id?: number }) => {
+  create: async (input: { post_id: number; text_content: string; parent_id?: number; resources?: PostResource[] }) => {
     const data = await api.post<{ comment: RawComment & { comments_count?: number } }>('/student/comments/create', input, { idempotencyKey: true })
     return { comment: normalizeComment(data.comment), commentsCount: data.comment.comments_count }
   },
   like: (commentId: number) => api.post<{ liked: boolean; count: number }>(`/student/comments/${commentId}/like`),
   markHelpful: (commentId: number) => api.post<{ is_helpful: boolean; count: number }>(`/student/comments/${commentId}/mark-helpful`),
-  edit: (commentId: number, text_content: string) => api.patch<{ edited_at?: string }>(`/student/comments/${commentId}`, { text_content }),
+  edit: (commentId: number, text_content: string, resources: PostResource[]) => api.patch<{ edited_at?: string; resources?: PostResource[] }>(`/student/comments/${commentId}`, { text_content, resources }),
   remove: (commentId: number) => api.delete<unknown>(`/student/comments/${commentId}`),
   markSolution: (postId: number, commentId: number) => api.post<unknown>(`/student/posts/${postId}/mark-solution`, { comment_id: commentId }),
   unmarkSolution: (postId: number, commentId: number) => api.post<unknown>(`/student/posts/${postId}/unmark-solution`, { comment_id: commentId }),

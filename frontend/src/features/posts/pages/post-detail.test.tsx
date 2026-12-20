@@ -137,6 +137,57 @@ describe('PostDetailPage', () => {
     expect(screen.getByRole('textbox', { name: 'Add a comment' })).toHaveValue('')
   })
 
+  it('attaches a file to a comment, waits for the upload, and sends it with the comment', async () => {
+    serve(detail())
+    let body: Record<string, unknown> = {}
+    let finishUpload: () => void = () => undefined
+    const gate = new Promise<void>((resolve) => (finishUpload = resolve))
+    server.use(
+      http.post(`${API}/student/posts/resource/upload`, async () => {
+        await gate
+        return HttpResponse.json({ status: 'success', data: { url: 'https://res.cloudinary.com/x/work.pdf', type: 'document', filename: 'work.pdf' } })
+      }),
+      http.post(`${API}/student/comments/create`, async ({ request }) => {
+        body = (await request.json()) as Record<string, unknown>
+        return HttpResponse.json({ status: 'success', data: { comment: { ...comment(5), comments_count: 2 } } }, { status: 201 })
+      }),
+    )
+    const user = userEvent.setup()
+    mount()
+    await screen.findByText('Comment 1')
+    await user.type(screen.getByRole('textbox', { name: 'Add a comment' }), 'See my working')
+    await user.click(screen.getByRole('button', { name: 'Attach' }))
+    await user.upload(screen.getByLabelText('Choose files'), new File(['pdf'], 'work.pdf', { type: 'application/pdf' }))
+    // While the file is still going up the comment can't be sent without it.
+    expect(screen.getByRole('button', { name: 'Comment' })).toBeDisabled()
+    finishUpload()
+    await waitFor(() => expect(screen.getByRole('list', { name: 'Attached files' }).textContent).toContain('work.pdf'), { timeout: 4000 })
+    await user.click(screen.getByRole('button', { name: 'Comment' }))
+    await waitFor(() => expect(body).toEqual({ post_id: 9, text_content: 'See my working', resources: [{ url: 'https://res.cloudinary.com/x/work.pdf', type: 'document', filename: 'work.pdf' }] }))
+  })
+
+  it('shows your comment’s files when editing and saves a removal', async () => {
+    const file = { url: 'https://res.cloudinary.com/x/old.pdf', type: 'document', filename: 'old.pdf' }
+    serve(detail(), [comment(1, { is_you: true, resources: [file] })])
+    let body: Record<string, unknown> = {}
+    server.use(
+      http.patch(`${API}/student/comments/1`, async ({ request }) => {
+        body = (await request.json()) as Record<string, unknown>
+        return HttpResponse.json({ status: 'success', data: { edited_at: '2026-12-01T12:00:00', resources: [] } })
+      }),
+    )
+    const user = userEvent.setup()
+    mount()
+    await screen.findByText('Comment 1')
+    expect(screen.getByRole('link', { name: 'old.pdf' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Comment options' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Edit' }))
+    await user.click(screen.getByRole('button', { name: 'Remove old.pdf' }))
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(body).toEqual({ text_content: 'Comment 1', resources: [] }))
+    await waitFor(() => expect(screen.queryByRole('link', { name: 'old.pdf' })).not.toBeInTheDocument())
+  })
+
   it('keeps what you typed when the server refuses the comment', async () => {
     serve(detail())
     server.use(http.post(`${API}/student/comments/create`, () => HttpResponse.json({ status: 'error', message: 'This post is locked' }, { status: 403 })))
