@@ -229,3 +229,25 @@ export interface SearchHit {
   sent_at: string
   is_pinned: boolean
 }
+
+/** POST /student/threads/<id>/members/add (`data`). People who could not be added (already in, not connected) are skipped. */
+export interface AddMembersResult {
+  added: Array<{ id: number; username: string; name: string; avatar: string | null }>
+  skipped: number[]
+}
+
+export interface MeetingNotes {
+  topics_discussed: string[]
+  decisions_made: string[]
+  action_items: string[]
+  open_questions: string[]
+  summary: string
+}
+
+export interface MeetingNotesEntry {
+  id: number
+  notes_json: MeetingNotes
+  message_count: number
+  message_range: number
+  created_at: string
+}

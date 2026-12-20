@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, LogOut, MoreVertical, Pin, Search, Settings, Users } from 'lucide-react'
+import { ArrowLeft, FileText, LogOut, MoreVertical, Pin, Search, Settings, UserPlus, Users } from 'lucide-react'
 import { Fragment, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { paths } from '@/app/paths'
@@ -17,7 +17,9 @@ import { formatDate, parseServerDate } from '@/lib/format'
 import { useDocumentTitle } from '@/lib/use-document-title'
 import { getThreadDetail, leaveThread, threadDetailKey, threadKeys } from '../api'
 import { JoinThreadButton } from '../components/join-thread-button'
+import { AddPeopleDialog } from '../room/add-people-dialog'
 import { Composer } from '../room/composer'
+import { MeetingNotesDialog } from '../room/meeting-notes-dialog'
 import { MessageItem } from '../room/message-item'
 import { MembersDialog, PinnedDialog, SearchDialog } from '../room/panels'
 import { useRoomRealtime } from '../room/realtime'
@@ -89,7 +91,7 @@ function Room({ detail }: { detail: ThreadDetailResponse }) {
   const typing = useTypingUsers(thread.id)
   useMarkThreadRead(thread.id, chat.messages, chat.isSuccess)
 
-  const [panel, setPanel] = useState<'members' | 'pinned' | 'search' | null>(null)
+  const [panel, setPanel] = useState<'members' | 'pinned' | 'search' | 'add' | 'notes' | null>(null)
   const [confirmLeave, setConfirmLeave] = useState(false)
   const [replyTo, setReplyTo] = useState<RoomMessage | null>(null)
   const leave = useMutation({
@@ -144,6 +146,8 @@ function Room({ detail }: { detail: ThreadDetailResponse }) {
             <DropdownMenuItem onSelect={() => setPanel('members')}><Users aria-hidden="true" />Members</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => setPanel('pinned')}><Pin aria-hidden="true" />Pinned messages</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => setPanel('search')}><Search aria-hidden="true" />Search</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setPanel('notes')}><FileText aria-hidden="true" />Meeting notes</DropdownMenuItem>
+            {canModerate ? <DropdownMenuItem onSelect={() => setPanel('add')}><UserPlus aria-hidden="true" />Add people</DropdownMenuItem> : null}
             {status.is_creator ? <DropdownMenuItem asChild><Link to={paths.threadSettings(thread.id)}><Settings aria-hidden="true" />Settings</Link></DropdownMenuItem> : null}
             {!status.is_creator ? <DropdownMenuItem tone="danger" onSelect={() => setConfirmLeave(true)}><LogOut aria-hidden="true" />Leave thread</DropdownMenuItem> : null}
           </DropdownMenuContent>
@@ -175,6 +179,8 @@ function Room({ detail }: { detail: ThreadDetailResponse }) {
 
       <MembersDialog open={panel === 'members'} onOpenChange={(o) => setPanel(o ? 'members' : null)} threadId={thread.id} myRole={role} myId={me.id} />
       <PinnedDialog open={panel === 'pinned'} onOpenChange={(o) => setPanel(o ? 'pinned' : null)} threadId={thread.id} />
+      <MeetingNotesDialog open={panel === 'notes'} onOpenChange={(o) => setPanel(o ? 'notes' : null)} threadId={thread.id} />
+      {canModerate ? <AddPeopleDialog open={panel === 'add'} onOpenChange={(o) => setPanel(o ? 'add' : null)} threadId={thread.id} memberIds={(thread.members ?? []).map((m) => m.id)} /> : null}
       <SearchDialog open={panel === 'search'} onOpenChange={(o) => setPanel(o ? 'search' : null)} threadId={thread.id} />
       <ConfirmDialog
         open={confirmLeave}

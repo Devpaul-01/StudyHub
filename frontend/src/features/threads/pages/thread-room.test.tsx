@@ -375,3 +375,70 @@ describe('ThreadRoomPage: attachments', () => {
     expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled()
   })
 })
+
+describe('ThreadRoomPage: adding people and meeting notes', () => {
+  const connections = [
+    { id: 1, user: { id: 7, name: 'Ada Lovelace', username: 'ada', avatar: null } },
+    { id: 2, user: { id: 8, name: 'Grace Hopper', username: 'grace', avatar: null } },
+  ]
+  const asModerator = () => setup({ status: status({ your_role: 'moderator' }), thread: detail({ members: [{ id: 7, username: 'ada', name: 'Ada Lovelace', avatar: null, role: 'creator', joined_at: '2026-12-01T10:00:00', messages_sent: 1 }] }) })
+
+  it('adds connections who are not in the thread yet', async () => {
+    let body: unknown
+    server.use(
+      http.get(`${API}/student/connections/list`, () => HttpResponse.json({ status: 'success', data: connections, total: 2, has_more: false, next_cursor: null })),
+      http.post(`${API}/student/threads/9/members/add`, async ({ request }) => ((body = await request.json()), ok({ added: [{ id: 8, username: 'grace', name: 'Grace Hopper', avatar: null }], skipped: [] }))),
+    )
+    asModerator()
+    await screen.findByText('message 1')
+    await userEvent.click(screen.getByRole('button', { name: 'Thread options' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Add people' }))
+
+    const dialog = await screen.findByRole('dialog')
+    expect(await within(dialog).findByRole('checkbox', { name: /Grace Hopper/ })).toBeInTheDocument()
+    expect(within(dialog).queryByRole('checkbox', { name: /Ada Lovelace/ })).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Add' })).toBeDisabled()
+
+    await userEvent.click(within(dialog).getByRole('checkbox', { name: /Grace Hopper/ }))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Add 1' }))
+    await waitFor(() => expect(body).toEqual({ user_ids: [8] }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('does not offer Add people to ordinary members', async () => {
+    setup()
+    await screen.findByText('message 1')
+    await userEvent.click(screen.getByRole('button', { name: 'Thread options' }))
+    await screen.findByRole('menuitem', { name: 'Members' })
+    expect(screen.queryByRole('menuitem', { name: 'Add people' })).not.toBeInTheDocument()
+  })
+
+  it('lists past meeting notes and generates new ones', async () => {
+    let body: unknown
+    const notes = [{ id: 1, notes_json: { topics_discussed: ['Integrals'], decisions_made: ['Meet Friday'], action_items: ['Read ch. 4'], open_questions: [], summary: 'We reviewed integrals.' }, message_count: 40, message_range: 50, created_at: '2026-12-19T09:00:00' }]
+    server.use(
+      http.get(`${API}/student/threads/9/meeting-notes`, () => ok({ notes, total: 1 })),
+      http.post(`${API}/student/threads/9/meeting-notes`, async ({ request }) => ((body = await request.json()), ok({ notes: notes[0]!.notes_json, message_count: 40, note_id: 2 }))),
+    )
+    setup()
+    await screen.findByText('message 1')
+    await userEvent.click(screen.getByRole('button', { name: 'Thread options' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Meeting notes' }))
+
+    const dialog = await screen.findByRole('dialog')
+    expect(await within(dialog).findByText('We reviewed integrals.')).toBeInTheDocument()
+    expect(within(dialog).getByText('Meet Friday')).toBeInTheDocument()
+
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Generate notes' }))
+    await waitFor(() => expect(body).toEqual({ message_range: 50 }))
+  })
+
+  it('shows an empty state before any notes exist', async () => {
+    server.use(http.get(`${API}/student/threads/9/meeting-notes`, () => ok({ notes: [], total: 0 })))
+    setup()
+    await screen.findByText('message 1')
+    await userEvent.click(screen.getByRole('button', { name: 'Thread options' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Meeting notes' }))
+    expect(await screen.findByText('No notes yet')).toBeInTheDocument()
+  })
+})

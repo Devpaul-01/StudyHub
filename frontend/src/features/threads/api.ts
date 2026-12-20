@@ -1,6 +1,6 @@
 import { api } from '@/core/api'
 import { createQueryKeys } from '@/core/query/keys'
-import type { ChatAttachment, ChatMessage, ChatPage, CreateThreadBody, PinnedMessage, SearchHit, ThreadDetailResponse, ThreadMemberRow, CreatedThread, InvitableConnection, JoinResult, MyThread, PendingJoinRequest, SentJoinRequest, ThreadInvite, ThreadSummary } from './types'
+import type { AddMembersResult, ChatAttachment, MeetingNotesEntry, ChatMessage, ChatPage, CreateThreadBody, PinnedMessage, SearchHit, ThreadDetailResponse, ThreadMemberRow, CreatedThread, InvitableConnection, JoinResult, MyThread, PendingJoinRequest, SentJoinRequest, ThreadInvite, ThreadSummary } from './types'
 
 export const threadKeys = createQueryKeys('threads')
 export const myThreadsKey = () => threadKeys.sub('mine')
@@ -94,7 +94,7 @@ export const leaveThread = (threadId: number) => api.post(`/student/threads/${th
 export const removeThreadMember = (threadId: number, userId: number) => api.delete(`/student/threads/${threadId}/remove/${userId}`)
 export const setMemberRole = (threadId: number, userId: number, role: 'member' | 'moderator') =>
   api.patch(`/student/threads/${threadId}/members/${userId}/role`, { role })
-export const addThreadMembers = (threadId: number, userIds: number[]) => api.post(`/student/threads/${threadId}/members/add`, { user_ids: userIds })
+export const addThreadMembers = (threadId: number, userIds: number[]) => api.post<AddMembersResult>(`/student/threads/${threadId}/members/add`, { user_ids: userIds })
 
 // ---- settings (owner only) ----
 
@@ -123,3 +123,10 @@ export function uploadThreadAvatar(threadId: number, file: File) {
   form.append('file', file)
   return api.upload<{ avatar_url: string }>(`/student/threads/${threadId}/avatar`, form)
 }
+
+export const meetingNotesKey = (threadId: number) => threadKeys.sub('meeting-notes', threadId)
+export const getMeetingNotes = async (threadId: number, signal?: AbortSignal) =>
+  (await api.get<{ notes: MeetingNotesEntry[] }>(`/student/threads/${threadId}/meeting-notes`, { signal, query: { limit: 5 } }))?.notes ?? []
+/** AI summary of the latest `messageRange` messages (10 to 500). The server allows one run a minute per thread. */
+export const generateMeetingNotes = (threadId: number, messageRange: number) =>
+  api.post<{ notes: MeetingNotesEntry['notes_json']; note_id: number }>(`/student/threads/${threadId}/meeting-notes`, { message_range: messageRange })
