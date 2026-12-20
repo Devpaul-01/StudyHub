@@ -19,6 +19,8 @@
 | `POST`/`PUT /student/assignments` accept ISO dates ending in `Z` | A `Z` date became timezone-aware and failed the comparison with naive `utcnow()`, so every browser-produced due date returned "Failed to create assignment" | `tests/integration/test_assignment_dates.py` |
 | `GET /student/homework/stats/charts` counts `mindblown` reactions | `give-feedback` stores `mindblown` but the chart only knew `mind_blown`, so the Mind Blown bar was always 0 | `tests/integration/test_homework_chart_reactions.py` |
 
+| `GET /student/analytics/insights` works on PostgreSQL | It used SQLite-only `strftime('%w')` and `julianday()`, so it returned 400 "Failed to generate insights" for every user in production. Both are now computed in Python | `tests/integration/test_analytics_routes.py` (also run against the local PostgreSQL) |
+
 ## Observations, not changed
 
 - `class_level` is validated against `100 Level` … `500 Level` on write, but seeded and older accounts hold values like `300L`. The settings form keeps an unknown stored value selectable and only sends `class_level` when it was edited.
@@ -40,3 +42,15 @@
 - The streaming path itself (`start`, `content`, `error`, `done` events) could not be run here because no AI provider key is configured locally; it is covered by mocked SSE tests only. Locally the route answers `503 provider_unavailable` before streaming, which the UI shows with a Try again button.
 - Replies are plain text with fenced code blocks. There is no Markdown parser in the repo, and adding one is a central dependency decision, so tables, lists and bold are shown as typed.
 - `GET /api/stats` is restricted to `student`, `admin` and `system` roles.
+
+## Progress (leaderboard, badges, reputation, analytics)
+
+- `GET /student/leaderboard/rising` and `GET /student/reputation/rising-stars` return the same data; the leaderboard screen uses the first.
+- `GET /student/leaderboard/me` returns `nearby_users` with `score: 0` for the signed-in user while the same user has a non-zero score elsewhere on the board. The screen uses `/leaderboard/nearby` for the "Around you" list instead.
+- Leaderboard ranks are shared on ties, so two students can both be `#1`. The table shows the rank as sent.
+- `rank_change` is only sent on the all-time, all-department board, and is positive when the student moved up. The table hides the column elsewhere.
+- `GET /student/analytics/export` returns JSON records (`export_type`, `records`), as its docstring says; the CSV is built in the browser, with formula-looking text prefixed by an apostrophe so a spreadsheet does not run it.
+- `GET /student/analytics/post/<id>` returns an empty `timeline` for posts with no recorded views, so there is no per-post chart yet, only the totals.
+- `GET /student/leaderboard/me`, `/rank-history` and the rising lists are cached for several minutes, so a new point total can take that long to show on the board.
+- Hex colours in level payloads (`color`) are ignored; the UI only uses design tokens.
+- `POST /student/leaderboard/snapshot` is staff-only and has no UI, as instructed.
