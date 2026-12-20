@@ -52,6 +52,8 @@ export interface OnboardingAnswers {
   learning_style: string
   study_preferences: string[]
   session_length: string
+  /** Weekday name to the times of day, e.g. `{ Monday: ['morning'] }`. */
+  study_schedule?: Record<string, string[]>
 }
 
 export interface SuggestedPerson {

@@ -18,6 +18,7 @@ import { Select } from '@/components/ui/select'
 import { toast } from '@/components/ui/toaster'
 import { errorMessage } from '@/core/api/errors'
 import { useAuth } from '@/core/auth/use-auth'
+import { StudySchedule, type Schedule } from '../components/study-schedule'
 import { onboardingApi, type OnboardingAnswers, type SuggestedPerson } from '../api'
 import { authKeys } from '../keys'
 
@@ -67,6 +68,7 @@ function AboutStep({ onDone }: { onDone: () => void }) {
   const [style, setStyle] = useState(NONE)
   const [length, setLength] = useState(NONE)
   const [prefs, setPrefs] = useState<string[]>([])
+  const [schedule, setSchedule] = useState<Schedule>({})
   const [error, setError] = useState<string>()
 
   const save = useMutation({
@@ -87,6 +89,7 @@ function AboutStep({ onDone }: { onDone: () => void }) {
         learning_style: style === NONE ? '' : style,
         study_preferences: prefs,
         session_length: length === NONE ? '' : length,
+        study_schedule: schedule,
       })
       onDone()
     } catch (err) {
@@ -143,6 +146,7 @@ function AboutStep({ onDone }: { onDone: () => void }) {
             </div>
           ))}
         </fieldset>
+        <StudySchedule value={schedule} onChange={setSchedule} />
         <div className="flex flex-wrap justify-end gap-2">
           <Button type="button" variant="ghost" onClick={onDone}>
             Skip for now
