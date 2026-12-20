@@ -116,3 +116,31 @@ export interface SocketErrorPayload {
   event?: string
   client_temp_id?: string
 }
+
+/** GET /student/messages/search item. */
+export interface MessageSearchHit {
+  message_id: number
+  partner: { id: number; username: string; name: string }
+  body: string
+  sent_at: string
+  from_me: boolean
+}
+
+export type SharedMediaType = 'all' | 'images' | 'videos' | 'documents' | 'links'
+
+export interface SharedMediaItem {
+  url: string
+  type: 'images' | 'videos' | 'documents' | 'links'
+  name: string | null
+  size: number | null
+  message_id: number
+  sent_at: string
+  from_me: boolean
+}
+
+/** GET /student/messages/shared-media/<partner_id> (`data`). */
+export interface SharedMedia {
+  media: SharedMediaItem[]
+  counts: { images: number; videos: number; documents: number; links: number; total: number }
+  pagination: { page: number; pages: number; has_next: boolean }
+}

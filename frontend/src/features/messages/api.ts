@@ -1,6 +1,6 @@
 import { api } from '@/core/api'
 import { createQueryKeys } from '@/core/query/keys'
-import type { CanMessage, ConversationsData, Resource, ThreadPage, ThreadResponse } from './types'
+import type { CanMessage, MessageSearchHit, SharedMedia, SharedMediaType, ConversationsData, Resource, ThreadPage, ThreadResponse } from './types'
 
 export const messageKeys = createQueryKeys('messages')
 export const unreadMessagesKey = () => messageKeys.sub('unread-count')
@@ -50,3 +50,16 @@ export function uploadMessageResource(file: File, opts: { signal?: AbortSignal; 
   form.append('file', file)
   return api.upload<Resource>('/student/messages/resources/upload', form, opts)
 }
+
+export const searchKey = (partnerId: number, q: string) => messageKeys.sub('search', partnerId, q)
+export const sharedMediaKey = (partnerId: number, type: SharedMediaType) => messageKeys.sub('shared-media', partnerId, type)
+
+export const searchMessages = async (partnerId: number, q: string, signal?: AbortSignal) =>
+  (await api.get<{ results: MessageSearchHit[] }>('/student/messages/search', { signal, query: { q, partner_id: partnerId } }))?.results ?? []
+
+export async function getSharedMedia(partnerId: number, type: SharedMediaType, page: number, signal?: AbortSignal) {
+  return api.get<SharedMedia>(`/student/messages/shared-media/${partnerId}`, { signal, query: { type, page, limit: 24 } })
+}
+
+/** Same server action as blocking from Connections (the routes share one helper). */
+export const blockFromConversation = (userId: number) => api.post(`/student/messages/block/${userId}`)

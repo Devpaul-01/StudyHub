@@ -369,3 +369,81 @@ describe('MessagesPage: attachments', () => {
     expect(screen.queryByText('Upload failed')).not.toBeInTheDocument()
   })
 })
+
+describe('MessagesPage: conversation tools', () => {
+  async function openMenu(item: string) {
+    await screen.findByText('message 1')
+    await userEvent.click(screen.getByRole('button', { name: 'Conversation options' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: item }))
+    return screen.findByRole('dialog')
+  }
+
+  it('searches the conversation', async () => {
+    let params: URLSearchParams | undefined
+    server.use(
+      http.get(`${API}/student/messages/search`, ({ request }) => {
+        params = new URL(request.url).searchParams
+        return HttpResponse.json({ status: 'success', data: { results: [{ message_id: 4, partner, body: 'The exam is Friday', sent_at: '2026-12-19T09:00:00', from_me: false }], count: 1 } })
+      }),
+    )
+    setup()
+    const dialog = await openMenu('Search')
+    await userEvent.type(within(dialog).getByRole('textbox', { name: 'Search messages' }), 'exam{Enter}')
+    expect(await within(dialog).findByText('The exam is Friday')).toBeInTheDocument()
+    expect(params?.get('q')).toBe('exam')
+    expect(params?.get('partner_id')).toBe('7')
+  })
+
+  it('says so when nothing matches', async () => {
+    server.use(http.get(`${API}/student/messages/search`, () => HttpResponse.json({ status: 'success', data: { results: [], count: 0 } })))
+    setup()
+    const dialog = await openMenu('Search')
+    await userEvent.type(within(dialog).getByRole('textbox', { name: 'Search messages' }), 'zzz{Enter}')
+    expect(await within(dialog).findByText('No matches')).toBeInTheDocument()
+  })
+
+  it('shows shared media, filters by kind and loads more', async () => {
+    const types: (string | null)[] = []
+    const item = (n: number, type: string) => ({ url: `https://cdn.example/${n}`, type, name: `file${n}`, size: 100, message_id: n, sent_at: '2026-12-19T09:00:00', from_me: false })
+    server.use(
+      http.get(`${API}/student/messages/shared-media/7`, ({ request }) => {
+        const q = new URL(request.url).searchParams
+        types.push(q.get('type'))
+        const page = Number(q.get('page'))
+        const media = q.get('type') === 'documents' ? [item(9, 'documents')] : page === 1 ? [item(1, 'images'), item(2, 'documents')] : [item(3, 'links')]
+        return HttpResponse.json({ status: 'success', data: { media, counts: { images: 1, videos: 0, documents: 2, links: 1, total: 4 }, pagination: { page, pages: 2, has_next: page === 1 && q.get('type') !== 'documents' } } })
+      }),
+    )
+    setup()
+    const dialog = await openMenu('Shared media')
+    expect(await within(dialog).findByRole('link', { name: 'file1' })).toHaveAttribute('href', 'https://cdn.example/1')
+    expect(within(dialog).getByRole('button', { name: 'All (4)' })).toBeInTheDocument()
+
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Load more' }))
+    expect(await within(dialog).findByRole('link', { name: /file3/ })).toBeInTheDocument()
+
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Files (2)' }))
+    expect(await within(dialog).findByRole('link', { name: /file9/ })).toBeInTheDocument()
+    expect(types).toContain('documents')
+  })
+
+  it('shows an empty state when nothing was shared', async () => {
+    server.use(http.get(`${API}/student/messages/shared-media/7`, () => HttpResponse.json({ status: 'success', data: { media: [], counts: { images: 0, videos: 0, documents: 0, links: 0, total: 0 }, pagination: { page: 1, pages: 0, has_next: false } } })))
+    setup()
+    const dialog = await openMenu('Shared media')
+    expect(await within(dialog).findByText('Nothing shared yet')).toBeInTheDocument()
+  })
+
+  it('blocks the person after confirmation', async () => {
+    let blocked = 0
+    server.use(http.post(`${API}/student/messages/block/7`, () => (blocked++, HttpResponse.json({ status: 'success', message: 'User blocked from messaging' }))))
+    setup()
+    await screen.findByText('message 1')
+    await userEvent.click(screen.getByRole('button', { name: 'Conversation options' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Block' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(blocked).toBe(0)
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Block' }))
+    await waitFor(() => expect(blocked).toBe(1))
+  })
+})

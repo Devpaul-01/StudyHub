@@ -1,5 +1,5 @@
-import { useQuery } from '@tanstack/react-query'
-import { ArrowLeft, MoreVertical, Trash2 } from 'lucide-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ArrowLeft, Ban, Images, MoreVertical, Search, Trash2 } from 'lucide-react'
 import { Fragment, useLayoutEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { paths } from '@/app/paths'
@@ -10,9 +10,9 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { Skeleton } from '@/components/ui/skeleton'
-import { ConnectButton } from '@/features/connections/public'
+import { ConnectButton, useInvalidateConnections } from '@/features/connections/public'
 import { formatDate, formatRelativeTime, parseServerDate } from '@/lib/format'
-import { canMessageKey, getCanMessage } from '../api'
+import { blockFromConversation, canMessageKey, conversationsKey, getCanMessage } from '../api'
 import { unreadIncomingIds } from '../cache'
 import { useConversations } from '../hooks/use-conversations'
 import { useClearConversation } from '../hooks/use-message-actions'
@@ -22,6 +22,7 @@ import { useThread } from '../hooks/use-thread'
 import { useIsTyping } from '../hooks/use-typing'
 import type { Partner } from '../types'
 import { Composer } from './composer'
+import { ConversationSearchDialog, SharedMediaDialog } from './conversation-dialogs'
 import { MessageBubble } from './message-bubble'
 import { ReportMessageDialog } from './report-message-dialog'
 
@@ -79,6 +80,18 @@ function Thread({ partner, online, blockedByMe, blockedByPartner, unread }: Thre
   const clear = useClearConversation(partner.id)
   const [reportId, setReportId] = useState<number | null>(null)
   const [confirmClear, setConfirmClear] = useState(false)
+  const [confirmBlock, setConfirmBlock] = useState(false)
+  const [panel, setPanel] = useState<'search' | 'media' | null>(null)
+  const qc = useQueryClient()
+  const refreshConnections = useInvalidateConnections()
+  const block = useMutation({
+    mutationFn: () => blockFromConversation(partner.id),
+    meta: { successMessage: `${partner.name} is blocked` },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: conversationsKey() })
+      void refreshConnections()
+    },
+  })
 
   useMarkConversationRead(partner.id, unreadIncomingIds(thread.messages), unread, thread.isSuccess)
 
@@ -126,7 +139,10 @@ function Thread({ partner, online, blockedByMe, blockedByPartner, unread }: Thre
         <DropdownMenu>
           <DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label="Conversation options"><MoreVertical aria-hidden="true" /></Button></DropdownMenuTrigger>
           <DropdownMenuContent align="end">
+            <DropdownMenuItem onSelect={() => setPanel('search')}><Search aria-hidden="true" />Search</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setPanel('media')}><Images aria-hidden="true" />Shared media</DropdownMenuItem>
             <DropdownMenuItem tone="danger" onSelect={() => setConfirmClear(true)}><Trash2 aria-hidden="true" />Clear conversation</DropdownMenuItem>
+            {!blocked ? <DropdownMenuItem tone="danger" onSelect={() => setConfirmBlock(true)}><Ban aria-hidden="true" />Block</DropdownMenuItem> : null}
           </DropdownMenuContent>
         </DropdownMenu>
       </header>
@@ -166,6 +182,17 @@ function Thread({ partner, online, blockedByMe, blockedByPartner, unread }: Thre
       )}
 
       <ReportMessageDialog messageId={reportId} onClose={() => setReportId(null)} />
+      <ConversationSearchDialog open={panel === 'search'} onOpenChange={(o) => setPanel(o ? 'search' : null)} partnerId={partner.id} partnerName={partner.name} />
+      <SharedMediaDialog open={panel === 'media'} onOpenChange={(o) => setPanel(o ? 'media' : null)} partnerId={partner.id} partnerName={partner.name} />
+      <ConfirmDialog
+        open={confirmBlock}
+        onOpenChange={setConfirmBlock}
+        title={`Block ${partner.name}?`}
+        description="You will be disconnected, and neither of you can message the other. You can unblock them from Connections."
+        confirmLabel="Block"
+        tone="danger"
+        onConfirm={async () => { await block.mutateAsync() }}
+      />
       <ConfirmDialog
         open={confirmClear}
         onOpenChange={setConfirmClear}
