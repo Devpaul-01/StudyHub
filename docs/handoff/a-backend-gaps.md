@@ -95,8 +95,8 @@ reports it in `changes`. Test: `tests/integration/test_posts_crud_routes.py::tes
 Browser runs against the local Flask stack (Chromium, 414px): register/verify/complete/forgot/reset,
 onboarding (questionnaire with the study-schedule grid, then suggestions), feed (like, bookmark, filters,
 "Load more" from 20 to 30 posts), post detail and comments, composer create/edit/delete, search (tabs,
-suggestions dropdown, history, like on a result card), tags, bookmark folders. **Not exercised against a real
-backend:** AI refine and ask (no LLM configured), Cloudinary uploads, real Google sign-in, production emailed
+suggestions dropdown, history, like on a result card), tags, bookmark folders. Also real: bookmark notes (add, reload, clear), a comment with an attachment (shown, then removed through edit and confirmed after reload), and the composer's refine dialog reaching `refine-draft` (shows the server's "No AI provider is currently available"). **Not exercised against a real
+backend:** a successful AI rewrite (no LLM configured), Cloudinary uploads (the attach button and upload flow, including waiting for an in-flight upload, are MSW-tested), real Google sign-in, production emailed
 links (the prefix fix is covered by backend unit tests only). Those are covered by MSW tests.
 
 Suggestions match by prefix (`ilike 'q%'`), so a query like "calc" shows nothing unless a title or username starts with it.
