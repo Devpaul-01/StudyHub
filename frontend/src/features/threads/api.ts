@@ -1,6 +1,6 @@
 import { api } from '@/core/api'
 import { createQueryKeys } from '@/core/query/keys'
-import type { CreateThreadBody, CreatedThread, InvitableConnection, JoinResult, MyThread, PendingJoinRequest, SentJoinRequest, ThreadInvite, ThreadSummary } from './types'
+import type { ChatAttachment, ChatMessage, ChatPage, CreateThreadBody, PinnedMessage, SearchHit, ThreadDetailResponse, ThreadMemberRow, CreatedThread, InvitableConnection, JoinResult, MyThread, PendingJoinRequest, SentJoinRequest, ThreadInvite, ThreadSummary } from './types'
 
 export const threadKeys = createQueryKeys('threads')
 export const myThreadsKey = () => threadKeys.sub('mine')
@@ -53,3 +53,45 @@ export const connectionsForInvite = async (signal?: AbortSignal): Promise<Invita
   return (body.data ?? []).map((c) => ({ id: c.user.id, name: c.user.name, username: c.user.username, avatar: c.user.avatar }))
 }
 export const inviteCandidatesKey = () => threadKeys.sub('invite-candidates')
+
+// ---- the room ----
+
+export const threadDetailKey = (threadId: number) => threadKeys.sub('detail', threadId)
+export const chatKey = (threadId: number) => threadKeys.sub('chat', threadId)
+export const pinnedKey = (threadId: number) => threadKeys.sub('pinned', threadId)
+export const membersKey = (threadId: number) => threadKeys.sub('members', threadId)
+export const searchKey = (threadId: number, q: string) => threadKeys.sub('search', threadId, q)
+
+export const getThreadDetail = (threadId: number, signal?: AbortSignal) => api.get<ThreadDetailResponse>(`/student/threads/${threadId}`, { signal })
+
+export async function getChatPage(threadId: number, beforeId: number | undefined, signal?: AbortSignal): Promise<ChatPage> {
+  const d = await api.get<{ messages: ChatMessage[]; has_more: boolean; oldest_id: number | null }>(`/student/threads/${threadId}/messages`, {
+    signal,
+    query: { limit: 30, before_id: beforeId },
+  })
+  return { messages: d?.messages ?? [], hasMore: d?.has_more ?? false, oldestId: d?.oldest_id ?? null }
+}
+
+export const getPinned = async (threadId: number, signal?: AbortSignal) =>
+  (await api.get<{ pinned_messages: PinnedMessage[] }>(`/student/threads/${threadId}/messages/pinned`, { signal }))?.pinned_messages ?? []
+export const getThreadMembers = async (threadId: number, signal?: AbortSignal) =>
+  (await api.get<{ members: ThreadMemberRow[] }>(`/student/threads/${threadId}/members`, { signal }))?.members ?? []
+export const searchThreadMessages = async (threadId: number, q: string, signal?: AbortSignal) =>
+  (await api.get<{ results: SearchHit[] }>(`/student/threads/${threadId}/messages/search`, { signal, query: { q } }))?.results ?? []
+
+export const editThreadMessage = (threadId: number, messageId: number, text: string) =>
+  api.patch(`/student/threads/${threadId}/messages/${messageId}`, { text_content: text })
+export const deleteThreadMessage = (threadId: number, messageId: number) => api.delete(`/student/threads/${threadId}/messages/${messageId}`)
+
+/** Attachments go straight to the API origin (the Vercel proxy caps request bodies). */
+export function uploadThreadAttachment(threadId: number, file: File, signal?: AbortSignal) {
+  const form = new FormData()
+  form.append('file', file)
+  return api.post<ChatAttachment>(`/student/threads/${threadId}/messages/upload`, form, { signal, transport: 'direct', timeoutMs: 120_000 })
+}
+
+export const leaveThread = (threadId: number) => api.post(`/student/threads/${threadId}/leave`)
+export const removeThreadMember = (threadId: number, userId: number) => api.delete(`/student/threads/${threadId}/remove/${userId}`)
+export const setMemberRole = (threadId: number, userId: number, role: 'member' | 'moderator') =>
+  api.patch(`/student/threads/${threadId}/members/${userId}/role`, { role })
+export const addThreadMembers = (threadId: number, userIds: number[]) => api.post(`/student/threads/${threadId}/members/add`, { user_ids: userIds })

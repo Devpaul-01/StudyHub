@@ -115,3 +115,117 @@ export interface InvitableConnection {
   username: string
   avatar: string | null
 }
+
+// ---- the room ----
+
+/** GET /student/threads/<id> (`data.thread`). Members and pending requests come only for members/moderators. */
+export interface ThreadDetail {
+  id: number
+  title: string
+  description: string | null
+  department: string | null
+  tags: string[] | null
+  avatar: string | null
+  is_open: boolean
+  member_count: number
+  max_members: number
+  is_full: boolean
+  requires_approval: boolean
+  created_at: string
+  last_activity: string
+  creator_id: number
+  creator: ThreadPerson | null
+  post: { id: number; title: string; post_type: string } | null
+  is_standalone: boolean
+  members?: ThreadMemberRow[]
+  message_count?: number
+  pending_requests?: Array<{ request_id: number; user: ThreadPerson; message: string | null; requested_at: string | null }>
+}
+
+export interface ThreadUserStatus {
+  is_member: boolean
+  is_creator: boolean
+  your_role: ThreadRole | null
+  has_pending_request: boolean
+  can_join: boolean
+  requires_approval: boolean
+}
+
+export interface ThreadDetailResponse {
+  thread: ThreadDetail
+  user_status: ThreadUserStatus
+}
+
+export interface ThreadMemberRow {
+  id: number
+  username: string
+  name: string
+  avatar: string | null
+  role: ThreadRole
+  joined_at: string
+  messages_sent: number
+  online?: boolean
+}
+
+export interface ChatAttachment {
+  attachment_url: string
+  attachment_name: string | null
+  attachment_type: string | null
+  attachment_size: number | null
+  sort_order?: number
+  cloudinary_public_id?: string | null
+}
+
+export type ChatReactions = Record<string, { emoji: string; count: number; users: number[] }>
+
+/** One message in a thread (REST list and the `new_thread_message` event share this shape). */
+export interface ChatMessage {
+  id: number
+  thread_id: number
+  sender_id: number
+  sender: { id: number; name: string; username: string; avatar: string | null }
+  text_content: string
+  is_ai_response: boolean
+  ai_personality?: string | null
+  is_edited: boolean
+  is_pinned: boolean
+  reply_to: { id: number; text: string; sender: string; sender_id: number } | null
+  reply_to_id: number | null
+  attachments: ChatAttachment[]
+  reactions: ChatReactions
+  status: string
+  sent_at: string
+  edited_at: string | null
+  client_temp_id?: string | null
+}
+
+/** A message in the cache. `local` marks one that only exists on this device so far. */
+export interface RoomMessage extends ChatMessage {
+  local?: 'sending' | 'failed'
+  error?: string
+}
+
+export interface ChatPage {
+  /** Oldest first within the page. */
+  messages: RoomMessage[]
+  hasMore: boolean
+  /** Pass as `before_id` to load older messages. */
+  oldestId: number | null
+}
+
+export interface PinnedMessage {
+  id: number
+  text_content: string
+  sender: { id: number; name: string }
+  pinned_by: { id: number; name: string } | null
+  sent_at: string
+  attachment_url: string | null
+}
+
+export interface SearchHit {
+  id: number
+  text_content: string
+  sender: { id: number; name: string; avatar: string | null }
+  sent_at: string
+  is_pinned: boolean
+}
