@@ -31,6 +31,10 @@ describe('OnboardingPage', () => {
     await user.type(screen.getByLabelText('Department'), ' Computer Science ')
     await user.type(screen.getByLabelText('Subjects you’re studying'), 'calculus, , physics')
     await user.click(screen.getByLabelText('Studying in groups'))
+    await user.click(screen.getByRole('checkbox', { name: 'Monday evening' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Monday morning' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Sunday afternoon' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Sunday afternoon' })) // toggled back off
     await user.click(screen.getByRole('button', { name: 'Save and continue' }))
 
     expect(await screen.findByText('Person 5')).toBeInTheDocument()
@@ -44,6 +48,7 @@ describe('OnboardingPage', () => {
       learning_style: '',
       study_preferences: ['group-study'],
       session_length: '',
+      study_schedule: { Monday: ['morning', 'evening'] },
     })
   })
 

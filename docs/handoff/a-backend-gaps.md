@@ -40,7 +40,7 @@ subjects, schedule and session length, then (for a registering user) moves the a
 username and password is `POST /student/complete-registration`. Onboarding is explicitly optional there.
 
 **SPA meanwhile.** The redirect goes to `/complete-registration` as the plan says. The questionnaire has
-no screen in the plan. **Resolved in the SPA:** `/onboarding` step 1 is the questionnaire (skippable), step 2 is
+no screen in the plan (the study-schedule grid is built: days x morning/afternoon/evening). **Resolved in the SPA:** `/onboarding` step 1 is the questionnaire (skippable), step 2 is
 connection suggestions. `/complete-registration` now navigates there. Still open for the lead: confirm that placement.
 
 ## 3. `POST /student/set-password` does not sign the user in
@@ -88,7 +88,6 @@ reports it in `changes`. Test: `tests/integration/test_posts_crud_routes.py::tes
 
 | Item | Why |
 | --- | --- |
-| Questionnaire study schedule (days x time slots) | The questionnaire saves without it; the grid is a large control with no mock-up in the plan. |
 | `GET /bookmarks/stats` | The first list page already returns `total` and `folders`. |
 | Post options-menu, quick-view and metrics endpoints | No screen in the plan uses them. |
 | Comment attachments | No upload UI specified; comments are text only. |
