@@ -2,7 +2,7 @@ import { useInfiniteQuery, useMutation, useQueryClient, type InfiniteData, type 
 import { commentsApi, type CommentsPage } from '../comments/api'
 import { patchPostEverywhere } from '../cache'
 import { postKeys } from '../keys'
-import type { PostComment } from '../types'
+import type { PostComment, PostResource } from '../types'
 
 const commentsKey = (postId: number | string) => postKeys.sub('comments', String(postId))
 
@@ -44,7 +44,7 @@ const countPatch = (delta: number, exact?: number) => ({
 export function useCreateComment(postId: number) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (input: { text_content: string; parent_id?: number }) => commentsApi.create({ post_id: postId, ...input }),
+    mutationFn: (input: { text_content: string; parent_id?: number; resources?: PostResource[] }) => commentsApi.create({ post_id: postId, ...input }),
     meta: { errorToast: false },
     onSuccess: ({ commentsCount }) => {
       patchPostEverywhere(qc, postId, countPatch(1, commentsCount))
@@ -86,10 +86,10 @@ export function useToggleHelpful(postId: number) {
 export function useEditComment(postId: number) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: ({ id, text }: { id: number; text: string }) => commentsApi.edit(id, text),
+    mutationFn: ({ id, text, resources }: { id: number; text: string; resources: PostResource[] }) => commentsApi.edit(id, text, resources),
     meta: { errorToast: false },
-    onSuccess: (_r, { id, text }) => {
-      patchComment(qc, postId, id, (x) => ({ ...x, text_content: text }))
+    onSuccess: (_r, { id, text, resources }) => {
+      patchComment(qc, postId, id, (x) => ({ ...x, text_content: text, resources }))
     },
   })
 }

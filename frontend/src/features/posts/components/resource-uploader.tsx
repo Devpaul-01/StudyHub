@@ -17,10 +17,14 @@ interface Uploading {
 interface ResourceUploaderProps {
   value: PostResource[]
   onChange: (next: PostResource[]) => void
+  /** Defaults to the post limit. */
+  max?: number
+  /** True while any file is still uploading, so the form can wait for it. */
+  onBusyChange?: (busy: boolean) => void
 }
 
 /** Attach files one at a time to Cloudinary through the backend; each shows progress and can be cancelled. */
-export function ResourceUploader({ value, onChange }: ResourceUploaderProps) {
+export function ResourceUploader({ value, onChange, max = MAX_RESOURCES, onBusyChange }: ResourceUploaderProps) {
   const input = useRef<HTMLInputElement>(null)
   const next = useRef(1)
   const latest = useRef(value)
@@ -28,7 +32,11 @@ export function ResourceUploader({ value, onChange }: ResourceUploaderProps) {
     latest.current = value
   }, [value])
   const [busy, setBusy] = useState<Uploading[]>([])
-  const slots = MAX_RESOURCES - value.length - busy.filter((b) => !b.error).length
+  const uploading = busy.some((b) => !b.error)
+  useEffect(() => {
+    onBusyChange?.(uploading)
+  }, [uploading, onBusyChange])
+  const slots = max - value.length - busy.filter((b) => !b.error).length
 
   const patch = (key: number, change: Partial<Uploading>) => setBusy((all) => all.map((b) => (b.key === key ? { ...b, ...change } : b)))
   const drop = (key: number) => setBusy((all) => all.filter((b) => b.key !== key))
@@ -86,7 +94,7 @@ export function ResourceUploader({ value, onChange }: ResourceUploaderProps) {
       <Button type="button" variant="secondary" size="sm" className="justify-self-start" disabled={slots <= 0} onClick={() => input.current?.click()}>
         <Paperclip aria-hidden="true" /> Attach files
       </Button>
-      <p className="text-sm text-muted">{slots <= 0 ? `You’ve reached the limit of ${MAX_RESOURCES} files.` : `Up to ${MAX_RESOURCES} files.`}</p>
+      <p className="text-sm text-muted">{slots <= 0 ? `You’ve reached the limit of ${max} files.` : `Up to ${max} files.`}</p>
     </div>
   )
 }

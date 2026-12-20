@@ -14,7 +14,7 @@ import { formatCompact, formatRelativeTime } from '@/lib/format'
 import { ResourceList } from '../components/resource-list'
 import { RichText } from '../components/rich-text'
 import { useCreateComment, useDeleteComment, useEditComment, useSolution, useToggleCommentLike, useToggleHelpful } from '../hooks/use-comments'
-import type { PostComment } from '../types'
+import type { PostComment, PostResource } from '../types'
 import { CommentForm } from './comment-form'
 
 interface ThreadContext {
@@ -44,6 +44,8 @@ export function CommentThread({ comments, ...ctx }: ThreadContext & { comments: 
     </ul>
   )
 }
+
+const sameFiles = (a: PostResource[], b: PostResource[] | null | undefined) => a.length === (b ?? []).length && a.every((r, i) => r.url === b?.[i]?.url)
 
 function CommentItem({ comment: c, ctx }: { comment: PostComment; ctx: ThreadContext }) {
   const [mode, setMode] = useState<'view' | 'reply' | 'edit'>('view')
@@ -115,10 +117,11 @@ function CommentItem({ comment: c, ctx }: { comment: PostComment; ctx: ThreadCon
           label="Edit your comment"
           submitLabel="Save"
           initial={c.text_content}
+          initialResources={c.resources}
           autoFocus
           onCancel={() => setMode('view')}
-          onSubmit={async (text) => {
-            if (text !== c.text_content) await edit.mutateAsync({ id: c.id, text })
+          onSubmit={async (text, resources) => {
+            if (text !== c.text_content || !sameFiles(resources, c.resources)) await edit.mutateAsync({ id: c.id, text, resources })
             setMode('view')
           }}
         />
@@ -159,8 +162,8 @@ function CommentItem({ comment: c, ctx }: { comment: PostComment; ctx: ThreadCon
             submitLabel="Reply"
             autoFocus
             onCancel={() => setMode('view')}
-            onSubmit={async (text) => {
-              await reply.mutateAsync({ text_content: text, parent_id: c.id })
+            onSubmit={async (text, resources) => {
+              await reply.mutateAsync({ text_content: text, parent_id: c.id, ...(resources.length ? { resources } : {}) })
               setMode('view')
             }}
           />
