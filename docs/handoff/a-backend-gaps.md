@@ -67,10 +67,9 @@ reads the email from there, falling back to `?email=`, then to `google_temp_info
 List, create and reply responses use `has_liked` in some and `liked` in others, and `is_you` in some and
 `is_author` in others. `posts/comments/api.ts` (`normalizeComment`) maps them to one shape. Worth unifying.
 
-## 7. AI refine and Ask Learnora need an existing post id
+## 7. AI refine needed an existing post id (fixed)
 
-`refine` and `ask-learnora` are keyed by post id, so a draft on `/posts/new` has nothing to refine. The
-controls appear on the post page (Refine for the author, Ask Learnora for everyone), not in the composer.
+`refine` and `ask-learnora` are keyed by post id. Added `POST /posts/refine-draft` (`{title, text_content, instructions?}`, same SSE stream, saves nothing), so the composer now has "Refine with AI". Ask Learnora stays post-only.
 
 ## 8. `PATCH /posts/<id>/edit` ignored `resources` (fixed on the backend)
 
@@ -92,7 +91,6 @@ reports it in `changes`. Test: `tests/integration/test_posts_crud_routes.py::tes
 | Post options-menu, quick-view and metrics endpoints | No screen in the plan uses them. |
 | Comment attachments | No upload UI specified; comments are text only. |
 | Bookmark notes editing | Notes are shown, not edited. |
-| AI refine inside `/posts/new` | See section 7. |
 
 ## 11. Checked against a real backend, and what was not
 
