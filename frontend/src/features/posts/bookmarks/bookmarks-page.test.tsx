@@ -42,6 +42,75 @@ describe('BookmarksPage', () => {
     expect(screen.getByRole('tab', { name: /Exam prep/ })).toBeInTheDocument()
   })
 
+  describe('notes', () => {
+    it('shows a note, edits it, and sends the bookmark id with the new text', async () => {
+      let notes: string | null = 'old reminder'
+      let patched: { url: string; body: unknown } | undefined
+      server.use(
+        http.get(listUrl, () => page([{ ...item(5, 11), notes }])),
+        http.patch(`${API}/student/posts/bookmarks/5`, async ({ request }) => {
+          const body = (await request.json()) as { notes: string }
+          patched = { url: new URL(request.url).pathname, body }
+          notes = body.notes || null
+          return HttpResponse.json({ status: 'success', data: { bookmark_id: 5, notes } })
+        }),
+      )
+      const user = userEvent.setup()
+      renderWithProviders(<BookmarksPage />, { route: '/bookmarks' })
+      expect(await screen.findByLabelText('Your note')).toHaveTextContent('old reminder')
+      await user.click(screen.getByRole('button', { name: 'Edit note for Saved post 11' }))
+      const box = await screen.findByRole('textbox', { name: 'Note' })
+      expect(box).toHaveValue('old reminder')
+      await user.clear(box)
+      await user.type(box, '  revise chapter 3  ')
+      await user.click(screen.getByRole('button', { name: 'Save note' }))
+      await waitFor(() => expect(patched?.body).toEqual({ notes: 'revise chapter 3' }))
+      expect(patched?.url).toMatch(/\/bookmarks\/5$/)
+      expect(await screen.findByLabelText('Your note')).toHaveTextContent('revise chapter 3')
+    })
+
+    it('adds a first note, and clears one by saving it empty', async () => {
+      let notes: string | null = null
+      const bodies: unknown[] = []
+      server.use(
+        http.get(listUrl, () => page([{ ...item(5, 11), notes }])),
+        http.patch(`${API}/student/posts/bookmarks/5`, async ({ request }) => {
+          const body = (await request.json()) as { notes: string }
+          bodies.push(body)
+          notes = body.notes || null
+          return HttpResponse.json({ status: 'success', data: { bookmark_id: 5, notes } })
+        }),
+      )
+      const user = userEvent.setup()
+      renderWithProviders(<BookmarksPage />, { route: '/bookmarks' })
+      expect(screen.queryByLabelText('Your note')).not.toBeInTheDocument()
+      await user.click(await screen.findByRole('button', { name: 'Add note for Saved post 11' }))
+      await user.type(await screen.findByRole('textbox', { name: 'Note' }), 'ask the tutor')
+      await user.click(screen.getByRole('button', { name: 'Save note' }))
+      expect(await screen.findByLabelText('Your note')).toHaveTextContent('ask the tutor')
+
+      await user.click(screen.getByRole('button', { name: 'Edit note for Saved post 11' }))
+      await user.clear(await screen.findByRole('textbox', { name: 'Note' }))
+      await user.click(screen.getByRole('button', { name: 'Save note' }))
+      await waitFor(() => expect(screen.queryByLabelText('Your note')).not.toBeInTheDocument())
+      expect(bodies).toEqual([{ notes: 'ask the tutor' }, { notes: '' }])
+    })
+
+    it('keeps the dialog open with the server’s message when saving fails', async () => {
+      server.use(
+        http.get(listUrl, () => page([item(5, 11)])),
+        http.patch(`${API}/student/posts/bookmarks/5`, () => HttpResponse.json({ status: 'error', message: 'notes must be at most 1000 characters' }, { status: 400 })),
+      )
+      const user = userEvent.setup()
+      renderWithProviders(<BookmarksPage />, { route: '/bookmarks' })
+      await user.click(await screen.findByRole('button', { name: 'Add note for Saved post 11' }))
+      await user.type(await screen.findByRole('textbox', { name: 'Note' }), 'x')
+      await user.click(screen.getByRole('button', { name: 'Save note' }))
+      expect(await screen.findByText('notes must be at most 1000 characters')).toBeInTheDocument()
+      expect(screen.getByRole('textbox', { name: 'Note' })).toHaveValue('x')
+    })
+  })
+
   it('filters by folder, type and search using the server’s parameters', async () => {
     const seen: URLSearchParams[] = []
     server.use(
