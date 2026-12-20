@@ -36,7 +36,8 @@ subjects, schedule and session length, then (for a registering user) moves the a
 username and password is `POST /student/complete-registration`. Onboarding is explicitly optional there.
 
 **SPA meanwhile.** The redirect goes to `/complete-registration` as the plan says. The questionnaire has
-no screen in the plan, so new users currently skip it. Decision needed from the lead (see PR notes).
+no screen in the plan. **Resolved in the SPA:** `/onboarding` step 1 is the questionnaire (skippable), step 2 is
+connection suggestions. `/complete-registration` now navigates there. Still open for the lead: confirm that placement.
 
 ## 3. `POST /student/set-password` does not sign the user in
 
@@ -56,3 +57,44 @@ email for `/complete-registration`, because the `/student/onboard/:email` redire
 `GET /student/users/me` accepts pending accounts (`token_required_allow_pending`), so the foundation's
 `login()` and a page reload both keep a pending user in the session store. `/complete-registration`
 reads the email from there, falling back to `?email=`, then to `google_temp_info`.
+
+## 6. Comment endpoints disagree on field names
+
+List, create and reply responses use `has_liked` in some and `liked` in others, and `is_you` in some and
+`is_author` in others. `posts/comments/api.ts` (`normalizeComment`) maps them to one shape. Worth unifying.
+
+## 7. AI refine and Ask Learnora need an existing post id
+
+`refine` and `ask-learnora` are keyed by post id, so a draft on `/posts/new` has nothing to refine. The
+controls appear on the post page (Refine for the author, Ask Learnora for everyone), not in the composer.
+
+## 8. `PATCH /posts/<id>/edit` ignored `resources` (fixed on the backend)
+
+Editing a post silently dropped resource changes. `routes/student/posts/crud.py` now replaces `resources` and
+reports it in `changes`. Test: `tests/integration/test_posts_crud_routes.py::test_owner_replaces_resources`.
+
+## 9. Smaller payload mismatches
+
+- `GET /posts/tags/<tag>` returns `excerpt` as the full body, so the card truncates it client-side.
+- Search results carry no `user_interactions`, so search cards show no like or bookmark buttons.
+- `/search/posts` filters by `type`; `/search/unified` uses `post_type`. The SPA uses unified for all tabs.
+- Timestamps are naive UTC; the SPA treats them as UTC.
+
+## 10. Not built, with reasons
+
+| Item | Why |
+| --- | --- |
+| Questionnaire study schedule (days x time slots) | The questionnaire saves without it; the grid is a large control with no mock-up in the plan. |
+| `GET /bookmarks/stats` | The first list page already returns `total` and `folders`. |
+| Post options-menu, quick-view and metrics endpoints | No screen in the plan uses them. |
+| Comment attachments | No upload UI specified; comments are text only. |
+| Bookmark notes editing | Notes are shown, not edited. |
+| AI refine inside `/posts/new` | See section 7. |
+
+## 11. Checked against a real backend, and what was not
+
+Browser runs against the local Flask stack (Chromium, 414px): register/verify/complete/forgot/reset,
+onboarding, feed (like, bookmark, filters), post detail and comments, composer create/edit/delete, search,
+tags, bookmarks folders. **Not exercised against a real backend:** AI refine and ask (no LLM configured),
+Cloudinary uploads, real Google sign-in, "Load more" with more than one page, search suggestions dropdown,
+production emailed links (see section 1). Those are covered by MSW tests only.
