@@ -190,3 +190,31 @@ class TestSocketHandshake:
     def test_socket_with_a_garbage_token_is_refused(self, app, ws_manager):
         sio = ws_manager.socketio.test_client(app, flask_test_client=app.test_client(), auth={"token": "nope"})
         assert not sio.is_connected()
+
+
+class TestSitePathsBehindPrefix:
+    """Emailed links and Google failure redirects point at SPA pages, so they must not carry the
+    /api mount prefix (the rewrite would send them back to the API, not the SPA)."""
+
+    def _with_prefix(self, app, prefix):
+        return app.test_request_context("/", environ_overrides={"SCRIPT_NAME": prefix})
+
+    def test_site_path_strips_the_script_root(self, app):
+        from routes.student.helpers import site_path
+
+        with self._with_prefix(app, "/api"):
+            assert site_path("student.student_auth.login") == "/student/login"
+
+    def test_site_path_is_unchanged_without_a_prefix(self, app):
+        from routes.student.helpers import site_path
+
+        with app.test_request_context("/"):
+            assert site_path("student.student_auth.login") == "/student/login"
+
+    def test_public_url_has_no_api_segment(self, app):
+        from routes.student.helpers import public_url
+
+        app.config["PUBLIC_BASE_URL"] = "https://app.example.com"
+        with self._with_prefix(app, "/api"):
+            url = public_url("student.student_auth.verify_email_api", token="tok")
+        assert url == "https://app.example.com/student/verify-email/tok"

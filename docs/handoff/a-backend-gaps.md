@@ -3,7 +3,7 @@
 Findings from reading the backend and running it. Each says what was observed, the effect on the
 SPA, and what the SPA does meanwhile. Nothing here was worked around with an invented endpoint.
 
-## 1. Emailed links and Google failure redirects gain an `/api` prefix in production (blocker for email flows)
+## 1. Emailed links and Google failure redirects gain an `/api` prefix in production (blocker for email flows) — FIXED
 
 **Observed.** `public_url()` (routes/student/helpers.py) builds the link in verification and reset
 emails with `url_for(endpoint, _external=False)` appended to `PUBLIC_BASE_URL`. The Vercel route for
@@ -27,6 +27,10 @@ hard-code the `/student/...` path as the success redirects already do. Existing 
 
 **SPA meanwhile.** The legacy redirects and pages are built for `/student/...`; the login page reads
 `?error=` for the Google failure codes. They work as soon as the links stop carrying `/api`.
+
+**Fixed on the backend.** `routes/student/helpers.py::site_path()` strips the script root; `public_url()` and every
+`?error=` login redirect in `routes/student/auth.py` use it. Tests: `tests/integration/test_stream_token.py::TestSitePathsBehindPrefix`.
+The OAuth start and callback URLs keep the `/api` prefix on purpose, because they are API routes.
 
 ## 2. `POST /student/onboard/<email>` is a questionnaire, not "pick a username and password"
 
