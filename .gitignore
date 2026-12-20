@@ -10,3 +10,6 @@ venv/
 logs/
 *.log
 instance/
+
+# Local Redis snapshots
+dump.rdb

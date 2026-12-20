@@ -53,3 +53,40 @@ def test_ask_learnora_is_post_only(client, make_user, make_post, H):
     post = make_post(u)
     db.session.commit()
     assert client.get(f"{P}/posts/{post.id}/ask-learnora", headers=H(u)).status_code == 405
+
+
+class TestRefineDraft:
+    """POST /posts/refine-draft refines text that is not saved yet (the composer)."""
+
+    def test_rejects_missing_or_oversized_input_and_needs_login(self, client, make_user, H):
+        u = make_user()
+        assert client.post(f"{P}/posts/refine-draft", json={"title": "Fine title", "text_content": "x"}).status_code in (401, 403)
+        for body in ({}, {"title": "Fine title"}, {"text_content": "body only"}, {"title": " ", "text_content": "x"},
+                     {"title": "Fine title", "text_content": "x" * 20001}, {"title": "Fine title", "text_content": 4}):
+            assert client.post(f"{P}/posts/refine-draft", json=body, headers=H(u)).status_code == 400, body
+        assert client.post(f"{P}/posts/refine-draft", data=b"[1]", headers={**H(u), "Content-Type": "application/json"}).status_code == 400
+
+    def test_streams_the_refined_pair_without_saving_anything(self, client, make_user, H, monkeypatch):
+        import json
+        from services import ai_provider_service as svc
+
+        seen = {}
+
+        class FakeAssistant:
+            def __init__(self, provider): pass
+            def select_model(self, has_images=False): pass
+            def stream_response(self, messages, has_images=False):
+                seen["prompt"] = messages[-1]["content"]
+                yield 'data: {"content": "{\\"title\\": \\"Sharper title\\", "}\n\n'
+                yield 'data: {"content": "\\"content\\": \\"Cleaner body\\"}"}\n\n'
+
+        monkeypatch.setattr(svc.provider_manager, "get_working_provider", lambda needs_vision=False: object())
+        monkeypatch.setattr(svc, "StudyAssistant", FakeAssistant)
+        u = make_user()
+        before = Post.query.count()
+        r = client.post(f"{P}/posts/refine-draft", json={"title": "Rough title", "text_content": "rough body", "instructions": "shorter"}, headers=H(u))
+        assert r.status_code == 200 and r.mimetype == "text/event-stream"
+        events = [json.loads(line[6:]) for line in r.get_data(as_text=True).split("\n\n") if line.startswith("data: ")]
+        assert events[-1] == {"type": "done", "success": True, "refined": {"title": "Sharper title", "content": "Cleaner body"}}
+        assert "Rough title" in seen["prompt"] and "rough body" in seen["prompt"] and "shorter" in seen["prompt"]
+        assert Post.query.count() == before

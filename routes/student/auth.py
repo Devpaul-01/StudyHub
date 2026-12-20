@@ -25,7 +25,7 @@ from .helpers import (
     generate_tokens_for_user, decode_token, token_required,
     token_required_allow_pending, PENDING_STATUSES,
     success_response, error_response, set_auth_cookies, clear_auth_cookies,
-    _build_access_token, public_url,
+    _build_access_token, public_url, site_path,
     build_stream_token, STREAM_TOKEN_TTL_SECONDS,
 )
 # Phase 5b (Document 4 §1): SENSITIVE_AUTH-tier rate limiting on every
@@ -258,11 +258,11 @@ def google_callback():
     """
     try:
         if not google.authorized:
-            return redirect(url_for("student.student_auth.login") + "?error=oauth_failed")
+            return redirect(site_path("student.student_auth.login") + "?error=oauth_failed")
 
         resp = google.get("/oauth2/v2/userinfo")
         if not resp.ok:
-            return redirect(url_for("student.student_auth.login") + "?error=oauth_failed")
+            return redirect(site_path("student.student_auth.login") + "?error=oauth_failed")
 
         google_info = resp.json()
         email = google_info.get("email", "").lower().strip()
@@ -278,14 +278,14 @@ def google_callback():
         google_sub = google_info.get("id")
 
         if not email:
-            return redirect(url_for("student.student_auth.login") + "?error=oauth_failed")
+            return redirect(site_path("student.student_auth.login") + "?error=oauth_failed")
 
         # Google can return an address the account holder never verified
         # (accounts may be created with a third-party address). Only a
         # verified address proves ownership of the mailbox (audit AUD-10).
         if google_info.get("verified_email") is not True:
             current_app.logger.warning("Google OAuth: unverified email address - refusing")
-            return redirect(url_for("student.student_auth.login") + "?error=email_not_verified")
+            return redirect(site_path("student.student_auth.login") + "?error=email_not_verified")
 
         # ── 1. Existing user ─────────────────────────────────────────────────
         existing_user = User.query.filter_by(email=email).first()
@@ -317,7 +317,7 @@ def google_callback():
                 current_app.logger.warning(
                     f"Google OAuth: sub mismatch for {email} — refusing login"
                 )
-                return redirect(url_for("student.student_auth.login") + "?error=oauth_failed")
+                return redirect(site_path("student.student_auth.login") + "?error=oauth_failed")
 
             # Determine account origin purely from google_id — NOT from
             # whether a password/pin has been set. complete_registration()
@@ -352,7 +352,7 @@ def google_callback():
                     f"Google OAuth: {email} already registered via password — refusing Google login"
                 )
                 return redirect(
-                    url_for("student.student_auth.login")
+                    site_path("student.student_auth.login")
                     + "?error=account_exists_use_password"
                 )
 
@@ -385,7 +385,7 @@ def google_callback():
             # Any other status (for example suspended): no session, no proof.
             db.session.commit()
             current_app.logger.info(f"Google login refused: user {existing_user.id} status {existing_user.status}")
-            return redirect(url_for("student.student_auth.login") + "?error=account_inactive")
+            return redirect(site_path("student.student_auth.login") + "?error=account_inactive")
 
         # ── 2. Brand-new user ─────────────────────────────────────────────────
         name = (name or "").strip()[:100] or email.split("@")[0]
@@ -427,7 +427,7 @@ def google_callback():
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Google OAuth error: {str(e)}")
-        return redirect(url_for("student.student_auth.login") + "?error=oauth_failed")
+        return redirect(site_path("student.student_auth.login") + "?error=oauth_failed")
 
 
 @auth_bp.route("/google_temp_info")

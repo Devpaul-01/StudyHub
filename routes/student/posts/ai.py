@@ -40,7 +40,7 @@ from routes.student.helpers import (
     save_file, ALLOWED_IMAGE_EXT, ALLOWED_DOCUMENT_EXT
 )
 
-from services.post_validation import clean_title, clean_text
+from services.post_validation import clean_title, clean_text, POST_TEXT_MAX
 from services.post_service import (
     extract_public_id,
     
@@ -200,26 +200,8 @@ def _extract_refined_json(text):
     return None
 
 
-@posts_ai_bp.route("/posts/<int:post_id>/refine", methods=["POST"])
-@limiter.limit(RateLimitTier.AI_EXPENSIVE, key_func=user_or_ip_key)
-@token_required
-def refine_post(current_user, post_id):
-    """
-    Stream an AI-refined {title, content} pair for a post, for the user to
-    review and (via apply-refinement) approve.
-
-    Body (optional JSON): { "instructions": "make it more concise" }
-    """
-    post = Post.query.get(post_id)
-    if not post:
-        return error_response("Post not found", 404)
-
-    if post.student_id != current_user.id:
-        return error_response("Only the post author can refine this post", 403)
-
-    data = request.get_json(silent=True) or {}
-    instructions = (data.get("instructions") or "").strip()
-
+def _refinement_response(title, text_content, instructions):
+    """Stream an AI-refined {title, content} pair as server-sent events (shared by refine and refine-draft)."""
     from services.ai_provider_service import StudyAssistant, provider_manager
 
     system_prompt = (
@@ -232,8 +214,8 @@ def refine_post(current_user, post_id):
         "after it."
     )
     user_prompt = (
-        f'Original title: "{post.title}"\n\n'
-        f"Original content:\n{post.text_content or '[No content]'}\n\n"
+        f'Original title: "{title}"\n\n'
+        f"Original content:\n{text_content or '[No content]'}\n\n"
         + (f"Additional instructions from the author: {instructions}\n\n" if instructions else "")
         + "Return the refined {\"title\": ..., \"content\": ...} JSON object now."
     )
@@ -260,9 +242,7 @@ def refine_post(current_user, post_id):
             for chunk in assistant.stream_response(messages, has_images=False):
                 # stream_response() already yields fully-formed SSE lines
                 # ("data: {...}\n\n") whose JSON body uses a 'content' key
-                # for each text fragment — exactly the shape
-                # feed.modals.js's startRefinement() already parses, so
-                # these are relayed to the client as-is.
+                # for each text fragment, so they are relayed as-is.
                 yield chunk
 
                 if chunk.startswith("data: "):
@@ -275,7 +255,7 @@ def refine_post(current_user, post_id):
                     elif "error" in parsed_chunk:
                         stream_failed = True
 
-        except Exception as e:
+        except Exception:
             current_app.logger.error("Refine post stream error: ", exc_info=True)
             yield f"data: {json.dumps({'error': 'Failed to generate a refinement'})}\n\n"
             return
@@ -302,6 +282,50 @@ def refine_post(current_user, post_id):
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@posts_ai_bp.route("/posts/<int:post_id>/refine", methods=["POST"])
+@limiter.limit(RateLimitTier.AI_EXPENSIVE, key_func=user_or_ip_key)
+@token_required
+def refine_post(current_user, post_id):
+    """
+    Stream an AI-refined {title, content} pair for a post, for the user to
+    review and (via apply-refinement) approve.
+
+    Body (optional JSON): { "instructions": "make it more concise" }
+    """
+    post = Post.query.get(post_id)
+    if not post:
+        return error_response("Post not found", 404)
+
+    if post.student_id != current_user.id:
+        return error_response("Only the post author can refine this post", 403)
+
+    data = request.get_json(silent=True) or {}
+    instructions = (data.get("instructions") or "").strip()
+    return _refinement_response(post.title, post.text_content, instructions)
+
+
+@posts_ai_bp.route("/posts/refine-draft", methods=["POST"])
+@limiter.limit(RateLimitTier.AI_EXPENSIVE, key_func=user_or_ip_key)
+@token_required
+def refine_draft(current_user):
+    """
+    Same stream as refine_post, for a post that does not exist yet (the composer).
+    Nothing is saved: the client puts the result into its form.
+
+    Body: { "title": "...", "text_content": "...", "instructions": "optional" }
+    """
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return error_response("Request body must be a JSON object")
+    try:
+        title = clean_title(data.get("title"))
+        body = clean_text(data.get("text_content"), field="Content", max_len=POST_TEXT_MAX, required=True)
+        instructions = clean_text(data.get("instructions"), field="Instructions", max_len=500, required=False) or ""
+    except ValueError as e:
+        return error_response(str(e))
+    return _refinement_response(title, body, instructions)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

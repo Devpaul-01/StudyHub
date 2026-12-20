@@ -452,8 +452,9 @@ def mark_comment_helpful(current_user, comment_id):
 def edit_comment(current_user, comment_id):
     """
     Edit your own comment
-    
-    Body: {"text_content": "Updated text"}
+
+    Body: {"text_content": "Updated text", "resources": [...]}
+    `resources` is optional; when present it replaces the attachments.
     """
     try:
         comment = Comment.query.get(comment_id)
@@ -478,10 +479,15 @@ def edit_comment(current_user, comment_id):
         new_text = clean_text(
             data.get("text_content"), field="Comment", max_len=COMMENT_TEXT_MAX, required=True)
         
-        if new_text == comment.text_content:
+        new_resources = clean_resources(data["resources"]) if "resources" in data else None
+        text_changed = new_text != comment.text_content
+        resources_changed = new_resources is not None and new_resources != (comment.resources or [])
+        if not text_changed and not resources_changed:
             return success_response("No changes made")
-        
+
         comment.text_content = new_text
+        if resources_changed:
+            comment.resources = new_resources
         comment.edited_at = datetime.datetime.utcnow()
         
         # Re-detect mentions
@@ -498,7 +504,7 @@ def edit_comment(current_user, comment_id):
         
         return success_response(
             "Comment updated",
-            data={"edited_at": comment.edited_at.isoformat()}
+            data={"edited_at": comment.edited_at.isoformat(), "resources": comment.resources or []}
         )
         
     except ValueError as e:  # includes ValidationError from the validators
