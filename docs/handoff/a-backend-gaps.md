@@ -97,7 +97,15 @@ reports it in `changes`. Test: `tests/integration/test_posts_crud_routes.py::tes
 ## 11. Checked against a real backend, and what was not
 
 Browser runs against the local Flask stack (Chromium, 414px): register/verify/complete/forgot/reset,
-onboarding, feed (like, bookmark, filters), post detail and comments, composer create/edit/delete, search,
-tags, bookmarks folders. **Not exercised against a real backend:** AI refine and ask (no LLM configured),
-Cloudinary uploads, real Google sign-in, "Load more" with more than one page, search suggestions dropdown,
-production emailed links (see section 1). Those are covered by MSW tests only.
+onboarding (questionnaire with the study-schedule grid, then suggestions), feed (like, bookmark, filters,
+"Load more" from 20 to 30 posts), post detail and comments, composer create/edit/delete, search (tabs,
+suggestions dropdown, history, like on a result card), tags, bookmark folders. **Not exercised against a real
+backend:** AI refine and ask (no LLM configured), Cloudinary uploads, real Google sign-in, production emailed
+links (the prefix fix is covered by backend unit tests only). Those are covered by MSW tests.
+
+Suggestions match by prefix (`ilike 'q%'`), so a query like "calc" shows nothing unless a title or username starts with it.
+
+## 12. Dependency audit
+
+`npm audit` reports 3 high findings, all `path-to-regexp` via `@vercel/config` (a build-time tool). `npm audit
+--omit=dev` finds 0. The only fix offered is a breaking downgrade of `@vercel/config`, so it is left alone.
