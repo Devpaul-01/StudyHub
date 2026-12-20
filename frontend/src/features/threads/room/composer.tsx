@@ -18,6 +18,8 @@ interface Pending {
   key: string
   name: string
   state: 'uploading' | 'done' | 'error'
+  /** 0 to 1 while uploading. */
+  progress?: number
   attachment?: ChatAttachment
 }
 
@@ -69,7 +71,7 @@ export function Composer({ threadId, connected, replyTo, onCancelReply, onSend }
       count += 1
       const key = `${file.name}-${file.size}-${Date.now()}-${Math.random()}`
       setFiles((prev) => [...prev, { key, name: file.name, state: 'uploading' }])
-      uploadThreadAttachment(threadId, file)
+      uploadThreadAttachment(threadId, file, { onProgress: (progress) => setFiles((prev) => prev.map((f) => (f.key === key ? { ...f, progress } : f))) })
         .then((attachment) => setFiles((prev) => prev.map((f) => (f.key === key ? { ...f, state: 'done', attachment } : f))))
         .catch(() => setFiles((prev) => prev.map((f) => (f.key === key ? { ...f, state: 'error' } : f))))
     }
@@ -89,6 +91,7 @@ export function Composer({ threadId, connected, replyTo, onCancelReply, onSend }
             <li key={f.key} className="flex items-center gap-2 rounded-md border border-line px-2 py-1 text-sm">
               {f.state === 'uploading' ? <Loader2 className="size-4 animate-spin text-muted" aria-hidden="true" /> : null}
               <span className="max-w-40 truncate">{f.name}</span>
+              {f.state === 'uploading' && f.progress !== undefined ? <span className="tabular text-xs text-muted">{Math.round(f.progress * 100)}%</span> : null}
               {f.state === 'error' ? <span className="text-danger">Upload failed</span> : null}
               <button type="button" aria-label={`Remove ${f.name}`} onClick={() => setFiles((prev) => prev.filter((x) => x.key !== f.key))}><X className="size-4" aria-hidden="true" /></button>
             </li>

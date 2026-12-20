@@ -1,7 +1,7 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 import { RealtimeProvider } from '@/core/realtime/realtime'
 import { renderWithProviders } from '@/test/render'
 import { API, server } from '@/test/server'
@@ -9,6 +9,9 @@ import { MessagesRealtime } from '../components/messages-realtime'
 import { FakeSocket } from '../test-socket'
 import type { Conversation, DirectMessage } from '../types'
 import { MessagesPage } from './messages'
+
+// Unsent drafts are kept in localStorage on purpose; do not let one test's draft leak into the next.
+beforeEach(() => localStorage.clear())
 
 const partner = { id: 7, username: 'ada', name: 'Ada Lovelace', avatar: null, last_active: '2026-12-19T08:00:00' }
 const conv = (over: Partial<Conversation> = {}): Conversation => ({
@@ -330,5 +333,39 @@ describe('MessagesPage: deleting and reporting', () => {
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Clear conversation' }))
     await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Clear' }))
     await waitFor(() => expect(cleared).toBe(1))
+  })
+})
+
+describe('MessagesPage: attachments', () => {
+  it('uploads a file, then sends it with the message', async () => {
+    const resource = { id: 'r1', url: 'https://cdn.example/a.png', type: 'image', filename: 'a.png', size: 1, cloudinary_public_id: 'x' }
+    server.use(http.post(`${API}/student/messages/resources/upload`, () => HttpResponse.json({ status: 'success', data: resource })))
+    const { fake, connect } = setup()
+    await screen.findByText('message 1')
+    connect()
+
+    await userEvent.upload(screen.getByLabelText('Attach files'), new File(['x'], 'a.png', { type: 'image/png' }))
+    const list = await screen.findByRole('list', { name: 'Attachments' })
+    await waitFor(() => expect(within(list).queryByText('Upload failed')).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled())
+
+    await userEvent.click(screen.getByRole('button', { name: 'Send message' }))
+    expect(fake.sentOf('send_message')[0]).toMatchObject({ receiver_id: 7, body: '', resources: [resource] })
+    expect(screen.queryByRole('list', { name: 'Attachments' })).not.toBeInTheDocument()
+  })
+
+  it('flags a failed upload and does not send it', async () => {
+    server.use(http.post(`${API}/student/messages/resources/upload`, () => HttpResponse.json({ status: 'error', message: 'File type not allowed' }, { status: 400 })))
+    const { fake, connect } = setup()
+    await screen.findByText('message 1')
+    connect()
+
+    await userEvent.upload(screen.getByLabelText('Attach files'), new File(['x'], 'bad.exe', { type: 'application/octet-stream' }))
+    expect(await screen.findByText('Upload failed')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled()
+    expect(fake.sentOf('send_message')).toHaveLength(0)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Remove bad.exe' }))
+    expect(screen.queryByText('Upload failed')).not.toBeInTheDocument()
   })
 })

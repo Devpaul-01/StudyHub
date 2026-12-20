@@ -1,13 +1,16 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 import { RealtimeProvider } from '@/core/realtime/realtime'
 import { renderWithProviders } from '@/test/render'
 import { API, server } from '@/test/server'
 import { FakeSocket } from '../test-socket'
 import type { ChatMessage, ThreadDetail, ThreadUserStatus } from '../types'
 import { ThreadRoomPage } from './thread-room'
+
+// Unsent drafts are kept in localStorage on purpose; do not let one test's draft leak into the next.
+beforeEach(() => localStorage.clear())
 
 const ok = (data: unknown) => HttpResponse.json({ status: 'success', data })
 const person = { id: 7, name: 'Ada Lovelace', username: 'ada', avatar: null }
@@ -343,5 +346,32 @@ describe('ThreadRoomPage: moderation and membership', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Thread options' }))
     expect(await screen.findByRole('menuitem', { name: 'Settings' })).toHaveAttribute('href', '/threads/9/settings')
     expect(screen.queryByRole('menuitem', { name: 'Leave thread' })).not.toBeInTheDocument()
+  })
+})
+
+describe('ThreadRoomPage: attachments', () => {
+  it('uploads a file and sends it with the message', async () => {
+    const attachment = { attachment_url: 'https://cdn.example/n.pdf', attachment_name: 'notes.pdf', attachment_type: 'document', attachment_size: 10, cloudinary_public_id: 'n' }
+    server.use(http.post(`${API}/student/threads/9/messages/upload`, () => ok(attachment)))
+    const { fake, connect } = setup()
+    await screen.findByText('message 1')
+    connect()
+
+    await userEvent.upload(screen.getByLabelText('Attach files'), new File(['x'], 'notes.pdf', { type: 'application/pdf' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled())
+    await userEvent.click(screen.getByRole('button', { name: 'Send message' }))
+
+    expect(fake.sentOf('send_thread_message')[0]).toMatchObject({ thread_id: 9, text_content: '', attachments: [attachment] })
+    expect(await screen.findByRole('link', { name: /notes\.pdf/ })).toHaveAttribute('href', 'https://cdn.example/n.pdf')
+  })
+
+  it('flags a failed upload', async () => {
+    server.use(http.post(`${API}/student/threads/9/messages/upload`, () => HttpResponse.json({ status: 'error', message: 'Too large' }, { status: 413 })))
+    const { connect } = setup()
+    await screen.findByText('message 1')
+    connect()
+    await userEvent.upload(screen.getByLabelText('Attach files'), new File(['x'], 'big.zip', { type: 'application/zip' }))
+    expect(await screen.findByText('Upload failed')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled()
   })
 })

@@ -41,11 +41,12 @@ export const reportMessage = (messageId: number, values: { reason: string; descr
   api.post(`/student/messages/report/${messageId}`, values)
 
 /**
- * Upload one attachment. The result goes straight into `send_message`'s `resources`. Uploads go
- * straight to the API origin (the Vercel proxy caps request bodies) with a stream token.
+ * Upload one attachment. The result goes straight into `send_message`'s `resources`. `api.upload`
+ * goes straight to the API origin with a stream token (the Vercel proxy caps request bodies) and
+ * reports progress.
  */
-export function uploadMessageResource(file: File, signal?: AbortSignal) {
+export function uploadMessageResource(file: File, opts: { signal?: AbortSignal; onProgress?: (fraction: number) => void } = {}) {
   const form = new FormData()
   form.append('file', file)
-  return api.post<Resource>('/student/messages/resources/upload', form, { signal, transport: 'direct', timeoutMs: 120_000 })
+  return api.upload<Resource>('/student/messages/resources/upload', form, opts)
 }
