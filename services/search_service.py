@@ -44,6 +44,7 @@ from sqlalchemy import or_, and_, func
 
 from models import (
     User, StudentProfile, Post, Thread, ThreadMember, Connection,
+    PostReaction, PostFollow, Bookmark,
 )
 from extensions import db
 from services.json_filters import json_array_contains
@@ -257,6 +258,7 @@ def search_posts(
     sort: str = "recent",
     page: int = 1,
     per_page: int = 20,
+    viewer_id: int | None = None,
 ) -> dict:
     """Search posts with filters. Single implementation for both
     GET /search/posts and GET /search/unified?type=posts."""
@@ -314,9 +316,32 @@ def search_posts(
     author_ids = {p.student_id for p in paginated.items}
     authors_map = {u.id: u for u in User.query.filter(User.id.in_(author_ids)).all()} if author_ids else {}
 
+    # With a viewer, each result also says whether they reacted to / bookmarked it, so result
+    # cards can show the same like and bookmark buttons as the feed (two batched queries).
+    reacted_map, followed_ids, bookmark_map = {}, set(), {}
+    if viewer_id is not None and paginated.items:
+        ids = [p.id for p in paginated.items]
+        reacted_map = {r.post_id: r for r in PostReaction.query.filter(
+            PostReaction.post_id.in_(ids), PostReaction.student_id == viewer_id).all()}
+        followed_ids = {f.post_id for f in PostFollow.query.filter(
+            PostFollow.post_id.in_(ids), PostFollow.student_id == viewer_id).all()}
+        bookmark_map = {b.post_id: b for b in Bookmark.query.filter(
+            Bookmark.post_id.in_(ids), Bookmark.student_id == viewer_id).all()}
+
     posts_data = []
     for post in paginated.items:
         author = authors_map.get(post.student_id)
+        item_interactions = None
+        if viewer_id is not None:
+            reaction = reacted_map.get(post.id)
+            bookmark = bookmark_map.get(post.id)
+            item_interactions = {
+                "user_reacted": reaction is not None,
+                "reaction_type": reaction.reaction_type if reaction else None,
+                "user_followed": post.id in followed_ids,
+                "bookmarked": bookmark is not None,
+                "bookmark_folder_id": bookmark.folder_id if bookmark else None,
+            }
         posts_data.append({
             "id": post.id,
             "title": post.title,
@@ -334,6 +359,7 @@ def search_posts(
                 "id": author.id, "username": author.username, "name": author.name,
                 "avatar": author.avatar, "reputation_level": author.reputation_level,
             } if author else None,
+            **({"user_interactions": item_interactions} if item_interactions is not None else {}),
         })
 
     result = PaginatedResult.from_paginate(paginated, posts_data).to_dict("posts")
@@ -443,7 +469,7 @@ def search_all(query: str, *, limit_per_type: int = 5, viewer_id: int) -> dict:
     limit_per_type = min(limit_per_type, 10)
 
     users_result = search_users(query, page=1, per_page=limit_per_type, viewer_id=viewer_id)
-    posts_result = search_posts(query, page=1, per_page=limit_per_type)
+    posts_result = search_posts(query, page=1, per_page=limit_per_type, viewer_id=viewer_id)
     threads_result = search_threads(query, page=1, per_page=limit_per_type, viewer_id=viewer_id)
 
     users_data = users_result["users"]

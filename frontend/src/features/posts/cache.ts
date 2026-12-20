@@ -19,6 +19,7 @@ type Snapshot = [QueryKey, unknown][]
 
 interface ListLike {
   items?: PostCardData[]
+  posts?: PostCardData[] // the search "Top" result: { posts, users, threads }
   pages?: { items?: PostCardData[] }[]
 }
 
@@ -40,6 +41,7 @@ function patchList(data: unknown, postId: number, fn: (p: PostCardData) => PostC
     return { ...list, pages: list.pages.map((page) => ({ ...page, items: patchItems(page.items, postId, fn) })) }
   }
   if (Array.isArray(list.items)) return { ...list, items: patchItems(list.items, postId, fn) }
+  if (Array.isArray(list.posts)) return { ...list, posts: patchItems(list.posts, postId, fn) }
   return data
 }
 
@@ -84,6 +86,7 @@ function dropFromList(data: unknown, postId: number): unknown {
   const drop = (items?: PostCardData[]) => items?.filter((p) => p.id !== postId)
   if (Array.isArray(list.pages)) return { ...list, pages: list.pages.map((page) => ({ ...page, items: drop(page.items) })) }
   if (Array.isArray(list.items)) return { ...list, items: drop(list.items) }
+  if (Array.isArray(list.posts)) return { ...list, posts: drop(list.posts) }
   return data
 }
 

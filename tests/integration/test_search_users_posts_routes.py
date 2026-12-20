@@ -158,6 +158,29 @@ class TestSearchPosts:
         assert post.id in ids
 
 
+    def test_results_carry_the_viewers_bookmark_state(self, app, client, make_user, make_post, auth_headers):
+        from extensions import db
+        from models import Bookmark
+
+        viewer, author = make_user(), make_user()
+        saved = make_post(author, title="Zebra Saved Entry")
+        other = make_post(author, title="Zebra Other Entry")
+        db.session.add(Bookmark(post_id=saved.id, student_id=viewer.id))
+        db.session.commit()
+
+        for url in ("/student/search/posts?q=Zebra", "/student/search/unified?q=Zebra&type=posts"):
+            resp = client.get(url, headers=auth_headers(viewer))
+            assert resp.status_code == 200, url
+            data = resp.get_json()["data"]
+            by_id = {p["id"]: p["user_interactions"] for p in data["posts"]}
+            assert by_id[saved.id]["bookmarked"] is True, url
+            assert by_id[other.id]["bookmarked"] is False, url
+            assert by_id[other.id]["user_reacted"] is False, url
+
+        resp = client.get("/student/search/unified?q=Zebra&type=all", headers=auth_headers(viewer))
+        assert all("user_interactions" in p for p in resp.get_json()["data"]["all"]["posts"])
+
+
 # ============================================================================
 # GET /search/posts/unanswered
 # ============================================================================
