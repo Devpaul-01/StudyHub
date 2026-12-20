@@ -36,3 +36,11 @@ export const createThreadSchema = z
   .refine((v) => v.memberIds.length + 1 <= Number(v.maxMembers), { path: ['memberIds'], message: 'You invited more people than the thread can hold' })
 
 export type CreateThreadValues = z.infer<typeof createThreadSchema>
+
+export const editThreadSchema = z.object({
+  title: z.string().trim().min(TITLE_MIN, `Use at least ${TITLE_MIN} characters`).max(TITLE_MAX, `Keep it under ${TITLE_MAX} characters`),
+  description: z.string().trim().max(DESCRIPTION_MAX, `Keep it under ${DESCRIPTION_MAX} characters`),
+  tags: z.string().refine((v) => parseTags(v).length <= TAGS_MAX, `Use at most ${TAGS_MAX} tags`),
+  maxMembers: z.string().regex(/^\d+$/, 'Enter a number').refine((v) => Number(v) >= MEMBERS_MIN && Number(v) <= MEMBERS_MAX, `Choose between ${MEMBERS_MIN} and ${MEMBERS_MAX}`),
+})
+export type EditThreadValues = z.infer<typeof editThreadSchema>

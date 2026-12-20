@@ -6,7 +6,7 @@ import { ThreadsRealtime } from './components/threads-realtime'
 /**
  * Study threads (owned by the Collaboration & Messaging agent): the threads page (mine, discover,
  * invites, requests), the nav entry, the socket wiring and the old server-rendered URLs that still
- * arrive from emails and push. Create, room and settings are registered as they are built.
+ * arrive from emails and push. Create, room and settings pages live here too.
  */
 export default defineFeature({
   id: 'threads',
@@ -21,6 +21,11 @@ export default defineFeature({
       path: '/threads/new',
       lazy: async () => ({ Component: (await import('./pages/new-thread')).NewThreadPage }),
       handle: handle({ title: 'New thread' }),
+    },
+    {
+      path: '/threads/:threadId/settings',
+      lazy: async () => ({ Component: (await import('./pages/thread-settings')).ThreadSettingsPage }),
+      handle: handle({ title: 'Thread settings' }),
     },
     {
       path: '/threads/:threadId',

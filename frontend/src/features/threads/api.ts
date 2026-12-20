@@ -83,11 +83,11 @@ export const editThreadMessage = (threadId: number, messageId: number, text: str
   api.patch(`/student/threads/${threadId}/messages/${messageId}`, { text_content: text })
 export const deleteThreadMessage = (threadId: number, messageId: number) => api.delete(`/student/threads/${threadId}/messages/${messageId}`)
 
-/** Attachments go straight to the API origin (the Vercel proxy caps request bodies). */
-export function uploadThreadAttachment(threadId: number, file: File, signal?: AbortSignal) {
+/** Attachments go straight to the API origin with a stream token (the Vercel proxy caps request bodies). */
+export function uploadThreadAttachment(threadId: number, file: File, opts: { signal?: AbortSignal; onProgress?: (fraction: number) => void } = {}) {
   const form = new FormData()
   form.append('file', file)
-  return api.post<ChatAttachment>(`/student/threads/${threadId}/messages/upload`, form, { signal, transport: 'direct', timeoutMs: 120_000 })
+  return api.upload<ChatAttachment>(`/student/threads/${threadId}/messages/upload`, form, opts)
 }
 
 export const leaveThread = (threadId: number) => api.post(`/student/threads/${threadId}/leave`)
@@ -95,3 +95,31 @@ export const removeThreadMember = (threadId: number, userId: number) => api.dele
 export const setMemberRole = (threadId: number, userId: number, role: 'member' | 'moderator') =>
   api.patch(`/student/threads/${threadId}/members/${userId}/role`, { role })
 export const addThreadMembers = (threadId: number, userIds: number[]) => api.post(`/student/threads/${threadId}/members/add`, { user_ids: userIds })
+
+// ---- settings (owner only) ----
+
+export const threadSettingsKey = (threadId: number) => threadKeys.sub('settings', threadId)
+
+export interface ThreadSettings {
+  is_open: boolean
+  max_members: number
+  requires_approval: boolean
+  current_members: number
+}
+export const getThreadSettings = async (threadId: number, signal?: AbortSignal) =>
+  (await api.get<{ settings: ThreadSettings }>(`/student/threads/${threadId}/settings`, { signal })).settings
+
+export const updateThread = (threadId: number, body: { title?: string; description?: string; tags?: string[]; max_members?: number }) =>
+  api.patch(`/student/threads/${threadId}`, body)
+export const updateThreadAccess = (threadId: number, body: { requires_approval: boolean }) => api.patch(`/student/threads/${threadId}/settings`, body)
+export const closeThread = (threadId: number) => api.post(`/student/threads/${threadId}/close`)
+export const reopenThread = (threadId: number) => api.post(`/student/threads/${threadId}/reopen`)
+export const transferOwnership = (threadId: number, userId: number) => api.post(`/student/threads/${threadId}/transfer-ownership`, { user_id: userId })
+export const deleteThread = (threadId: number) => api.delete(`/student/threads/${threadId}`)
+
+/** Avatars go straight to the API origin (image files only, under 5 MB). */
+export function uploadThreadAvatar(threadId: number, file: File) {
+  const form = new FormData()
+  form.append('file', file)
+  return api.upload<{ avatar_url: string }>(`/student/threads/${threadId}/avatar`, form)
+}
