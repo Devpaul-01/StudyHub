@@ -1,15 +1,18 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { searchApi, type SearchFilters } from './api'
+import { postKeys } from '@/features/posts/public'
 import { searchKeys } from './keys'
 
 /** The server needs at least two characters; shorter text never reaches it. */
 export const MIN_QUERY = 2
 
+// The two queries that carry posts live under `postKeys.list` so a like or bookmark on a result
+// card is patched by the shared optimistic cache (posts/cache.ts), like the feed.
 export function useSearchAll(q: string) {
-  return useQuery({ queryKey: searchKeys.list({ tab: 'all', q }), queryFn: ({ signal }) => searchApi.all(q, signal), enabled: q.length >= MIN_QUERY })
+  return useQuery({ queryKey: postKeys.list({ search: 'all', q }), queryFn: ({ signal }) => searchApi.all(q, signal), enabled: q.length >= MIN_QUERY })
 }
 export function useSearchPosts(f: SearchFilters) {
-  return useQuery({ queryKey: searchKeys.list({ tab: 'posts', ...f }), queryFn: ({ signal }) => searchApi.posts(f, signal), enabled: f.q.length >= MIN_QUERY, placeholderData: keepPreviousData })
+  return useQuery({ queryKey: postKeys.list({ search: 'posts', ...f }), queryFn: ({ signal }) => searchApi.posts(f, signal), enabled: f.q.length >= MIN_QUERY, placeholderData: keepPreviousData })
 }
 export function useSearchUsers(f: SearchFilters) {
   return useQuery({ queryKey: searchKeys.list({ tab: 'users', ...f }), queryFn: ({ signal }) => searchApi.users(f, signal), enabled: f.q.length >= MIN_QUERY, placeholderData: keepPreviousData })

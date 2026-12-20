@@ -155,6 +155,7 @@ def unified_search(current_user):
                 date_to=args.get("date_to"),
                 sort=args.get("sort", "recent"),
                 page=page, per_page=per_page,
+                viewer_id=current_user.id,
             )
             return jsonify({"status": "success", "search_type": "posts", "data": data})
 
@@ -327,6 +328,7 @@ def search_posts(current_user):
             sort=request.args.get("sort", "recent"),
             page=request.args.get("page", 1, type=int),
             per_page=request.args.get("per_page", 20, type=int),
+            viewer_id=current_user.id,
         )
 
         return jsonify({"status": "success", "data": data})

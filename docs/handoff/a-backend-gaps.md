@@ -80,7 +80,7 @@ reports it in `changes`. Test: `tests/integration/test_posts_crud_routes.py::tes
 ## 9. Smaller payload mismatches
 
 - `GET /posts/tags/<tag>` returns `excerpt` as the full body, so the card truncates it client-side.
-- Search results carry no `user_interactions`, so search cards show no like or bookmark buttons.
+- Search results had no `user_interactions` (**fixed**: `search_service.search_posts` takes `viewer_id` and adds them; test `test_results_carry_the_viewers_bookmark_state`). Result cards now show like and bookmark buttons, and the two post-bearing search queries live under `postKeys.list` so the optimistic cache patch reaches them.
 - `/search/posts` filters by `type`; `/search/unified` uses `post_type`. The SPA uses unified for all tabs.
 - Timestamps are naive UTC; the SPA treats them as UTC.
 
