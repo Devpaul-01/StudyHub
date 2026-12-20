@@ -1,4 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod'
+import { Sparkles } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Controller, useForm, useWatch } from 'react-hook-form'
 import { Link, useNavigate, useParams } from 'react-router'
@@ -15,6 +16,7 @@ import { Select } from '@/components/ui/select'
 import { toast } from '@/components/ui/toaster'
 import { applyApiErrors } from '@/lib/forms'
 import { useDebouncedValue } from '@/lib/use-debounced-value'
+import { RefineDraftDialog } from '../components/post-ai-dialogs'
 import { ResourceUploader } from '../components/resource-uploader'
 import { TagInput } from '../components/tag-input'
 import { clearDraft, loadDraft, saveDraft } from '../draft'
@@ -81,6 +83,9 @@ function Composer({ mode, detail }: ComposerProps) {
   const textLength = (useWatch({ control: form.control, name: 'text_content' }) ?? '').length
   const postType = useWatch({ control: form.control, name: 'post_type' })
   const pending = create.isPending || edit.isPending
+  const [refining, setRefining] = useState(false)
+  const titleText = useWatch({ control: form.control, name: 'title' }) ?? ''
+  const canRefine = titleText.trim().length > 0 && textLength > 0
 
   const onSubmit = form.handleSubmit(async (values) => {
     setFormError(undefined)
@@ -149,6 +154,21 @@ function Composer({ mode, detail }: ComposerProps) {
         <Field label="Details" error={errors.text_content?.message} hint={`${textLength.toLocaleString()} / ${TEXT_MAX.toLocaleString()}. Links and @username mentions work.`}>
           <Textarea rows={10} {...form.register('text_content')} />
         </Field>
+        <div className="-mt-2 flex flex-wrap items-center gap-2">
+          <Button type="button" variant="secondary" size="sm" disabled={!canRefine} onClick={() => setRefining(true)}>
+            <Sparkles aria-hidden="true" /> Refine with AI
+          </Button>
+          <span className="text-xs text-muted">Tidies the wording. You compare it before anything changes.</span>
+        </div>
+        <RefineDraftDialog
+          open={refining}
+          onOpenChange={setRefining}
+          draft={() => ({ title: form.getValues('title').trim(), content: form.getValues('text_content').trim() })}
+          onUse={(r) => {
+            form.setValue('title', r.title.slice(0, 200), { shouldDirty: true, shouldValidate: true })
+            form.setValue('text_content', r.content.slice(0, TEXT_MAX), { shouldDirty: true, shouldValidate: true })
+          }}
+        />
         <Field label="Tags" hint="Up to 5. Helps people find your post.">
           <TagInput value={tags} onChange={setTags} />
         </Field>

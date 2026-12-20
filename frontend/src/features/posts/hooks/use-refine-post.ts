@@ -11,12 +11,22 @@ export type RefineState =
 
 const UNUSABLE = 'Learnora couldn’t produce a usable rewrite this time. Try again, or add a hint about what to change.'
 
+export interface RefineRequest {
+  path: string
+  body: Record<string, unknown>
+}
+
 /**
- * Streams `POST /posts/:id/refine`. The raw chunks are fragments of the model's JSON, so they are
+ * Streams a refinement from `request(instructions)`: `POST /posts/:id/refine` for a saved post, or
+ * `POST /posts/refine-draft` for text still in the composer. The raw chunks are fragments of the model's JSON, so they are
  * only counted (to show progress); the finished `{title, content}` arrives in the final `done`
  * event. `stop()` aborts the request; leaving the page does the same.
  */
-export function useRefinePost(postId: number) {
+export function useRefineStream(request: (instructions: string) => RefineRequest) {
+  const latest = useRef(request)
+  useEffect(() => {
+    latest.current = request
+  })
   const [state, setState] = useState<RefineState>({ status: 'idle' })
   const controller = useRef<AbortController | null>(null)
 
@@ -37,7 +47,8 @@ export function useRefinePost(postId: number) {
       let received = 0
       let finished = false
       try {
-        for await (const event of api.stream(`/student/posts/${postId}/refine`, { body: instructions ? { instructions } : {}, signal: mine.signal })) {
+        const { path, body } = latest.current(instructions)
+        for await (const event of api.stream(path, { body, signal: mine.signal })) {
           let data: { type?: string; content?: string; error?: string; success?: boolean; refined?: RefinedPost }
           try {
             data = JSON.parse(event.data)
@@ -68,8 +79,21 @@ export function useRefinePost(postId: number) {
         if (controller.current === mine) controller.current = null
       }
     },
-    [postId],
+    [],
   )
 
   return { state, start, stop, reset: stop }
+}
+
+/** Refine a saved post (author only). */
+export function useRefinePost(postId: number) {
+  return useRefineStream((instructions) => ({ path: `/student/posts/${postId}/refine`, body: instructions ? { instructions } : {} }))
+}
+
+/** Refine what is typed in the composer; nothing is saved. */
+export function useRefineDraft(draft: () => RefinedPost) {
+  return useRefineStream((instructions) => {
+    const { title, content } = draft()
+    return { path: '/student/posts/refine-draft', body: { title, text_content: content, ...(instructions ? { instructions } : {}) } }
+  })
 }

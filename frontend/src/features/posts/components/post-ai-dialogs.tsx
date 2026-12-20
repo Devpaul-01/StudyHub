@@ -9,7 +9,7 @@ import { Input, Textarea } from '@/components/ui/input'
 import { toast } from '@/components/ui/toaster'
 import { errorMessage } from '@/core/api/errors'
 import { postAiApi, type RefinedPost } from '../api'
-import { useRefinePost } from '../hooks/use-refine-post'
+import { useRefineDraft, useRefinePost, type useRefineStream } from '../hooks/use-refine-post'
 import { postKeys } from '../keys'
 import { RichText } from './rich-text'
 
@@ -56,22 +56,20 @@ export function AskLearnoraDialog({ postId, open, onOpenChange }: DialogProps) {
   )
 }
 
-/** Author only: stream a rewrite, compare it with the original, then apply or discard. */
-export function RefinePostDialog({ postId, original, open, onOpenChange }: DialogProps & { original: RefinedPost }) {
-  const qc = useQueryClient()
+interface RefineViewProps {
+  stream: ReturnType<typeof useRefineStream>
+  original: RefinedPost
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  applyLabel: string
+  applying?: boolean
+  applyError?: unknown
+  onApply: (refined: RefinedPost) => void
+}
+
+/** The shared dialog: ask, watch it stream, compare with the original, then apply or discard. */
+function RefineView({ stream: refine, original, open, onOpenChange, applyLabel, applying, applyError, onApply }: RefineViewProps) {
   const [instructions, setInstructions] = useState('')
-  const refine = useRefinePost(postId)
-  const apply = useMutation({
-    mutationFn: (refined: RefinedPost) => postAiApi.applyRefinement(postId, refined),
-    meta: { errorToast: false },
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: postKeys.detail(postId) })
-      void qc.invalidateQueries({ queryKey: postKeys.lists() })
-      toast.success('Post updated')
-      refine.reset()
-      onOpenChange(false)
-    },
-  })
   const { state } = refine
 
   function close(next: boolean) {
@@ -91,8 +89,8 @@ export function RefinePostDialog({ postId, original, open, onOpenChange }: Dialo
               <Button variant="ghost" onClick={refine.reset}>
                 Discard
               </Button>
-              <Button loading={apply.isPending} onClick={() => apply.mutate(state.refined)}>
-                Apply to my post
+              <Button loading={applying} onClick={() => onApply(state.refined)}>
+                {applyLabel}
               </Button>
             </>
           ) : state.status === 'streaming' ? (
@@ -123,7 +121,7 @@ export function RefinePostDialog({ postId, original, open, onOpenChange }: Dialo
             </p>
           ) : null}
           {state.status === 'failed' ? <FormError message={state.message} /> : null}
-          {apply.isError ? <FormError message={errorMessage(apply.error)} /> : null}
+          {applyError ? <FormError message={errorMessage(applyError)} /> : null}
           {state.status === 'ready' ? (
             <div className="grid gap-4 sm:grid-cols-2">
               <Version heading="Your version" value={original} />
@@ -133,6 +131,60 @@ export function RefinePostDialog({ postId, original, open, onOpenChange }: Dialo
         </div>
       </DialogContent>
     </Dialog>
+  )
+}
+
+/** Author only: refine a saved post, then apply it to the post. */
+export function RefinePostDialog({ postId, original, open, onOpenChange }: DialogProps & { original: RefinedPost }) {
+  const qc = useQueryClient()
+  const stream = useRefinePost(postId)
+  const apply = useMutation({
+    mutationFn: (refined: RefinedPost) => postAiApi.applyRefinement(postId, refined),
+    meta: { errorToast: false },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: postKeys.detail(postId) })
+      void qc.invalidateQueries({ queryKey: postKeys.lists() })
+      toast.success('Post updated')
+      stream.reset()
+      onOpenChange(false)
+    },
+  })
+  return <RefineView stream={stream} original={original} open={open} onOpenChange={onOpenChange} applyLabel="Apply to my post" applying={apply.isPending} applyError={apply.isError ? apply.error : undefined} onApply={(r) => apply.mutate(r)} />
+}
+
+/** Composer: refine what is typed so far. "Use this version" fills the form; nothing is posted or saved. */
+export function RefineDraftDialog({
+  draft,
+  open,
+  onOpenChange,
+  onUse,
+}: {
+  draft: () => RefinedPost
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onUse: (refined: RefinedPost) => void
+}) {
+  const stream = useRefineDraft(draft)
+  // The comparison shows what was typed when the dialog opened.
+  const [original, setOriginal] = useState<RefinedPost>({ title: '', content: '' })
+  const [seen, setSeen] = useState(false)
+  if (open && !seen) {
+    setSeen(true)
+    setOriginal(draft())
+  } else if (!open && seen) setSeen(false)
+  return (
+    <RefineView
+      stream={stream}
+      original={original}
+      open={open}
+      onOpenChange={onOpenChange}
+      applyLabel="Use this version"
+      onApply={(refined) => {
+        onUse(refined)
+        stream.reset()
+        onOpenChange(false)
+      }}
+    />
   )
 }
 

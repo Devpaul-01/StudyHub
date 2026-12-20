@@ -13,7 +13,39 @@ function mountNew() {
   return renderWithProviders(<NewPostPage />, { route: '/posts/new', path: '/posts/new' })
 }
 
+const sse = (...events: unknown[]) => events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join('')
+
 describe('NewPostPage', () => {
+  it('refines the unsaved draft with AI, shows it beside the original, and only fills the form when asked', async () => {
+    let body: Record<string, unknown> = {}
+    let created = false
+    server.use(
+      http.post(`${API}/student/posts/refine-draft`, async ({ request }) => {
+        body = (await request.json()) as Record<string, unknown>
+        return new HttpResponse(sse({ type: 'start' }, { content: '{' }, { type: 'done', success: true, refined: { title: 'How do limits work?', content: 'I am stuck on epsilon-delta proofs.' } }), { headers: { 'Content-Type': 'text/event-stream' } })
+      }),
+      http.post(`${API}/student/posts/create`, () => ((created = true), HttpResponse.json({ status: 'success', data: {} }))),
+    )
+    const user = userEvent.setup()
+    mountNew()
+    const refineButton = screen.getByRole('button', { name: /Refine with AI/ })
+    expect(refineButton).toBeDisabled() // nothing typed yet
+    await user.type(screen.getByLabelText(/Title/), 'how do limits wrk')
+    await user.type(screen.getByLabelText('Details'), 'i am stuck on epsilon-delta')
+    await user.click(refineButton)
+    await user.type(screen.getByLabelText('What should change? (optional)'), 'keep it short')
+    await user.click(screen.getByRole('button', { name: 'Refine' }))
+
+    expect(await screen.findByRole('region', { name: 'Learnora’s version' })).toBeInTheDocument()
+    expect(body).toEqual({ title: 'how do limits wrk', text_content: 'i am stuck on epsilon-delta', instructions: 'keep it short' })
+    expect(screen.getByLabelText(/Title/)).toHaveValue('how do limits wrk') // not changed yet
+
+    await user.click(screen.getByRole('button', { name: 'Use this version' }))
+    await waitFor(() => expect(screen.getByLabelText(/Title/)).toHaveValue('How do limits work?'))
+    expect(screen.getByLabelText('Details')).toHaveValue('I am stuck on epsilon-delta proofs.')
+    expect(created).toBe(false) // using a rewrite never posts
+  })
+
   it('creates a post with the fields the server expects, then opens it', async () => {
     let body: Record<string, unknown> = {}
     let key: string | null = null
