@@ -66,3 +66,25 @@ def test_edit_comment_rules(client, make_user, make_post, make_comment, H):
     r = client.patch(f"{P}/comments/{gone.id}", json={"text_content": "resurrect"}, headers=H(u))
     assert r.status_code == 400 and "deleted" in r.get_json()["message"]
     assert client.patch(f"{P}/comments/{c.id}", json={"text_content": "fine"}, headers=H(u)).status_code == 200
+
+
+def test_edit_comment_replaces_attachments(client, make_user, make_post, make_comment, H):
+    u = make_user()
+    post = make_post(u)
+    c = make_comment(post, u)
+    db.session.commit()
+    files = [{"url": "https://res.cloudinary.com/demo/raw/upload/v1/notes.pdf", "type": "document", "filename": "notes.pdf"}]
+    r = client.patch(f"{P}/comments/{c.id}", json={"text_content": c.text_content, "resources": files}, headers=H(u))
+    assert r.status_code == 200, r.get_json()  # attachments alone are a change
+    assert r.get_json()["data"]["resources"] == files
+    db.session.expire_all()
+    assert Comment.query.get(c.id).resources == files
+    # leaving `resources` out keeps them; an empty list removes them; a bad URL is refused
+    assert client.patch(f"{P}/comments/{c.id}", json={"text_content": "reworded"}, headers=H(u)).status_code == 200
+    db.session.expire_all()
+    assert Comment.query.get(c.id).resources == files
+    bad = client.patch(f"{P}/comments/{c.id}", json={"text_content": "x ok", "resources": [{"url": "javascript:alert(1)"}]}, headers=H(u))
+    assert bad.status_code == 400
+    assert client.patch(f"{P}/comments/{c.id}", json={"text_content": "reworded", "resources": []}, headers=H(u)).status_code == 200
+    db.session.expire_all()
+    assert Comment.query.get(c.id).resources == []
