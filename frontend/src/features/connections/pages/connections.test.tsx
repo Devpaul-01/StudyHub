@@ -228,3 +228,61 @@ describe('ConnectionsPage: find a helper', () => {
     expect(await within(dialog).findByText('No matches yet')).toBeInTheDocument()
   })
 })
+
+describe('ConnectionsPage: online now', () => {
+  it('lists connections who are online, with their online dot', async () => {
+    baseline()
+    server.use(http.get(`${API}/student/connections/online`, () => page([{ id: 1, user: person(7, { name: 'Ada Lovelace', is_online: true }) }])))
+    renderWithProviders(<ConnectionsPage />, { route: '/connections?tab=online' })
+    expect(await screen.findByRole('link', { name: 'Ada Lovelace' })).toBeInTheDocument()
+    expect(screen.getByText('Online')).toBeInTheDocument()
+  })
+
+  it('shows an empty state when nobody is online', async () => {
+    baseline()
+    server.use(http.get(`${API}/student/connections/online`, empty))
+    renderWithProviders(<ConnectionsPage />, { route: '/connections?tab=online' })
+    expect(await screen.findByText('Nobody is online right now')).toBeInTheDocument()
+  })
+})
+
+describe('ConnectionsPage: private notes', () => {
+  async function openNotes() {
+    await userEvent.click(await screen.findByRole('button', { name: 'More actions for Ada Lovelace' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Private notes' }))
+    return screen.findByRole('dialog')
+  }
+
+  it('loads the notes, saves a change and closes', async () => {
+    baseline()
+    let body: unknown
+    server.use(
+      http.get(`${API}/student/connections/list`, () => page([{ id: 3, user: person(7, { name: 'Ada Lovelace' }) }])),
+      http.get(`${API}/student/connections/3/notes`, () => HttpResponse.json({ status: 'success', data: { connection_id: 3, notes: 'Met in calculus' } })),
+      http.put(`${API}/student/connections/3/notes/update`, async ({ request }) => ((body = await request.json()), HttpResponse.json({ status: 'success', data: { connection_id: 3, notes: 'x' } }))),
+    )
+    renderWithProviders(<ConnectionsPage />, { route: '/connections' })
+
+    const dialog = await openNotes()
+    const box = await within(dialog).findByRole('textbox', { name: /Notes/ })
+    expect(box).toHaveValue('Met in calculus')
+    const save = within(dialog).getByRole('button', { name: 'Save notes' })
+    expect(save).toBeDisabled()
+    await userEvent.type(box, ' and physics')
+    await userEvent.click(save)
+
+    await waitFor(() => expect(body).toEqual({ notes: 'Met in calculus and physics' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('shows an error with retry when the notes cannot be loaded', async () => {
+    baseline()
+    server.use(
+      http.get(`${API}/student/connections/list`, () => page([{ id: 3, user: person(7, { name: 'Ada Lovelace' }) }])),
+      http.get(`${API}/student/connections/3/notes`, () => HttpResponse.json({ status: 'error', message: 'down' }, { status: 500 })),
+    )
+    renderWithProviders(<ConnectionsPage />, { route: '/connections' })
+    const dialog = await openNotes()
+    expect(await within(dialog).findByRole('button', { name: 'Try again' })).toBeInTheDocument()
+  })
+})

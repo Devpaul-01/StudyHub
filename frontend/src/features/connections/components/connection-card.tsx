@@ -1,4 +1,4 @@
-import { Ban, MoreHorizontal, UserMinus } from 'lucide-react'
+import { Ban, MoreHorizontal, NotebookPen, UserMinus } from 'lucide-react'
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
@@ -6,10 +6,12 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { MessageButton } from '@/features/messages/public'
 import { useBlockUser, useRemoveConnection } from '../hooks/use-connection-actions'
 import type { ConnectionRow } from '../types'
+import { NotesDialog } from './notes-dialog'
 import { PersonCard } from './person-card'
 
 export function ConnectionCard({ row }: { row: ConnectionRow }) {
   const [confirm, setConfirm] = useState<'remove' | 'block' | null>(null)
+  const [notes, setNotes] = useState(false)
   const remove = useRemoveConnection()
   const block = useBlockUser()
   const { user } = row
@@ -29,6 +31,7 @@ export function ConnectionCard({ row }: { row: ConnectionRow }) {
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={() => setNotes(true)}><NotebookPen aria-hidden="true" />Private notes</DropdownMenuItem>
               <DropdownMenuItem onSelect={() => setConfirm('remove')}><UserMinus aria-hidden="true" />Remove connection</DropdownMenuItem>
               <DropdownMenuItem tone="danger" onSelect={() => setConfirm('block')}><Ban aria-hidden="true" />Block</DropdownMenuItem>
             </DropdownMenuContent>
@@ -39,6 +42,7 @@ export function ConnectionCard({ row }: { row: ConnectionRow }) {
         {row.suggestion ? <p className="text-sm text-muted">{row.suggestion}</p> : null}
       </PersonCard>
 
+      <NotesDialog open={notes} onOpenChange={setNotes} connectionId={row.id} name={user.name} />
       <ConfirmDialog
         open={confirm === 'remove'}
         onOpenChange={(o) => !o && setConfirm(null)}

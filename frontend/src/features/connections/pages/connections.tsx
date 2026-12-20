@@ -10,7 +10,7 @@ import { PageHeader } from '@/components/ui/page-header'
 import { SearchInput } from '@/components/ui/search-input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useQuery } from '@tanstack/react-query'
-import { connectionListKeys, getBlockedUsers, getSuggestions } from '../api'
+import { connectionListKeys, getBlockedUsers, getOnlineConnections, getSuggestions } from '../api'
 import { AskForHelpDialog } from '../components/ask-for-help-dialog'
 import { BlockedCard } from '../components/blocked-card'
 import { ConnectionCard } from '../components/connection-card'
@@ -22,7 +22,7 @@ import { useConnectionPages } from '../hooks/use-connection-pages'
 import { usePendingRequestCount } from '../hooks/use-pending-request-count'
 import type { ConnectionRow, RequestRow } from '../types'
 
-const TABS = ['connections', 'requests', 'suggestions', 'blocked'] as const
+const TABS = ['connections', 'online', 'requests', 'suggestions', 'blocked'] as const
 type Tab = (typeof TABS)[number]
 const asTab = (v: string | null): Tab => (TABS.includes(v as Tab) ? (v as Tab) : 'connections')
 
@@ -52,6 +52,7 @@ export function ConnectionsPage() {
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList aria-label="Connections sections">
           <TabsTrigger value="connections">Connections</TabsTrigger>
+          <TabsTrigger value="online">Online now</TabsTrigger>
           <TabsTrigger value="requests">
             Requests
             {unseen > 0 ? <Badge tone="primary" aria-label={`${unseen} new`}>{unseen}</Badge> : null}
@@ -60,6 +61,7 @@ export function ConnectionsPage() {
           <TabsTrigger value="blocked">Blocked</TabsTrigger>
         </TabsList>
         <TabsContent value="connections"><ConnectionsTab onSuggestions={() => setTab('suggestions')} /></TabsContent>
+        <TabsContent value="online"><OnlineTab /></TabsContent>
         <TabsContent value="requests"><RequestsTab box={params.get('box') === 'sent' ? 'sent' : 'received'} onBox={(box) => setParams({ tab: 'requests', box }, { replace: true })} /></TabsContent>
         <TabsContent value="suggestions"><SuggestionsTab /></TabsContent>
         <TabsContent value="blocked"><BlockedTab /></TabsContent>
@@ -149,6 +151,19 @@ function RequestsTab({ box, onBox }: { box: 'received' | 'sent'; onBox: (box: 'r
         )}
       </QueryBoundary>
     </div>
+  )
+}
+
+function OnlineTab() {
+  const query = useQuery({ queryKey: connectionListKeys.online(), queryFn: ({ signal }) => getOnlineConnections(signal), staleTime: 30_000 })
+  return (
+    <QueryBoundary
+      query={query}
+      isEmpty={(rows) => rows.length === 0}
+      empty={<EmptyState icon={Users} title="Nobody is online right now" description="Connections who were active in the last 30 minutes show up here." />}
+    >
+      {(rows) => <ul className={grid}>{rows.map((row) => <li key={row.id}><ConnectionCard row={row} /></li>)}</ul>}
+    </QueryBoundary>
   )
 }
 
