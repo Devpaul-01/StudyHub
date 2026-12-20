@@ -22,6 +22,11 @@ export default defineFeature({
       lazy: async () => ({ Component: (await import('./pages/new-thread')).NewThreadPage }),
       handle: handle({ title: 'New thread' }),
     },
+    {
+      path: '/threads/:threadId',
+      lazy: async () => ({ Component: (await import('./pages/thread-room')).ThreadRoomPage }),
+      handle: handle({ title: 'Thread', fullBleed: true }),
+    },
   ],
   headerActions: [{ id: 'threads.realtime', order: 292, component: ThreadsRealtime }],
   legacyRedirects: [
