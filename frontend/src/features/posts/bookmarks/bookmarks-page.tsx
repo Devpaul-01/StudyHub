@@ -1,4 +1,4 @@
-import { Bookmark, FolderInput, FolderPlus, MoreHorizontal, Pencil, Trash2 } from 'lucide-react'
+import { Bookmark, FolderInput, FolderPlus, MoreHorizontal, NotebookPen, Pencil, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { Button } from '@/components/ui/button'
@@ -19,7 +19,9 @@ import { PostCard } from '../components/post-card'
 import { POST_TYPES } from '../schemas'
 import type { BookmarkFilters, BookmarkFolder } from './api'
 import { DeleteFolderDialog, FolderNameDialog } from './folder-dialogs'
-import { useBookmarks, useFolderActions, useMoveBookmarks, useRemoveBookmarks } from './hooks'
+import { NoteDialog } from './note-dialog'
+import { useBookmarks, useFolderActions, useMoveBookmarks, useRemoveBookmarks, useSaveNote } from './hooks'
+import type { BookmarkItem } from './api'
 
 const ALL = 'all'
 
@@ -136,6 +138,7 @@ export function BookmarksPage() {
                 <div className="min-w-0 flex-1">
                   <PostCard post={item.post} />
                   {item.folder && !currentFolder ? <p className="mt-1 px-1 text-xs text-muted">In {item.folder}</p> : null}
+                  <BookmarkNote item={item} />
                 </div>
               </li>
             ))}
@@ -212,5 +215,27 @@ export function BookmarksPage() {
         }}
       />
     </>
+  )
+}
+
+/** A bookmark's private note, with a button to add or change it. */
+function BookmarkNote({ item }: { item: BookmarkItem }) {
+  const [editing, setEditing] = useState(false)
+  const save = useSaveNote()
+  const note = item.notes ?? ''
+  return (
+    <div className="mt-1 flex items-start gap-2 px-1 text-sm">
+      {note ? (
+        <p className="min-w-0 flex-1 break-words whitespace-pre-wrap text-muted" aria-label="Your note">
+          {note}
+        </p>
+      ) : (
+        <span className="flex-1" />
+      )}
+      <Button variant="ghost" size="sm" className="shrink-0 px-2" onClick={() => setEditing(true)} aria-label={`${note ? 'Edit note' : 'Add note'} for ${item.post.title}`}>
+        <NotebookPen aria-hidden="true" /> {note ? 'Edit note' : 'Add note'}
+      </Button>
+      {editing ? <NoteDialog open onOpenChange={setEditing} postTitle={item.post.title} initial={note} onSave={(notes) => save.mutateAsync({ bookmarkId: item.bookmark_id, notes })} /> : null}
+    </div>
   )
 }

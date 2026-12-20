@@ -46,3 +46,13 @@ export function useRemoveBookmarks() {
     },
   })
 }
+
+/** Save (or clear) the private note on a bookmark. */
+export function useSaveNote() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ bookmarkId, notes }: { bookmarkId: number; notes: string }) => bookmarksApi.saveNote(bookmarkId, notes),
+    meta: { errorToast: false },
+    onSuccess: () => qc.invalidateQueries({ queryKey: root() }),
+  })
+}

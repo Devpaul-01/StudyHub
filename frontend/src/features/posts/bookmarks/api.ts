@@ -26,6 +26,8 @@ export interface BookmarkItem {
 /** The first page also carries the folder list and the grand total. */
 export type BookmarksPage = CursorPage<BookmarkItem> & { total?: number; folders?: BookmarkFolder[] }
 
+export const NOTE_MAX = 1000
+
 export interface BookmarkFilters {
   /** `undefined` = every folder. */
   folderId?: number
@@ -48,6 +50,8 @@ export const bookmarksApi = {
     return { ...toCursorPage(data?.bookmarks, data), total: data?.total, folders: data?.folders }
   },
   createFolder: (name: string) => api.post<{ folder: BookmarkFolder }>('/student/posts/bookmarks/folders', { name }),
+  /** Empty text clears the note. */
+  saveNote: (bookmarkId: number, notes: string) => api.patch<{ bookmark_id: number; notes: string | null }>(`/student/posts/bookmarks/${bookmarkId}`, { notes }),
   renameFolder: (id: number, name: string) => api.patch<{ folder: BookmarkFolder }>(`/student/posts/bookmarks/folders/${id}`, { name }),
   deleteFolder: (id: number, mode: 'move' | 'delete') => api.delete<unknown>(`/student/posts/bookmarks/folders/${id}`, { query: { mode } }),
   move: (postIds: number[], folderId: number) => api.post<unknown>('/student/posts/bookmarks/move', { post_ids: postIds, folder_id: folderId }),
