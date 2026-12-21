@@ -121,6 +121,26 @@ test('a file that is not an image is refused for the profile picture', async ({ 
   await expect(page.getByRole('alert')).toContainText(/JPG, PNG, GIF or WebP/)
 })
 
+// A 1x1 PNG.
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
+
+test('a profile picture can be uploaded, shows on the profile, and can be removed', async ({ page }) => {
+  await page.goto('/settings?section=avatar')
+  await expect(page.getByRole('button', { name: 'Upload picture' })).toBeVisible()
+  await page.getByLabel('Choose a profile picture').setInputFiles({ name: 'me.png', mimeType: 'image/png', buffer: PNG })
+  await expect(page.getByText('Profile picture updated')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Change picture' })).toBeVisible()
+
+  await page.goto('/profile')
+  await expect(page.locator('img[src*="/files/"]').first()).toBeVisible()
+
+  await page.goto('/settings?section=avatar')
+  await page.getByRole('button', { name: 'Remove' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click()
+  await expect(page.getByText('Profile picture removed')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Upload picture' })).toBeVisible()
+})
+
 test('an unknown section falls back to the profile section', async ({ page }) => {
   await page.goto('/settings?section=billing')
   await expect(page.getByLabel(/^Name/)).toBeVisible()
