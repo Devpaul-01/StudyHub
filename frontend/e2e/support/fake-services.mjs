@@ -1,6 +1,13 @@
 /**
- * A stand-in for the LLM gateway (an OpenAI-compatible `POST /v1/chat/completions`), so Learnora can
- * be tested end to end, streaming included, without a real model.
+ * Stand-ins for the two outside services the backend calls, so features that depend on them can be
+ * tested end to end without credentials or network access:
+ *
+ *  1. The LLM gateway (an OpenAI-compatible `POST /v1/chat/completions`), so Learnora can be tested
+ *     with real streaming and no real model.
+ *  2. Cloudinary (`POST /v1_1/<cloud>/<type>/upload` and `/destroy`, plus `GET /files/...` for the
+ *     stored bytes), used for profile pictures and chat attachments. The backend's Cloudinary SDK is
+ *     pointed here with CLOUDINARY_UPLOAD_PREFIX=http://localhost:4010 (next to CLOUDINARY_CLOUD_NAME,
+ *     CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET)
  *
  * What it says depends on markers in the latest user message:
  *   [slow]    a long reply, one word every 150 ms (to test Stop)
@@ -8,7 +15,8 @@
  *   [fail]    HTTP 500 before any text
  *   (none)    a short echo that finishes normally
  *
- * Every request is recorded: GET /__requests lists them, DELETE /__requests clears the list.
+ * Every gateway request is recorded: GET /__requests lists them, DELETE /__requests clears the list.
+ * Cloudinary uploads are listed at GET /__uploads.
  */
 import { createServer } from 'node:http'
 
@@ -25,6 +33,14 @@ const textOf = (content) => {
   }
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+/** @type {Map<string, { bytes: Buffer; type: string }>} */
+const files = new Map()
+let uploads = []
+const readBody = async (req) => {
+  const chunks = []
+  for await (const c of req) chunks.push(c)
+  return Buffer.concat(chunks)
+}
 
 const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', `http://localhost:${PORT}`)
@@ -37,6 +53,39 @@ const server = createServer(async (req, res) => {
     if (req.method === 'DELETE') seen = []
     return json(200, seen)
   }
+
+  // ---- Cloudinary ----
+  const cloud = url.pathname.match(/^\/v1_1\/([^/]+)\/(image|video|raw|auto)\/(upload|destroy)$/)
+  if (cloud && req.method === 'POST') {
+    const [, name, rtype, action] = cloud
+    const buf = await readBody(req)
+    const form = await new Request('http://x/', { method: 'POST', headers: { 'content-type': req.headers['content-type'] ?? '' }, body: buf }).formData()
+    if (action === 'destroy') {
+      files.delete(String(form.get('public_id')))
+      return json(200, { result: 'ok' })
+    }
+    const file = form.get('file')
+    const folder = form.get('folder') ? `${form.get('folder')}/` : ''
+    const publicId = `${folder}${form.get('public_id') ?? Math.random().toString(36).slice(2)}`
+    const bytes = file && typeof file !== 'string' ? Buffer.from(await file.arrayBuffer()) : Buffer.from(String(file ?? ''))
+    const type = file && typeof file !== 'string' && file.type ? file.type : 'application/octet-stream'
+    const ext = (file && typeof file !== 'string' && file.name?.includes('.')) ? file.name.split('.').pop() : ''
+    files.set(publicId, { bytes, type })
+    uploads.push({ public_id: publicId, bytes: bytes.length, type })
+    const secure = `http://localhost:${PORT}/files/${encodeURI(publicId)}`
+    return json(200, { public_id: publicId, version: 1, resource_type: rtype === 'auto' ? 'image' : rtype, type: 'upload', bytes: bytes.length, format: ext, url: secure, secure_url: secure, cloud: name })
+  }
+  if (url.pathname === '/__uploads') {
+    if (req.method === 'DELETE') uploads = []
+    return json(200, uploads)
+  }
+  if (url.pathname.startsWith('/files/')) {
+    const f = files.get(decodeURI(url.pathname.slice('/files/'.length)))
+    if (!f) return json(404, { error: 'no such file' })
+    res.writeHead(200, { 'Content-Type': f.type, 'Access-Control-Allow-Origin': '*', 'Cross-Origin-Resource-Policy': 'cross-origin' })
+    return res.end(f.bytes)
+  }
+
   if (url.pathname === '/v1/models') return json(200, { data: [{ id: 'e2e-model', object: 'model' }] })
   if (url.pathname !== '/v1/chat/completions' || req.method !== 'POST') return json(404, { error: { message: 'not found' } })
 
