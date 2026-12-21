@@ -4,7 +4,7 @@ import { defineConfig, devices } from '@playwright/test'
  * End-to-end tests: a real browser against the real backend (PostgreSQL + Redis), the Vite dev server
  * and a fake LLM gateway. `npm run e2e` starts everything it needs:
  *
- *   1. fake gateway   :4010  (e2e/support/fake-gateway.mjs)
+ *   1. fake gateway   :4010  (e2e/support/fake-services.mjs)
  *   2. backend        :5001  (resets and seeds the database, then `start-all.py`)
  *   3. frontend       :5173  (Vite; proxies /api to the backend)
  *
@@ -30,6 +30,11 @@ const backendEnv = {
   PORT: '5001',
   LLM_GATEWAY_BASE_URL: GATEWAY,
   LLM_GATEWAY_API_KEY: 'e2e-gateway-key',
+  // Cloudinary calls go to the same fake server.
+  CLOUDINARY_CLOUD_NAME: 'e2ecloud',
+  CLOUDINARY_API_KEY: 'e2ekey',
+  CLOUDINARY_API_SECRET: 'e2esecret',
+  CLOUDINARY_UPLOAD_PREFIX: GATEWAY,
   PYTHONPATH: '.',
 }
 
@@ -62,7 +67,7 @@ export default defineConfig({
   ],
   webServer: [
     {
-      command: 'node e2e/support/fake-gateway.mjs',
+      command: 'node e2e/support/fake-services.mjs',
       url: `${GATEWAY}/health`,
       reuseExistingServer: !CI,
       timeout: 15_000,
