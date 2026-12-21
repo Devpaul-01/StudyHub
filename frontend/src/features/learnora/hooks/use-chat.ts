@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { isApiError } from '@/core/api'
 import { buildChatForm, createConversation, learnoraKeys, type ChatRequest } from '../api'
 import { streamChat } from '../chat-stream'
-import type { Mode, Quota } from '../types'
+import type { ConversationPage, Mode, Quota } from '../types'
 
 export interface SendInput {
   text: string
@@ -37,6 +37,15 @@ export interface ChatError {
   /** Nothing was produced, so resending the same message is safe. */
   canRetry: boolean
 }
+
+/** What the stored conversation looks like, cheaply: how many messages, and how long the last one is. */
+function signature(data: { pages: ConversationPage[] } | undefined): string {
+  const head = data?.pages[0]
+  const last = head?.messages.at(-1)
+  const text = typeof last?.content === 'string' ? last.content : JSON.stringify(last?.content ?? '')
+  return `${head?.total_messages ?? 0}:${text.length}`
+}
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 interface Options {
   conversationId: number | undefined
@@ -76,9 +85,11 @@ export function useChat({ conversationId, onCreated }: Options) {
       controller.current = ac
 
       let id = conversationId ?? created.current
+      let aborted = false
       let produced = false
       let streamError: { message: string; code?: string } | undefined
       let finished = false
+      const before = id !== undefined ? signature(qc.getQueryData(learnoraKeys.detail(id))) : signature(undefined)
       try {
         if (id === undefined) {
           id = (await createConversation()).conversation_id
@@ -100,6 +111,7 @@ export function useChat({ conversationId, onCreated }: Options) {
       } catch (e) {
         if (isApiError(e) && e.kind === 'aborted') {
           // Stopped by the person (or by leaving the page): not an error.
+          aborted = true
         } else if (isApiError(e) && e.kind === 'conflict' && e.code === 'turn_in_progress') {
           setError({ kind: 'busy', message: 'A reply is already being written for this conversation. Wait for it to finish, then try again.', canRetry: true })
         } else if (isApiError(e) && (e.code === 'daily_limit_reached' || e.kind === 'rate_limited')) {
@@ -114,6 +126,15 @@ export function useChat({ conversationId, onCreated }: Options) {
 
       if (streamError) setError({ kind: 'failed', message: streamError.message, canRetry: !produced })
       if (alive.current) {
+        if (aborted && id !== undefined) {
+          // The server only notices the closed connection on its next write, then saves what was written
+          // (marked incomplete). Looking once, immediately, finds nothing, so look again until it appears.
+          for (const wait of produced ? [250, 500, 1000, 2000] : [400]) {
+            await sleep(wait)
+            await qc.refetchQueries({ queryKey: learnoraKeys.detail(id) })
+            if (!alive.current || signature(qc.getQueryData(learnoraKeys.detail(id))) !== before) break
+          }
+        }
         // Swap the on-screen copy for the stored one before clearing it, so nothing flickers or doubles.
         await Promise.all([
           id !== undefined ? qc.refetchQueries({ queryKey: learnoraKeys.detail(id) }) : undefined,
