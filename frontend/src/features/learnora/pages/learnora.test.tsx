@@ -90,6 +90,38 @@ describe('a new chat', () => {
     expect(await screen.findByText('39 of 50 messages left today')).toBeInTheDocument()
   })
 
+  it('keeps a follow-up the person started typing while the first reply was streaming', async () => {
+    const enc = new TextEncoder()
+    let stored = false
+    base([
+      http.post(`${BASE}/conversation/new`, () => HttpResponse.json({ status: 'success', data: { conversation_id: 9, title: null } }, { status: 201 })),
+      http.post(`${BASE}/chat`, () => {
+        stored = true
+        return new HttpResponse(
+          new ReadableStream({
+            async start(c) {
+              c.enqueue(enc.encode(`data: ${JSON.stringify({ content: 'First answer.' })}\n\n`))
+              await new Promise((r) => setTimeout(r, 400))
+              c.enqueue(enc.encode(`data: ${JSON.stringify({ type: 'done', complete: true, can_continue: false })}\n\n`))
+              c.close()
+            },
+          }),
+          { headers: { 'Content-Type': 'text/event-stream' } },
+        )
+      }),
+      http.get(`${BASE}/conversations/9`, () => ok(conversation(9, stored ? [msg('user', 'First question'), msg('assistant', 'First answer.')] : []))),
+    ])
+    renderAt('/learnora')
+    await screen.findByText('Ask Learnora anything')
+    await type('First question')
+    await send()
+    await screen.findByText('First answer.')
+    await type('and my follow-up')
+    // the page moves to the saved conversation; the half-written message must still be there
+    await waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'Eigenvalues' })).toBeInTheDocument())
+    expect(screen.getByRole('textbox', { name: 'Message Learnora' })).toHaveValue('and my follow-up')
+  })
+
   it('sends on Enter, keeps Shift+Enter for new lines, and ignores an empty message', async () => {
     let posts = 0
     base([
@@ -168,6 +200,35 @@ describe('Stop', () => {
     expect(await screen.findByText('The last reply was cut short.')).toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: /send/i })).toBeInTheDocument()
+  })
+
+  it('still shows the saved partial reply when the server only saves it a moment after the abort', async () => {
+    let savedAt = Infinity
+    const enc = new TextEncoder()
+    base([
+      http.get(`${BASE}/conversations/1`, () => {
+        const saved = Date.now() >= savedAt
+        return ok(conversation(1, saved ? [msg('user', 'old'), msg('assistant', 'older'), msg('user', 'Explain'), msg('assistant', 'Partial answer', { is_complete: false })] : [msg('user', 'old'), msg('assistant', 'older')], { is_last_message_complete: !saved }))
+      }),
+      http.post(`${BASE}/chat`, ({ request }) => {
+        // the server notices the closed connection late, then writes the partial reply
+        request.signal.addEventListener('abort', () => { savedAt = Date.now() + 700 })
+        return new HttpResponse(
+          new ReadableStream({ start(c) { c.enqueue(enc.encode(`data: ${JSON.stringify({ content: 'Partial answer' })}\n\n`)) } }),
+          { headers: { 'Content-Type': 'text/event-stream' } },
+        )
+      }),
+    ])
+    renderAt('/learnora/1')
+    await screen.findByText('older')
+    await type('Explain')
+    await send()
+    expect(await screen.findByText('Partial answer')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /stop/i }))
+    // the streamed text stays on screen while we wait, then the stored copy and the Continue prompt appear
+    expect(await screen.findByText('The last reply was cut short.', undefined, { timeout: 4000 })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Continue the reply' })).toBeInTheDocument()
+    expect(screen.getAllByText('Partial answer')).toHaveLength(1)
   })
 
   it('continues a cut-short reply with is_continue', async () => {
