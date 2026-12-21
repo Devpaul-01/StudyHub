@@ -20,13 +20,21 @@ import { MessageList } from './message-list'
 interface Props {
   conversationId: number | undefined
   postId?: number
+  /** Called just before moving to the conversation this pane created, so the page keeps this pane mounted. */
+  onAdopt?: (id: number) => void
 }
 
-export function ChatPane({ conversationId, postId }: Props) {
+export function ChatPane({ conversationId, postId, onAdopt }: Props) {
   const navigate = useNavigate()
   const conv = useConversation(conversationId)
   const quota = useQuota()
-  const onCreated = useCallback((id: number) => navigate(paths.learnoraConversation(id), { replace: true }), [navigate])
+  const onCreated = useCallback(
+    (id: number) => {
+      onAdopt?.(id)
+      void navigate(paths.learnoraConversation(id), { replace: true })
+    },
+    [navigate, onAdopt],
+  )
   const chat = useChat({ conversationId, onCreated })
   const [mode, setMode] = useState<Mode>('fast_response')
 
