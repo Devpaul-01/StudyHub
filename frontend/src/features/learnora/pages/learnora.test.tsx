@@ -335,7 +335,7 @@ describe('failures', () => {
     base([http.get(`${BASE}/conversations/99`, () => HttpResponse.json({ status: 'error', message: 'Conversation not found' }, { status: 404 }))])
     renderAt('/learnora/99')
     expect(await screen.findByText('Conversation not found')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Start a new chat' })).toHaveAttribute('href', '/learnora')
+    expect(screen.getByRole('link', { name: 'Start a new chat' })).toHaveAttribute('href', '/learnora?new')
   })
 })
 
@@ -427,6 +427,12 @@ describe('conversation actions', () => {
 })
 
 describe('conversation list', () => {
+  it('sends New chat to an address that shows the composer on a phone', async () => {
+    base()
+    renderAt('/learnora')
+    expect(await screen.findByRole('link', { name: 'New chat' })).toHaveAttribute('href', '/learnora?new')
+  })
+
   it('links to each conversation and marks unfinished replies', async () => {
     server.use(
       http.get(`${BASE}/conversation/list`, () => ok([
