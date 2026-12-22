@@ -154,3 +154,25 @@ test('the old Learnora page address lands on the app', async ({ page }) => {
   await page.goto('/student/learnora/')
   await expect(page).toHaveURL(/\/learnora$/)
 })
+
+test.describe('on a phone', () => {
+  test.use({ viewport: { width: 390, height: 844 } })
+
+  test('a new chat can be started from the conversation list, and the list is reachable again', async ({ page }) => {
+    await page.goto('/learnora')
+    await page.getByRole('link', { name: 'New chat' }).click()
+    await expect(box(page)).toBeVisible()
+    await send(page, 'Question from my phone')
+    await page.waitForURL(/\/learnora\/\d+$/)
+    await expect(page.getByText(/That is the whole answer\./)).toBeVisible()
+
+    await page.getByRole('link', { name: 'All conversations' }).click()
+    await expect(page.getByRole('navigation', { name: 'Conversations' })).toBeVisible()
+    await expect(box(page)).toBeHidden()
+  })
+
+  test('a link about a post opens the chat directly', async ({ page }) => {
+    await page.goto('/learnora?post=1')
+    await expect(box(page)).toBeVisible()
+  })
+})
