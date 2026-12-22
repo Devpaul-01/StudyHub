@@ -6,7 +6,7 @@ import { ConversationList } from '../components/conversation-list'
 
 /**
  * `/learnora` and `/learnora/:conversationId`. Desktop shows the list beside the chat; on a phone the
- * list is the `/learnora` screen and opening a conversation replaces it.
+ * list is the `/learnora` screen, and a conversation or a new chat replaces it.
  */
 export function LearnoraPage() {
   const params = useParams()
@@ -15,7 +15,9 @@ export function LearnoraPage() {
   const conversationId = params.conversationId !== undefined && Number.isInteger(raw) && raw > 0 ? raw : undefined
   const post = Number(search.get('post'))
   const postId = Number.isInteger(post) && post > 0 ? post : undefined
-  const inConversation = params.conversationId !== undefined
+  // On a phone only one of the two panes is on screen: the chat for a conversation, a new chat (`?new`)
+  // or a question about a post (`?post=`); otherwise the list.
+  const showChat = params.conversationId !== undefined || search.has('new') || postId !== undefined
 
   // The chat pane restarts when you switch conversations, but not when a new chat becomes the conversation it
   // just created: remounting then would throw away a follow-up the person had already started typing.
@@ -27,10 +29,10 @@ export function LearnoraPage() {
 
   return (
     <div className="flex min-h-0 flex-1">
-      <aside className={cn('w-full min-h-0 flex-col border-r border-line bg-surface lg:flex lg:w-72 lg:shrink-0', inConversation ? 'hidden' : 'flex')}>
+      <aside className={cn('w-full min-h-0 flex-col border-r border-line bg-surface lg:flex lg:w-72 lg:shrink-0', showChat ? 'hidden' : 'flex')}>
         <ConversationList />
       </aside>
-      <div className={cn('min-h-0 min-w-0 flex-1 lg:flex', inConversation ? 'flex' : 'hidden')}>
+      <div className={cn('min-h-0 min-w-0 flex-1 lg:flex', showChat ? 'flex' : 'hidden')}>
         <ChatPane key={pane.key} conversationId={conversationId} postId={postId} onAdopt={(id) => setPane((p) => ({ ...p, adopted: id }))} />
       </div>
     </div>

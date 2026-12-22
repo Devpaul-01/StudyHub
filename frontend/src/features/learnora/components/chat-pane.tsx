@@ -54,7 +54,7 @@ export function ChatPane({ conversationId, postId, onAdopt }: Props) {
       {conversationId !== undefined && conv.isPending ? (
         <div className="grid flex-1 content-start gap-3 p-4" aria-busy="true" aria-label="Loading conversation"><Skeleton className="h-16" /><Skeleton className="h-24" /></div>
       ) : notFound ? (
-        <EmptyState title="Conversation not found" description="It may have been deleted." action={<Button asChild><Link to={paths.learnora}>Start a new chat</Link></Button>} />
+        <EmptyState title="Conversation not found" description="It may have been deleted." action={<Button asChild><Link to={`${paths.learnora}?new`}>Start a new chat</Link></Button>} />
       ) : conv.isError ? (
         <div className="p-4"><ErrorState error={conv.error} onRetry={() => void conv.refetch()} /></div>
       ) : empty ? (

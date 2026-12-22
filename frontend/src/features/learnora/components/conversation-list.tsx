@@ -8,13 +8,16 @@ import { cn } from '@/lib/cn'
 import { formatRelativeTime } from '@/lib/format'
 import { useConversations } from '../hooks/use-learnora'
 
+/** On a phone `/learnora` is the conversation list, so a new chat needs its own address to show the composer. */
+const NEW_CHAT = `${paths.learnora}?new`
+
 export function ConversationList() {
   const q = useConversations()
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="p-3">
         <Button asChild className="w-full">
-          <Link to={paths.learnora}><MessageSquarePlus aria-hidden="true" /> New chat</Link>
+          <Link to={NEW_CHAT}><MessageSquarePlus aria-hidden="true" /> New chat</Link>
         </Button>
       </div>
       <nav aria-label="Conversations" className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
