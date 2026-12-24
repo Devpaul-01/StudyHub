@@ -140,7 +140,10 @@ export function AppShell() {
           id="main"
           ref={mainRef}
           tabIndex={-1}
-          className={cn('flex-1 outline-none', fullBleed ? 'flex min-h-0 flex-col' : 'mx-auto w-full max-w-(--content-max) px-4 py-6 sm:px-6 lg:py-8', bottom.length > 0 && 'pb-[calc(var(--bottom-nav-height)+env(safe-area-inset-bottom)+1.5rem)] lg:pb-8')}
+          className={cn('flex-1 outline-none', fullBleed ? 'flex min-h-0 flex-col' : 'mx-auto w-full max-w-(--content-max) px-4 py-6 sm:px-6 lg:py-8', bottom.length > 0 &&
+              (fullBleed
+                ? 'pb-[calc(var(--bottom-nav-height)+env(safe-area-inset-bottom))] lg:pb-0'
+                : 'pb-[calc(var(--bottom-nav-height)+env(safe-area-inset-bottom)+1.5rem)] lg:pb-8'))}
         >
           <Outlet />
         </main>
