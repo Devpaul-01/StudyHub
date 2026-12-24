@@ -125,7 +125,7 @@ function ConversationMenu({ id, title }: { id: number; title: string }) {
       <Dialog open={renaming} onOpenChange={setRenaming}>
         <DialogContent title="Rename conversation">
           <form
-            className="grid gap-4 px-5 pb-5"
+            className="grid grid-cols-1 gap-4 px-5 pb-5"
             onSubmit={async (e) => {
               e.preventDefault()
               if (!draft.trim()) return

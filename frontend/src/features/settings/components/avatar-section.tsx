@@ -48,7 +48,7 @@ export function AvatarSection({ profile }: { profile: MyProfile }) {
     <SectionCard title="Profile picture" description="JPG, PNG, GIF or WebP. It is shown at up to 512 px.">
       <div className="flex flex-wrap items-center gap-4">
         <UserAvatar name={profile.name} src={profile.avatar} size="xl" />
-        <div className="grid gap-2">
+        <div className="grid grid-cols-1 gap-2">
           <div className="flex flex-wrap gap-2">
             <input ref={input} type="file" accept={ALLOWED.join(',')} className="sr-only" aria-label="Choose a profile picture" onChange={(e) => void onPick(e.target.files?.[0])} />
             <Button type="button" variant="secondary" disabled={uploading} onClick={() => input.current?.click()}>

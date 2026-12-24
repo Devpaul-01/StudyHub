@@ -14,7 +14,7 @@ const ROWS: { key: keyof Visibility; label: string; hint: string }[] = [
 function Row({ id, label, hint, checked, onChange }: { id: string; label: string; hint: string; checked: boolean; onChange: (v: boolean) => void }) {
   return (
     <div className="flex items-start justify-between gap-4">
-      <div className="grid gap-0.5">
+      <div className="grid grid-cols-1 gap-0.5">
         <Label htmlFor={id}>{label}</Label>
         <p id={`${id}-hint`} className="text-sm text-muted">{hint}</p>
       </div>

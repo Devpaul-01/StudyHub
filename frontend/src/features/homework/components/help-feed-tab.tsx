@@ -35,7 +35,7 @@ export function HelpFeedTab() {
   }
 
   return (
-    <div className="grid gap-4">
+    <div className="grid grid-cols-1 gap-4">
       <div className="flex flex-wrap gap-3">
         <Select aria-label="Subject" value={filters.subject ?? ANY} onValueChange={(v) => setFilters((f) => ({ ...f, subject: v === ANY ? undefined : v }))} options={[{ value: ANY, label: 'All subjects' }, ...q.subjects.map((s) => ({ value: s, label: s }))]} />
         <Select aria-label="Difficulty" value={filters.difficulty ?? ANY} onValueChange={(v) => setFilters((f) => ({ ...f, difficulty: v === ANY ? undefined : v }))} options={[{ value: ANY, label: 'Any difficulty' }, ...DIFFICULTIES.map((d) => ({ value: d, label: d.charAt(0).toUpperCase() + d.slice(1) }))]} />
@@ -43,7 +43,7 @@ export function HelpFeedTab() {
       </div>
 
       {q.isPending ? (
-        <div className="grid gap-3" aria-busy="true" aria-label="Loading help requests">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-28" />)}</div>
+        <div className="grid grid-cols-1 gap-3" aria-busy="true" aria-label="Loading help requests">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-28" />)}</div>
       ) : q.isError ? (
         <ErrorState error={q.error} onRetry={() => void q.refetch()} />
       ) : q.items.length === 0 ? (
@@ -55,11 +55,11 @@ export function HelpFeedTab() {
         />
       ) : (
         <>
-          <ul className="grid gap-3">
+          <ul className="grid grid-cols-1 gap-3">
             {q.items.map((item) => (
               <li key={item.id}>
                 <Card>
-                  <CardBody className="grid gap-3">
+                  <CardBody className="grid grid-cols-1 gap-3">
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
                         <h3 className="truncate text-base font-bold">{item.title}</h3>
@@ -67,7 +67,7 @@ export function HelpFeedTab() {
                       </div>
                       <UrgencyBadge level={item.urgency_level} />
                     </div>
-                    {item.description ? <p className="line-clamp-2 text-sm">{item.description}</p> : null}
+                    {item.description ? <p className="line-clamp-2 break-words text-sm">{item.description}</p> : null}
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div className="flex flex-wrap items-center gap-2">
                         <UserLink user={item.student} size="xs" />

@@ -34,7 +34,7 @@ export function BadgeTile({ badge, earned, onOpen, footer, dim }: TileProps) {
     </>
   )
   return (
-    <div className={cn('grid gap-2 rounded-md border border-line bg-surface p-3', dim && 'opacity-80')}>
+    <div className={cn('grid grid-cols-1 gap-2 rounded-md border border-line bg-surface p-3', dim && 'opacity-80')}>
       {onOpen ? (
         <button type="button" onClick={onOpen} aria-label={`${badge.name}: view details`} className="flex items-start gap-3 rounded-sm text-left">{body}</button>
       ) : (

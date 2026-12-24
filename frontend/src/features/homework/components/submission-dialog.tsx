@@ -27,7 +27,7 @@ export function SubmissionDialog() {
   return (
     <Dialog open={id !== undefined} onOpenChange={(o) => !o && close()}>
       <DialogContent title={q.data?.title ?? 'Help request'} description={q.data?.subject || undefined} className="max-w-xl">
-        <div className="grid gap-4 overflow-y-auto px-5 pb-5">
+        <div className="grid grid-cols-1 gap-4 overflow-y-auto px-5 pb-5">
           {q.isPending ? <Skeleton className="h-40" /> : q.isError ? <ErrorState compact error={q.error} onRetry={() => void q.refetch()} /> : <Body s={q.data} onGone={close} />}
         </div>
       </DialogContent>
@@ -51,18 +51,18 @@ function Body({ s, onGone }: { s: Submission; onGone: () => void }) {
         <span className="inline-flex items-center gap-2 text-muted">Asked by <UserLink user={s.requester} size="xs" /></span>
         <span className="inline-flex items-center gap-2 text-muted">Helped by <UserLink user={s.helper} size="xs" /></span>
       </div>
-      {s.description ? <p className="whitespace-pre-line text-sm">{s.description}</p> : null}
+      {s.description ? <p className="whitespace-pre-line break-words text-sm">{s.description}</p> : null}
 
       {s.solution.text ? (
-        <section aria-label="Solution" className="grid gap-1 rounded-md border border-line p-3">
+        <section aria-label="Solution" className="grid grid-cols-1 gap-1 rounded-md border border-line p-3">
           <h4 className="text-sm font-semibold">Solution{s.solution.submitted_at ? ` · ${formatDateTime(s.solution.submitted_at)}` : ''}</h4>
-          <p className="whitespace-pre-line text-sm">{s.solution.text}</p>
+          <p className="whitespace-pre-line break-words text-sm">{s.solution.text}</p>
         </section>
       ) : null}
       {s.feedback.given_at ? (
-        <section aria-label="Feedback" className="grid gap-1 rounded-md border border-line p-3">
+        <section aria-label="Feedback" className="grid grid-cols-1 gap-1 rounded-md border border-line p-3">
           <h4 className="text-sm font-semibold">Feedback · {formatDateTime(s.feedback.given_at)}</h4>
-          <p className="whitespace-pre-line text-sm">{s.feedback.text || 'No written feedback.'}</p>
+          <p className="whitespace-pre-line break-words text-sm">{s.feedback.text || 'No written feedback.'}</p>
         </section>
       ) : null}
 
@@ -106,7 +106,7 @@ function SolutionForm({ s }: { s: Submission }) {
   }
 
   return (
-    <form onSubmit={onSubmit} className="grid gap-3" noValidate>
+    <form onSubmit={onSubmit} className="grid grid-cols-1 gap-3" noValidate>
       <Field label={resubmit ? 'Update your solution' : 'Your solution'} required>
         <Textarea rows={6} value={text} onChange={(e) => setText(e.target.value)} />
       </Field>
@@ -143,12 +143,12 @@ function FeedbackForm({ s }: { s: Submission }) {
   }
 
   return (
-    <form onSubmit={onSubmit} className="grid gap-3 border-t border-line pt-4" noValidate>
+    <form onSubmit={onSubmit} className="grid grid-cols-1 gap-3 border-t border-line pt-4" noValidate>
       <h4 className="text-sm font-semibold">How did it go?</h4>
       <Field label="Feedback for your helper">
         <Textarea rows={3} value={text} onChange={(e) => setText(e.target.value)} />
       </Field>
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Field label="Reaction">
           <Select value={reaction} onValueChange={setReaction} options={[{ value: NONE, label: 'No reaction' }, ...REACTIONS.map((r) => ({ value: r, label: REACTION_LABELS[r] }))]} />
         </Field>

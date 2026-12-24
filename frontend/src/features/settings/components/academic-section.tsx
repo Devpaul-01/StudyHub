@@ -60,7 +60,7 @@ export function AcademicSection({ info }: { info: AcademicInfo }) {
           options={[{ value: NONE, label: 'Not set' }, ...LEARNING_STYLES.map((s) => ({ value: s, label: cap(s) }))]}
         />
       </Field>
-      <fieldset className="grid gap-2">
+      <fieldset className="grid grid-cols-1 gap-2">
         <legend className="mb-1 text-sm font-semibold">Study preferences</legend>
         {STUDY_PREFERENCES.map((p) => {
           const checked = draft.study_preferences.includes(p)

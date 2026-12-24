@@ -34,7 +34,7 @@ export function TagEditor({ label, items, onAdd, onRemove, max, maxLength, place
   }
 
   return (
-    <div className="grid gap-2">
+    <div className="grid grid-cols-1 gap-2">
       <div className="flex items-baseline justify-between gap-2">
         <Label htmlFor={id}>{label}</Label>
         <span className="text-sm text-muted">{items.length}/{max}</span>

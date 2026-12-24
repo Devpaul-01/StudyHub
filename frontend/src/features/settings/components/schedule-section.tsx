@@ -29,22 +29,22 @@ export function ScheduleSection({ schedule }: { schedule: StudySchedule }) {
 
   return (
     <SectionCard title="Study schedule" description="When you’re usually free to study. Matching uses this to find overlap with other students.">
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-80 text-sm">
+      <div className="relative overflow-x-auto">
+        <table className="w-full text-sm">
           <thead>
             <tr className="text-left text-muted">
-              <th scope="col" className="py-2 pr-3 font-semibold">Day</th>
+              <th scope="col" className="py-2 pr-1 font-semibold sm:pr-3">Day</th>
               {STUDY_SLOTS.map((s) => (
-                <th key={s} scope="col" className="px-3 py-2 text-center font-semibold">{cap(s)}</th>
+                <th key={s} scope="col" className="px-1 py-2 text-center text-xs font-semibold sm:px-3 sm:text-sm">{cap(s)}</th>
               ))}
             </tr>
           </thead>
           <tbody className="divide-y divide-line">
             {STUDY_DAYS.map((day) => (
               <tr key={day}>
-                <th scope="row" className="py-2 pr-3 text-left font-semibold">{cap(day)}</th>
+                <th scope="row" className="py-2 pr-1 text-left font-semibold sm:pr-3">{cap(day)}</th>
                 {STUDY_SLOTS.map((slot) => (
-                  <td key={slot} className="px-3 py-2 text-center">
+                  <td key={slot} className="px-1 py-2 text-center sm:px-3">
                     <Checkbox
                       aria-label={`${cap(day)} ${slot}`}
                       checked={draft[day].includes(slot)}

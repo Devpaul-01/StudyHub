@@ -64,7 +64,7 @@ function PublicView({ profile }: { profile: PublicProfile }) {
   }
 
   return (
-    <div className="grid gap-6">
+    <div className="grid grid-cols-1 gap-6">
       <Identity avatar={user.avatar} name={user.name}>
         <PageHeader
           className="mb-0 border-b-0 pb-0"
@@ -78,7 +78,7 @@ function PublicView({ profile }: { profile: PublicProfile }) {
           description={
             <>
               <span className="block">@{user.username}{academic ? ` · ${academic}` : ''}</span>
-              {user.bio ? <span className="mt-1 block whitespace-pre-line text-fg">{user.bio}</span> : null}
+              {user.bio ? <span className="mt-1 block whitespace-pre-line break-words text-fg">{user.bio}</span> : null}
             </>
           }
           actions={
@@ -101,7 +101,7 @@ function PublicView({ profile }: { profile: PublicProfile }) {
 
       <StatGrid stats={profile.stats} />
 
-      <div className="grid gap-6 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <Section title="Skills"><TagList items={profile.skills} empty={own ? 'Add skills in Settings.' : 'No skills listed.'} /></Section>
         <Section title="Learning goals"><TagList items={profile.learning_goals} empty={own ? 'Add goals in Settings.' : 'No goals listed.'} /></Section>
       </div>
@@ -117,7 +117,7 @@ function PrivateView({ profile }: { profile: PrivateProfile }) {
   const { user } = profile
   const academic = [user.department, user.class_level].filter(Boolean).join(' · ')
   return (
-    <div className="grid gap-6">
+    <div className="grid grid-cols-1 gap-6">
       <Identity avatar={user.avatar} name={user.name}>
         <PageHeader
           className="mb-0 border-b-0 pb-0"

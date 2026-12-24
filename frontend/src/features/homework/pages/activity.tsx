@@ -43,7 +43,7 @@ function Row({ lead, text, to, when }: { lead: React.ReactNode; text: string; to
   )
 }
 
-const Loading = () => <div className="grid gap-3" aria-busy="true" aria-label="Loading activity"><Skeleton className="h-12" /><Skeleton className="h-12" /><Skeleton className="h-12" /></div>
+const Loading = () => <div className="grid grid-cols-1 gap-3" aria-busy="true" aria-label="Loading activity"><Skeleton className="h-12" /><Skeleton className="h-12" /><Skeleton className="h-12" /></div>
 
 function ConnectionsFeed() {
   const q = useActivityFeed()

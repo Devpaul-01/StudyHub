@@ -18,9 +18,9 @@ export function ReputationPage() {
   return (
     <>
       <PageHeader title="Reputation" description="Points for being helpful. They unlock levels and move you up the leaderboard." actions={<Button asChild variant="secondary"><Link to={paths.leaderboard}>Leaderboard</Link></Button>} />
-      <div className="grid gap-6">
+      <div className="grid grid-cols-1 gap-6">
         <Hero />
-        <div className="grid gap-6 lg:grid-cols-2">
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
           <Ladder />
           <History />
         </div>
@@ -36,7 +36,7 @@ function Hero() {
   const { reputation: r } = q.data
   return (
     <Card>
-      <CardBody className="grid gap-4 md:grid-cols-[auto_1fr] md:items-center">
+      <CardBody className="grid grid-cols-1 gap-4 md:grid-cols-[auto_1fr] md:items-center">
         <div className="flex items-center gap-4">
           <span aria-hidden="true" className="text-5xl leading-none">{r.level.icon}</span>
           <div>
@@ -45,7 +45,7 @@ function Hero() {
             <p className="font-semibold">{r.level.name}</p>
           </div>
         </div>
-        <div className="grid gap-2">
+        <div className="grid grid-cols-1 gap-2">
           {r.next_level ? (
             <>
               <p className="flex flex-wrap justify-between gap-2 text-sm">
@@ -71,10 +71,10 @@ function Ladder() {
   return (
     <Card>
       <CardHeader><CardTitle>Levels and how to earn points</CardTitle></CardHeader>
-      <CardBody className="grid gap-5">
+      <CardBody className="grid grid-cols-1 gap-5">
         {levels.isPending ? <Loading /> : levels.isError ? <ErrorState compact error={levels.error} onRetry={() => void levels.refetch()} /> : (
           <>
-            <ol className="grid gap-2">
+            <ol className="grid grid-cols-1 gap-2">
               {levels.data.levels.map((l) => (
                 <li key={l.name} aria-current={l.name === current ? 'step' : undefined} className={cn('flex items-center justify-between gap-3 rounded-md border px-3 py-2', l.name === current ? 'border-accent bg-accent-soft' : 'border-line')}>
                   <span className="flex items-center gap-2 font-semibold"><span aria-hidden="true">{l.icon}</span>{l.name}{l.name === current ? <span className="text-sm font-medium text-muted">you are here</span> : null}</span>
@@ -105,7 +105,7 @@ function History() {
   return (
     <Card>
       <CardHeader><CardTitle>History</CardTitle></CardHeader>
-      <CardBody className="grid gap-4">
+      <CardBody className="grid grid-cols-1 gap-4">
         {q.isPending ? <Loading /> : q.isError ? <ErrorState compact error={q.error} onRetry={() => void q.refetch()} /> : q.rows.length === 0 ? (
           <p className="text-sm text-muted">No reputation changes yet. Help someone or share a good post to get started.</p>
         ) : (

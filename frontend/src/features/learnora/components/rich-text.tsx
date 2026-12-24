@@ -15,12 +15,12 @@ export function RichText({ text }: { text: string }) {
           const lang = nl === -1 ? '' : part.slice(0, nl).trim()
           const code = (nl === -1 ? part : part.slice(nl + 1)).replace(/\n$/, '')
           return (
-            <pre key={i} className="my-2 overflow-x-auto rounded-md bg-sunken p-3 text-sm" tabIndex={0} aria-label={lang ? `${lang} code` : 'Code'}>
+            <pre key={i} className="my-2 overflow-x-auto rounded-md bg-sunken p-3 text-sm text-fg" tabIndex={0} aria-label={lang ? `${lang} code` : 'Code'}>
               <code className="font-mono">{code}</code>
             </pre>
           )
         }
-        return part.trim() === '' ? <Fragment key={i} /> : <p key={i} className="whitespace-pre-wrap">{part.replace(/^\n+|\n+$/g, '')}</p>
+        return part.trim() === '' ? <Fragment key={i} /> : <p key={i} className="whitespace-pre-wrap break-words">{part.replace(/^\n+|\n+$/g, '')}</p>
       })}
     </>
   )
