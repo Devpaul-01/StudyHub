@@ -48,7 +48,7 @@ export function ProfileSection({ profile }: { profile: MyProfile }) {
 
   return (
     <SectionCard title="Profile" description="Shown on your public profile.">
-      <form onSubmit={handleSubmit(onSubmit)} className="grid gap-4" noValidate>
+      <form onSubmit={handleSubmit(onSubmit)} className="grid grid-cols-1 gap-4" noValidate>
         <FormError message={formError} />
         <Field label="Name" required error={formState.errors.name?.message}>
           <Input autoComplete="name" {...register('name')} />

@@ -41,7 +41,7 @@ export function AssignmentsTab() {
   const openEdit = (a: Assignment) => { setEditing(a); setFormOpen(true) }
 
   return (
-    <div className="grid gap-4">
+    <div className="grid grid-cols-1 gap-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="flex flex-wrap gap-3">
           <Select aria-label="Show" value={filters.status} onValueChange={(v) => setFilters((f) => ({ ...f, status: v as AssignmentFilters['status'] }))} options={STATUS_OPTIONS} />
@@ -51,7 +51,7 @@ export function AssignmentsTab() {
       </div>
 
       {q.isPending ? (
-        <div className="grid gap-3" aria-busy="true" aria-label="Loading assignments">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-28" />)}</div>
+        <div className="grid grid-cols-1 gap-3" aria-busy="true" aria-label="Loading assignments">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-28" />)}</div>
       ) : q.isError ? (
         <ErrorState error={q.error} onRetry={() => void q.refetch()} />
       ) : q.items.length === 0 ? (
@@ -62,7 +62,7 @@ export function AssignmentsTab() {
         />
       ) : (
         <>
-          <ul className="grid gap-3">
+          <ul className="grid grid-cols-1 gap-3">
             {q.items.map((a) => (
               <li key={a.id}>
                 <AssignmentCard
@@ -112,7 +112,7 @@ function AssignmentCard({ assignment: a, busy, onAction, onEdit, onDelete, onHel
   const done = a.status === 'completed'
   return (
     <Card>
-      <CardBody className="grid gap-3">
+      <CardBody className="grid grid-cols-1 gap-3">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <h3 className="truncate text-base font-bold">{a.title}</h3>
@@ -137,7 +137,7 @@ function AssignmentCard({ assignment: a, busy, onAction, onEdit, onDelete, onHel
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
-        {a.description ? <p className="line-clamp-2 text-sm">{a.description}</p> : null}
+        {a.description ? <p className="line-clamp-2 break-words text-sm">{a.description}</p> : null}
         <div className="flex flex-wrap items-center gap-2">
           <AssignmentStatusBadge status={a.status} />
           {done ? null : <UrgencyBadge level={a.urgency_level} />}

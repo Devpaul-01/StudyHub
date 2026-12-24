@@ -5,12 +5,12 @@ export function SectionCard({ title, description, children }: { title: string; d
   return (
     <Card>
       <CardHeader>
-        <div className="grid gap-1">
+        <div className="grid grid-cols-1 gap-1">
           <CardTitle>{title}</CardTitle>
           {description ? <p className="text-sm text-muted">{description}</p> : null}
         </div>
       </CardHeader>
-      <CardBody className="grid gap-4">{children}</CardBody>
+      <CardBody className="grid grid-cols-1 gap-4">{children}</CardBody>
     </Card>
   )
 }

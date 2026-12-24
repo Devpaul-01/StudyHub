@@ -71,7 +71,7 @@ const RARITY_TONE: Record<string, 'neutral' | 'success' | 'info' | 'primary' | '
 export function BadgeList({ badges }: { badges: ProfileBadge[] }) {
   if (badges.length === 0) return <p className="text-sm text-muted">No badges earned yet.</p>
   return (
-    <ul className="grid gap-3 sm:grid-cols-2">
+    <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2">
       {badges.map((b) => (
         <li key={b.id} className="flex items-start gap-3 rounded-md border border-line p-3">
           <span aria-hidden="true" className="text-2xl leading-none">{b.icon}</span>

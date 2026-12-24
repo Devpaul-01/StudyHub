@@ -89,7 +89,7 @@ function AssignmentForm({ assignment, onDone }: { assignment?: Assignment; onDon
   }
 
   return (
-    <form onSubmit={handleSubmit(onSubmit)} className="grid gap-4 overflow-y-auto px-5 pb-5" noValidate>
+    <form onSubmit={handleSubmit(onSubmit)} className="grid grid-cols-1 gap-4 overflow-y-auto px-5 pb-5" noValidate>
       <FormError message={formError} />
       <Field label="Title" required error={formState.errors.title?.message}>
         <Input {...register('title')} />
@@ -100,7 +100,7 @@ function AssignmentForm({ assignment, onDone }: { assignment?: Assignment; onDon
       <Field label="Description" error={formState.errors.description?.message}>
         <Textarea rows={3} {...register('description')} />
       </Field>
-      <div className="grid gap-4 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <Field label="Due" required error={formState.errors.due_date?.message}>
           <Input type="datetime-local" {...register('due_date')} />
         </Field>
@@ -114,7 +114,7 @@ function AssignmentForm({ assignment, onDone }: { assignment?: Assignment; onDon
       {assignment ? null : (
         <div className="flex items-start gap-2">
           <Checkbox id="share-for-help" checked={share} onCheckedChange={(c) => setValue('share_for_help', c === true)} />
-          <div className="grid gap-0.5">
+          <div className="grid grid-cols-1 gap-0.5">
             <Label htmlFor="share-for-help">Ask my connections for help</Label>
             <p className="text-sm text-muted">They’ll see this assignment in their help feed.</p>
           </div>

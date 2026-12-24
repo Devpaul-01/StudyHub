@@ -37,7 +37,7 @@ function Bubble({ role, children, label }: { role: 'user' | 'assistant'; childre
   const mine = role === 'user'
   return (
     <li className={cn('flex', mine ? 'justify-end' : 'justify-start')}>
-      <div className={cn('max-w-[min(42rem,90%)] rounded-lg px-4 py-3 text-sm', mine ? 'bg-primary text-primary-fg' : 'border border-line bg-surface')}>
+      <div className={cn('min-w-0 max-w-[min(42rem,90%)] break-words rounded-lg px-4 py-3 text-sm', mine ? 'bg-primary text-primary-fg' : 'border border-line bg-surface')}>
         <p className="sr-only">{label}</p>
         {children}
       </div>
@@ -76,7 +76,7 @@ export function MessageList({ messages, pending, hasEarlier, loadingEarlier, onL
             <Button variant="ghost" size="sm" loading={loadingEarlier} onClick={onLoadEarlier}>Load earlier messages</Button>
           </div>
         ) : null}
-        <ul className="grid gap-4" aria-label="Conversation">
+        <ul className="grid grid-cols-1 gap-4" aria-label="Conversation">
           {messages.map((m, i) => (
             <Bubble key={`${m.timestamp}-${i}`} role={m.role} label={m.role === 'user' ? 'You said' : 'Learnora said'}>
               {m.role === 'user' && m.is_continue ? <p className="italic">Continue</p> : <RichText text={contentText(m.content)} />}

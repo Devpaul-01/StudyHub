@@ -32,7 +32,7 @@ function StatusFilter({ value, onChange }: { value: Filter; onChange: (v: Filter
 function RowList({ rows, cta }: { rows: Row[]; cta: (r: Row) => string }) {
   const submission = useSubmissionParam()
   return (
-    <ul className="grid gap-3">
+    <ul className="grid grid-cols-1 gap-3">
       {rows.map((r) => (
         <li key={r.id}>
           <Card>
@@ -55,14 +55,14 @@ function RowList({ rows, cta }: { rows: Row[]; cta: (r: Row) => string }) {
   )
 }
 
-const Loading = () => <div className="grid gap-3" aria-busy="true" aria-label="Loading"><Skeleton className="h-24" /><Skeleton className="h-24" /></div>
+const Loading = () => <div className="grid grid-cols-1 gap-3" aria-busy="true" aria-label="Loading"><Skeleton className="h-24" /><Skeleton className="h-24" /></div>
 
 /** Help other students have offered me. */
 export function RequestsTab() {
   const [status, setStatus] = useState<Filter>('all')
   const q = useMyHelpRequests(status)
   return (
-    <div className="grid gap-4">
+    <div className="grid grid-cols-1 gap-4">
       <StatusFilter value={status} onChange={setStatus} />
       {q.isPending ? <Loading /> : q.isError ? <ErrorState error={q.error} onRetry={() => void q.refetch()} /> : q.data.help_requests.length === 0 ? (
         <EmptyState title="No help on your assignments yet" description="Share an assignment with your connections and offers show up here." />
@@ -81,7 +81,7 @@ export function HelpingTab() {
   const [status, setStatus] = useState<Filter>('all')
   const q = useHelping(status)
   return (
-    <div className="grid gap-4">
+    <div className="grid grid-cols-1 gap-4">
       <StatusFilter value={status} onChange={setStatus} />
       {q.isPending ? <Loading /> : q.isError ? <ErrorState error={q.error} onRetry={() => void q.refetch()} /> : q.data.helping_with.length === 0 ? (
         <EmptyState title="You’re not helping anyone yet" description="Open the help feed to see what your connections need." />

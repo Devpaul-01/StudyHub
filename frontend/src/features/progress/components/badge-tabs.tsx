@@ -15,7 +15,7 @@ import { BadgeTile, RarityTag, humanize } from './badge-parts'
 import { Meter } from './charts'
 
 const MAX_FEATURED = 3
-const Loading = () => <div className="grid gap-3 sm:grid-cols-2" aria-busy="true" aria-label="Loading badges"><Skeleton className="h-24" /><Skeleton className="h-24" /></div>
+const Loading = () => <div className="grid grid-cols-1 gap-3 sm:grid-cols-2" aria-busy="true" aria-label="Loading badges"><Skeleton className="h-24" /><Skeleton className="h-24" /></div>
 
 export function MyBadgesTab({ onOpen }: { onOpen: (id: number) => void }) {
   const q = useMyBadges()
@@ -40,7 +40,7 @@ export function MyBadgesTab({ onOpen }: { onOpen: (id: number) => void }) {
   const toggle = (b: EarnedBadge) => feature.mutate({ id: b.id, featured: !b.is_featured })
 
   return (
-    <div className="grid gap-5">
+    <div className="grid grid-cols-1 gap-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-muted">{q.data.total_earned} earned · {featuredCount}/{MAX_FEATURED} featured on your profile</p>
         <Button variant="secondary" loading={check.isPending} onClick={() => void runCheck()}>Check for new badges</Button>
@@ -51,7 +51,7 @@ export function MyBadgesTab({ onOpen }: { onOpen: (id: number) => void }) {
       {q.data.badges.length === 0 ? (
         <EmptyState icon={Award} title="No badges yet" description="Post, help others and stay active to earn your first one. See the All badges tab for what’s available." />
       ) : (
-        <ul className="grid gap-3 sm:grid-cols-2">
+        <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {q.data.badges.map((b) => (
             <li key={b.id}>
               <BadgeTile
@@ -89,12 +89,12 @@ export function AllBadgesTab({ onOpen }: { onOpen: (id: number) => void }) {
   if (q.isPending) return <Loading />
   if (q.isError) return <ErrorState error={q.error} onRetry={() => void q.refetch()} />
   return (
-    <div className="grid gap-6">
+    <div className="grid grid-cols-1 gap-6">
       <p className="text-sm text-muted">{q.data.earned} of {q.data.total} earned</p>
       {Object.entries(q.data.by_category).map(([category, badges]) => (
-        <section key={category} aria-labelledby={`cat-${category}`} className="grid gap-3">
+        <section key={category} aria-labelledby={`cat-${category}`} className="grid grid-cols-1 gap-3">
           <h2 id={`cat-${category}`} className="text-base font-bold">{humanize(category)}</h2>
-          <ul className="grid gap-3 sm:grid-cols-2">
+          <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {badges.map((b) => (
               <li key={b.id}>
                 <BadgeTile badge={b} earned={b.has_earned} dim={!b.has_earned} onOpen={() => onOpen(b.id)} footer={<span className="text-xs text-muted">{formatNumber(b.awarded_count)} {b.awarded_count === 1 ? 'student has' : 'students have'} this</span>} />
@@ -114,9 +114,9 @@ export function ProgressTab({ onOpen }: { onOpen: (id: number) => void }) {
   if (q.data.progress.length === 0) return <EmptyState icon={Award} title="You’ve earned everything" description="There are no badges left to work toward." />
   const rows = [...q.data.progress].sort((a, b) => b.progress.percentage - a.progress.percentage)
   return (
-    <ul className="grid gap-3">
+    <ul className="grid grid-cols-1 gap-3">
       {rows.map(({ badge, progress }) => (
-        <li key={badge.id} className="grid gap-2 rounded-md border border-line bg-surface p-3">
+        <li key={badge.id} className="grid grid-cols-1 gap-2 rounded-md border border-line bg-surface p-3">
           <button type="button" onClick={() => onOpen(badge.id)} className="flex items-center gap-3 text-left" aria-label={`${badge.name}: view details`}>
             <span aria-hidden="true" className="text-2xl">{badge.icon}</span>
             <span className="grid min-w-0">
@@ -138,7 +138,7 @@ export function TopEarnersTab() {
   if (q.isError) return <ErrorState error={q.error} onRetry={() => void q.refetch()} />
   if (q.data.length === 0) return <EmptyState icon={Award} title="Nobody has earned badges yet" />
   return (
-    <ol className="grid gap-2">
+    <ol className="grid grid-cols-1 gap-2">
       {q.data.map((e) => (
         <li key={e.user.id} className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-line bg-surface px-4 py-3">
           <div className="flex min-w-0 items-center gap-3"><span className="w-6 font-bold tabular-nums">{e.rank}</span><UserLink user={e.user} />{e.is_you ? <span className="text-sm text-muted">you</span> : null}</div>
@@ -154,7 +154,7 @@ export function BadgeDetailsDialog({ id, onClose }: { id: number | undefined; on
   return (
     <Dialog open={id !== undefined} onOpenChange={(o) => !o && onClose()}>
       <DialogContent title={q.data ? q.data.badge.name : 'Badge'} description={q.data?.badge.description}>
-        <div className="grid gap-4 overflow-y-auto px-5 pb-5">
+        <div className="grid grid-cols-1 gap-4 overflow-y-auto px-5 pb-5">
           {q.isPending ? <Skeleton className="h-32" /> : q.isError ? <ErrorState compact error={q.error} onRetry={() => void q.refetch()} /> : (
             <>
               <div className="flex flex-wrap items-center gap-2">
@@ -165,7 +165,7 @@ export function BadgeDetailsDialog({ id, onClose }: { id: number | undefined; on
               {q.data.has_earned ? (
                 <p className="text-sm font-semibold text-success">You earned this{q.data.earned_at ? ` on ${formatDate(q.data.earned_at)}` : ''}.</p>
               ) : q.data.progress ? (
-                <div className="grid gap-1">
+                <div className="grid grid-cols-1 gap-1">
                   <Meter value={q.data.progress.percentage} label="Your progress" />
                   <p className="text-sm text-muted">{q.data.progress.current} of {q.data.progress.required} {humanize(q.data.progress.type).toLowerCase()} · {q.data.progress.remaining} to go</p>
                 </div>
@@ -173,7 +173,7 @@ export function BadgeDetailsDialog({ id, onClose }: { id: number | undefined; on
               {q.data.recent_earners.length > 0 ? (
                 <div>
                   <h3 className="mb-2 text-sm font-semibold">Recently earned by</h3>
-                  <ul className="grid gap-2">
+                  <ul className="grid grid-cols-1 gap-2">
                     {q.data.recent_earners.map((e, i) => (
                       <li key={`${e.username ?? e.name}-${i}`} className="flex items-center justify-between gap-2 text-sm">
                         <span className="flex items-center gap-2"><UserAvatar name={e.name} src={e.avatar} size="xs" />{e.name}</span>

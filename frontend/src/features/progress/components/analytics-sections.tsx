@@ -41,7 +41,7 @@ export function OverviewStats() {
   if (q.isError) return <ErrorState error={q.error} onRetry={() => void q.refetch()} />
   const { hero_stats: h, quick_facts: f, current_stats: c } = q.data
   return (
-    <div className="grid gap-3">
+    <div className="grid grid-cols-1 gap-3">
       <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat label="Activity level" value={<span><span aria-hidden="true">{h.activity_level.emoji} </span>{humanize(h.activity_level.level)}</span>} />
         <Stat label="Reputation this week" value={`${h.reputation_change > 0 ? '+' : ''}${formatNumber(h.reputation_change)}`} hint={`${formatNumber(c.total_reputation)} in total`} />
@@ -58,7 +58,7 @@ export function WeeklySummaryPanel() {
   return (
     <Panel title="This week">
       {q.isPending ? <Loading /> : q.isError ? <ErrorState compact error={q.error} onRetry={() => void q.refetch()} /> : (
-        <div className="grid gap-3">
+        <div className="grid grid-cols-1 gap-3">
           <p className="text-sm">{q.data.message}</p>
           <dl className="grid grid-cols-2 gap-3 sm:grid-cols-5">
             {([['Posts', q.data.summary.posts_created], ['People helped', q.data.summary.people_helped], ['Connections', q.data.summary.new_connections], ['Badges', q.data.summary.badges_earned], ['Reputation', q.data.summary.reputation_earned]] as const).map(([k, v]) => (
@@ -76,7 +76,7 @@ export function HeatmapPanel() {
   return (
     <Panel title="Activity, last 90 days">
       {q.isPending ? <Loading /> : q.isError ? <ErrorState compact error={q.error} onRetry={() => void q.refetch()} /> : (
-        <div className="grid gap-4">
+        <div className="grid grid-cols-1 gap-4">
           <Heatmap days={q.data.heatmap} />
           <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4 text-sm">
             <div><dt className="text-muted">Active days</dt><dd className="text-lg font-bold">{q.data.summary.active_days}/{q.data.summary.total_days}</dd></div>
@@ -97,7 +97,7 @@ export function EngagementPanel() {
       {q.isPending ? <Loading /> : q.isError ? <ErrorState compact error={q.error} onRetry={() => void q.refetch()} /> : (() => {
         const { posts: p, comments: c, threads: t } = q.data
         return (
-          <div className="grid gap-4">
+          <div className="grid grid-cols-1 gap-4">
             <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3 text-sm">
               <div><dt className="text-muted">Posts</dt><dd className="text-lg font-bold">{p.total_created}</dd></div>
               <div><dt className="text-muted">Views</dt><dd className="text-lg font-bold">{formatNumber(p.total_views)}</dd></div>
@@ -131,13 +131,13 @@ export function ComparisonPanel() {
   return (
     <Panel title="You and the average student">
       {q.isPending ? <Loading /> : q.isError ? <ErrorState compact error={q.error} onRetry={() => void q.refetch()} /> : (
-        <ul className="grid gap-4">
+        <ul className="grid grid-cols-1 gap-4">
           {(['posts', 'helpful', 'connections', 'reputation'] as const).map((k) => {
             const you = num(q.data.your_stats[k])
             const avg = num(q.data.average_stats[k])
             const max = Math.max(you, avg, 1)
             return (
-              <li key={k} className="grid gap-1.5 text-sm">
+              <li key={k} className="grid grid-cols-1 gap-1.5 text-sm">
                 <p className="flex justify-between gap-2"><span className="font-semibold">{humanize(k)}</span><span className="text-muted">{humanize(q.data.comparison[k].status)}</span></p>
                 <div className="grid grid-cols-[3.5rem_1fr_auto] items-center gap-2"><span className="text-muted">You</span><Bar value={you} max={max} /><span className="tabular-nums">{formatNumber(you)}</span></div>
                 <div className="grid grid-cols-[3.5rem_1fr_auto] items-center gap-2"><span className="text-muted">Average</span><Bar value={avg} max={max} tone="secondary" /><span className="tabular-nums">{formatNumber(Math.round(avg * 10) / 10)}</span></div>
@@ -155,7 +155,7 @@ export function ImpactPanel() {
   return (
     <Panel title="Your impact">
       {q.isPending ? <Loading /> : q.isError ? <ErrorState compact error={q.error} onRetry={() => void q.refetch()} /> : (
-        <div className="grid gap-3">
+        <div className="grid grid-cols-1 gap-3">
           <p className="text-sm text-muted">Impact score <strong className="text-lg text-fg">{formatNumber(q.data.impact_score)}</strong></p>
           <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-3">
             {Object.entries(q.data.impact).map(([k, v]) => <div key={k}><dt className="text-muted">{humanize(k)}</dt><dd className="text-lg font-bold">{formatNumber(v)}</dd></div>)}
@@ -173,7 +173,7 @@ export function InsightsPanel() {
       {q.isPending ? <Loading /> : q.isError ? <ErrorState compact error={q.error} onRetry={() => void q.refetch()} /> : q.data.insights.length === 0 ? (
         <p className="text-sm text-muted">Insights appear once you’ve posted, helped or logged in for a few days.</p>
       ) : (
-        <ul className="grid gap-3">
+        <ul className="grid grid-cols-1 gap-3">
           {q.data.insights.map((i) => (
             <li key={i.title} className="flex gap-3">
               <Lightbulb className="mt-0.5 size-5 shrink-0 text-muted" aria-hidden="true" />
@@ -209,7 +209,7 @@ export function ExportPanel() {
   }
   return (
     <Panel title="Export your data">
-      <div className="grid gap-3">
+      <div className="grid grid-cols-1 gap-3">
         <p className="text-sm text-muted">Download a CSV you can open in a spreadsheet.</p>
         <div className="flex flex-wrap gap-2">
           {EXPORTS.map((e) => (
@@ -234,7 +234,7 @@ export function PostAnalyticsPanel({ id, onClose }: { id: number; onClose: () =>
       </CardHeader>
       <CardBody>
         {q.isPending ? <Loading /> : q.isError ? <ErrorState error={q.error} onRetry={() => void q.refetch()} /> : (
-          <div className="grid gap-4">
+          <div className="grid grid-cols-1 gap-4">
             <p className="text-sm text-muted">Posted {formatDate(q.data.post.posted_at)}</p>
             <dl className="grid grid-cols-2 gap-3 sm:grid-cols-5 text-sm">
               <div><dt className="text-muted">Views</dt><dd className="text-xl font-bold">{formatNumber(q.data.metrics.views)}</dd></div>

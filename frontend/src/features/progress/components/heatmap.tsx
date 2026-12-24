@@ -15,7 +15,7 @@ export function Heatmap({ days }: { days: HeatmapDay[] }) {
   const label = (d: HeatmapDay) => `${formatDate(d.date)}: ${d.score} points, ${d.posts} posts, ${d.comments} comments, ${d.messages} messages, ${d.helpful} helpful`
 
   return (
-    <div className="grid gap-3">
+    <div className="grid grid-cols-1 gap-3">
       <div className="overflow-x-auto pb-1">
         <div role="img" aria-label={`Activity over the last ${sorted.length} days. ${active.length} active days.`} className="grid w-max grid-flow-col grid-rows-7 gap-1">
           {Array.from({ length: lead }, (_, i) => <span key={`pad-${i}`} className="size-3.5" aria-hidden="true" />)}

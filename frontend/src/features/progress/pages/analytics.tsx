@@ -13,11 +13,11 @@ export function AnalyticsPage() {
       {postId !== undefined ? (
         <PostAnalyticsPanel id={postId} onClose={() => setParams({}, { replace: true })} />
       ) : (
-        <div className="grid gap-6">
+        <div className="grid grid-cols-1 gap-6">
           <OverviewStats />
           <WeeklySummaryPanel />
           <HeatmapPanel />
-          <div className="grid gap-6 lg:grid-cols-2">
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
             <EngagementPanel />
             <ComparisonPanel />
             <ImpactPanel />

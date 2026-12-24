@@ -53,14 +53,14 @@ export function PositionCard({ period }: { period: Period }) {
   return (
     <Panel title="Your position" action={<Link to={paths.reputation} className="text-sm font-semibold hover:underline underline-offset-4">Reputation</Link>}>
       {rank.isPending ? <Loading /> : rank.isError ? <ErrorState compact error={rank.error} onRetry={() => void rank.refetch()} /> : (
-        <div className="grid gap-4 md:grid-cols-2">
-          <div className="grid gap-3">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3">
             <p className="text-3xl font-bold">#{rank.data.rank.global} <span className="text-base font-normal text-muted">of {formatNumber(rank.data.rank.total_users)}</span></p>
             <p className="text-sm text-muted">
               Top {Math.max(1, Math.round(100 - rank.data.rank.percentile + 1))}% of students
               {rank.data.rank.department ? ` · #${rank.data.rank.department} in ${rank.data.rank.department_name}` : ''}
             </p>
-            <div className="grid gap-1">
+            <div className="grid grid-cols-1 gap-1">
               <p className="flex items-center justify-between text-sm"><span>{rank.data.level.current.icon} {rank.data.level.current.name}</span><span className="text-muted">{rank.data.level.points_to_next ? `${rank.data.level.points_to_next} points to the next level` : 'Top level'}</span></p>
               <Meter value={rank.data.level.progress_pct} label="Progress to the next level" />
             </div>
@@ -86,7 +86,7 @@ export function RisingPanel() {
       {q.isPending ? <Loading /> : q.isError ? <ErrorState compact error={q.error} onRetry={() => void q.refetch()} /> : q.data.rising_stars.length === 0 ? (
         <p className="text-sm text-muted">No one has earned reputation yet this week.</p>
       ) : (
-        <ol className="grid gap-3">
+        <ol className="grid grid-cols-1 gap-3">
           {q.data.rising_stars.map((s) => (
             <li key={s.user.id} className="flex items-center justify-between gap-3">
               <div className="flex min-w-0 items-center gap-2"><span className="w-5 text-sm font-bold tabular-nums">{s.rank}</span><UserLink user={s.user} /></div>
@@ -121,14 +121,14 @@ export function BreakdownPanel({ period }: { period: Period }) {
         const actions = Object.entries(b.by_action).sort((x, y) => Math.abs(y[1].total_points) - Math.abs(x[1].total_points))
         const max = Math.max(1, ...actions.map(([, v]) => Math.abs(v.total_points)))
         return (
-          <div className="grid gap-5">
+          <div className="grid grid-cols-1 gap-5">
             <dl className="grid grid-cols-3 gap-3 text-sm">
               <div><dt className="text-muted">This period</dt><dd className="text-xl font-bold">{formatNumber(b.total_period_score)}</dd></div>
               <div><dt className="text-muted">Earned</dt><dd className="text-xl font-bold text-success">+{formatNumber(b.total_positive)}</dd></div>
               <div><dt className="text-muted">Lost</dt><dd className="text-xl font-bold text-danger">{formatNumber(b.total_negative)}</dd></div>
             </dl>
             {actions.length === 0 ? <p className="text-sm text-muted">No points in this period yet.</p> : (
-              <ul className="grid gap-2">
+              <ul className="grid grid-cols-1 gap-2">
                 {actions.map(([action, v]) => (
                   <li key={action} className="grid grid-cols-[9rem_1fr_auto] items-center gap-3 text-sm">
                     <span className="truncate">{humanize(action)}</span>

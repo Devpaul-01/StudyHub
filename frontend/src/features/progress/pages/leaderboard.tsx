@@ -48,7 +48,7 @@ export function LeaderboardPage() {
   return (
     <>
       <PageHeader title="Leaderboard" description="Reputation earned by helping, posting and showing up." />
-      <div className="grid gap-6">
+      <div className="grid grid-cols-1 gap-6">
         <StatsStrip />
         <Tabs value={scope} onValueChange={(v) => set({ scope: v === 'global' ? undefined : v })}>
           <TabsList aria-label="Leaderboard scope">
@@ -70,9 +70,9 @@ export function LeaderboardPage() {
           <TabsContent value="department"><Board scope="department" period={period} /></TabsContent>
           <TabsContent value="connections"><ConnectionsBoard period={period} /></TabsContent>
           <TabsContent value="score">
-            <div className="grid gap-6">
+            <div className="grid grid-cols-1 gap-6">
               <PositionCard period={period === 'all_time' ? 'weekly' : period} />
-              <div className="grid gap-6 lg:grid-cols-2">
+              <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
                 <NearbyPanel period={period === 'all_time' ? 'weekly' : period} />
                 <RisingPanel />
               </div>
@@ -87,12 +87,12 @@ export function LeaderboardPage() {
 
 function Board({ scope, period, department }: { scope: 'global' | 'department'; period: Period; department?: string }) {
   const q = useBoard(scope, { period, department })
-  if (q.isPending) return <div className="grid gap-2" aria-busy="true" aria-label="Loading leaderboard">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-12" />)}</div>
+  if (q.isPending) return <div className="grid grid-cols-1 gap-2" aria-busy="true" aria-label="Loading leaderboard">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-12" />)}</div>
   if (q.isError) return <ErrorState error={q.error} onRetry={() => void q.refetch()} />
   if (q.entries.length === 0) return <EmptyState icon={Trophy} title="No one on the board yet" description="Earn reputation by helping others and sharing what you know." />
   const title = scope === 'department' && q.department ? `${q.department} leaderboard` : 'Leaderboard'
   return (
-    <div className="grid gap-3">
+    <div className="grid grid-cols-1 gap-3">
       {q.yourPosition ? (
         <p className="text-sm text-muted">You are <strong className="text-fg">#{q.yourPosition.rank}</strong> of {q.yourPosition.total_users} with {q.yourPosition.score} points.</p>
       ) : null}
@@ -108,7 +108,7 @@ function ConnectionsBoard({ period }: { period: Period }) {
   if (q.isError) return <ErrorState error={q.error} onRetry={() => void q.refetch()} />
   if (q.data.leaderboard.length <= 1) return <EmptyState icon={Trophy} title="Connect with classmates to compare" description="Your board shows you and the people you’re connected with." />
   return (
-    <div className="grid gap-3">
+    <div className="grid grid-cols-1 gap-3">
       {q.data.your_rank ? <p className="text-sm text-muted">You are <strong className="text-fg">#{q.data.your_rank}</strong> among {q.data.total_friends} connections.</p> : null}
       <LeaderboardTable entries={q.data.leaderboard} caption="Leaderboard of you and your connections" />
     </div>
