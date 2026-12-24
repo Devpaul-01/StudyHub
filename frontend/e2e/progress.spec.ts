@@ -13,7 +13,7 @@ test.describe('leaderboard', () => {
     await expect(rows.nth(1)).toHaveAttribute('aria-current', 'true')
     await expect(rows.nth(2)).toContainText(USERS.bob.name)
     await expect(rows.nth(3)).toContainText(USERS.carol.name)
-    await expect(table.getByText('Reputation level: Learner')).toBeVisible()
+    await expect(table.getByText('Reputation level: Learner').filter({ visible: true })).toHaveCount(1)
     await expect(page.getByRole('term').filter({ hasText: 'Students' })).toBeVisible()
     await table.getByRole('link', { name: USERS.bob.name }).click()
     await expect(page).toHaveURL(/\/u\/bob_math$/)
