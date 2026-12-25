@@ -8,7 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from extensions import db
-from models import User
+from models import PushToken
 from services import notification_service, push_notifications
 from services.jobs.push_jobs import deliver_push_notification_job
 from services.push_notifications import PushNotificationService
@@ -33,6 +33,17 @@ def _send(user_id, **kw):
 
 # --- the worker job ----------------------------------------------------------
 
+def _device(user, token, db_session):
+    row = PushToken(user_id=user.id, token=token)
+    db_session.add(row)
+    db_session.commit()
+    return row
+
+
+def _tokens(user_id):
+    return sorted(r.token for r in PushToken.query.filter_by(user_id=user_id))
+
+
 def test_job_without_a_token_does_nothing(db_session, make_user):
     user = make_user()
     with patch.object(PushNotificationService, "send_to_token") as send:
@@ -42,8 +53,7 @@ def test_job_without_a_token_does_nothing(db_session, make_user):
 
 def test_job_sends_the_current_token_with_link_type_and_id(db_session, make_user):
     user = make_user()
-    user.fcm_token = "tok-1"
-    db_session.commit()
+    _device(user, "tok-1", db_session)
     with patch.object(PushNotificationService, "send_to_token", return_value="sent") as send:
         assert _send(user.id) == "sent"
     token, title, body = send.call_args.args[:3]
@@ -53,40 +63,73 @@ def test_job_sends_the_current_token_with_link_type_and_id(db_session, make_user
     }
 
 
-def test_job_removes_a_dead_token(db_session, make_user):
+def test_job_sends_to_every_device(db_session, make_user):
     user = make_user()
-    user.fcm_token = "dead"
-    db_session.commit()
+    _device(user, "laptop", db_session)
+    _device(user, "phone", db_session)
+    with patch.object(PushNotificationService, "send_to_token", return_value="sent") as send:
+        assert _send(user.id) == "sent"
+    assert sorted(c.args[0] for c in send.call_args_list) == ["laptop", "phone"]
+
+
+def test_job_removes_only_the_dead_device(db_session, make_user):
+    user = make_user()
+    _device(user, "dead", db_session)
+    _device(user, "alive", db_session)
+
+    def by_token(token, *a, **k):
+        return "unregistered" if token == "dead" else "sent"
+
+    with patch.object(PushNotificationService, "send_to_token", side_effect=by_token):
+        assert _send(user.id) == "sent"
+    db_session.expire_all()
+    assert _tokens(user.id) == ["alive"]
+
+
+def test_job_reports_unregistered_when_every_device_is_dead(db_session, make_user):
+    user = make_user()
+    _device(user, "dead", db_session)
     with patch.object(PushNotificationService, "send_to_token", return_value="unregistered"):
         assert _send(user.id) == "unregistered"
     db_session.expire_all()
-    assert db.session.get(User, user.id).fcm_token is None
+    assert _tokens(user.id) == []
 
 
-def test_job_keeps_a_token_that_was_replaced_while_it_ran(db_session, make_user):
-    """The user registered a fresh token meanwhile: don't wipe it."""
+def test_job_keeps_a_token_that_was_re_registered_while_it_ran(db_session, make_user):
+    """The device registered again meanwhile (same id, new token): don't wipe it."""
     user = make_user()
-    user.fcm_token = "old"
-    db_session.commit()
+    row = _device(user, "old", db_session)
 
     def replace_then_report_dead(token, *a, **k):
-        User.query.filter_by(id=user.id).update({"fcm_token": "new"})
+        PushToken.query.filter_by(id=row.id).update({"token": "new"})
         db.session.commit()
         return "unregistered"
 
     with patch.object(PushNotificationService, "send_to_token", side_effect=replace_then_report_dead):
         _send(user.id)
     db_session.expire_all()
-    assert db.session.get(User, user.id).fcm_token == "new"
+    assert _tokens(user.id) == ["new"]
 
 
 def test_job_raises_on_transient_failure_so_the_queue_retries(db_session, make_user):
     user = make_user()
-    user.fcm_token = "tok"
-    db_session.commit()
+    _device(user, "tok", db_session)
     with patch.object(PushNotificationService, "send_to_token", return_value="failed"):
         with pytest.raises(RuntimeError):
             _send(user.id)
+
+
+def test_job_does_not_retry_after_a_partial_success(db_session, make_user):
+    """Retrying would send the notification again to the device that already got it."""
+    user = make_user()
+    _device(user, "good", db_session)
+    _device(user, "flaky", db_session)
+
+    def by_token(token, *a, **k):
+        return "failed" if token == "flaky" else "sent"
+
+    with patch.object(PushNotificationService, "send_to_token", side_effect=by_token):
+        assert _send(user.id) == "sent"  # no exception
 
 
 # --- enqueue from the funnel ---------------------------------------------------
@@ -108,7 +151,7 @@ def test_nothing_is_enqueued_when_firebase_is_not_configured(db_session, make_us
 def test_one_job_is_enqueued_after_commit_with_plain_values(db_session, make_user, queue):
     PushNotificationService._initialized = True
     user = make_user()
-    user.fcm_token = "tok-secret"
+    _device(user, "tok-secret", db_session)
     with patch("services.websocket_messages.message_ws_manager"):
         note = notification_service.notify(user.id, "Title", "Body", "like", related_type="post", related_id=3)
         queue.enqueue.assert_not_called()          # not before the commit

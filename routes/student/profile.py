@@ -10,7 +10,7 @@ import datetime
 
 from models import (
     User, StudentProfile, Post, Comment, Thread, ThreadMember,
-    UserBadge, Badge, Connection, PostReaction, Bookmark, OnboardingDetails,
+    UserBadge, Badge, Connection, PostReaction, Bookmark, OnboardingDetails, PushToken,
 )
 from extensions import db
 from errors import ValidationError
@@ -548,66 +548,111 @@ def remove_avatar(current_user):
 
 
 # ============================================================================
-# PUSH NOTIFICATIONS (Batch 5)
+# PUSH NOTIFICATIONS
 # ============================================================================
 #
-# User.fcm_token (models.py) was read extensively by
-# services/push_notifications.py and by every existing push-notification
-# call site (e.g. routes/student/connections/crud.py's connection-request
-# alerts) — but nothing anywhere ever WROTE to it, so every one of those
-# existing calls has always sent to an empty token and done nothing. This
-# is the missing write side; see app.py for the matching fix that makes
-# PushNotificationService.initialize() actually get called at startup,
-# since a saved token alone still wouldn't be enough without that.
+# One row per device (models.PushToken). A person can be signed in on several devices and each
+# gets pushes; switching one off removes only that device. A Firebase token belongs to exactly one
+# account: registering it detaches it from whoever held it before.
+
+MAX_PUSH_DEVICES_PER_USER = 10
+_DEVICE_LABEL_MAX = 100
+
+
+def _device_json(row):
+    """A device as the client sees it. The token itself is never sent back."""
+    return {
+        "id": row.id,
+        "device_label": row.device_label,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "last_used_at": row.last_used_at.isoformat() if row.last_used_at else None,
+    }
+
 
 @profile_bp.route("/profile/fcm-token", methods=["POST"])
 @limiter.limit(RateLimitTier.BURST_OK, key_func=user_or_ip_key)
 @token_required
 def save_fcm_token(current_user):
     """
-    Save (or update) the current device's FCM token for push notifications.
+    Register (or refresh) this device's FCM token for push notifications.
 
-    Body: { "token": "<fcm token string>" }
-
-    One column, one token per account (the column's own design), and a
-    token belongs to one account: registering it detaches it from any
-    other account that held it.
+    Body: { "token": "<fcm token>", "device_label": "Chrome on Windows" (optional) }
+    Returns: { "device_id": <int> }. The client keeps the id to recognise this device later and to
+    switch only it off.
     """
     try:
         data = request.get_json(silent=True) or {}
         token = (data.get("token") or "").strip()
+        label = (data.get("device_label") or "").strip()[:_DEVICE_LABEL_MAX] or None
 
         if not token:
             return error_response("A token is required")
-        if len(token) > 500:  # matches User.fcm_token's db.String(500)
+        if len(token) > 500:  # matches PushToken.token's db.String(500)
             return error_response("Token is too long")
 
-        # A device token belongs to exactly one account. If another account
-        # on this device registered it earlier (shared computer, switching
-        # accounts), detach it from them so their notifications stop
-        # arriving here.
-        User.query.filter(
-            User.fcm_token == token, User.id != current_user.id,
-        ).update({User.fcm_token: None}, synchronize_session=False)
+        now = datetime.datetime.utcnow()
+        row = PushToken.query.filter_by(token=token).first()
+        if row:
+            # Same token again (page reload, token refresh, or another account on this device):
+            # it now belongs to the account that just registered it.
+            row.user_id = current_user.id
+            row.last_used_at = now
+            if label:
+                row.device_label = label
+        else:
+            row = PushToken(user_id=current_user.id, token=token, device_label=label, created_at=now, last_used_at=now)
+            db.session.add(row)
+        db.session.flush()
 
-        current_user.fcm_token = token
+        # Keep the list bounded: drop the least recently used devices beyond the cap.
+        mine = PushToken.query.filter_by(user_id=current_user.id).order_by(PushToken.last_used_at.desc(), PushToken.id.desc()).all()
+        for stale in mine[MAX_PUSH_DEVICES_PER_USER:]:
+            db.session.delete(stale)
+
         db.session.commit()
-        return success_response("Push notification token saved")
+        return success_response("Push notification token saved", data={"device_id": row.id})
     except Exception:
         return _server_error("Save FCM token error", "Failed to save push notification token")
+
+
+@profile_bp.route("/profile/fcm-tokens", methods=["GET"])
+@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=user_or_ip_key)
+@token_required
+def list_fcm_devices(current_user):
+    """The devices registered for push on this account, newest first. Tokens are never returned."""
+    try:
+        rows = PushToken.query.filter_by(user_id=current_user.id).order_by(PushToken.created_at.desc(), PushToken.id.desc()).all()
+        return jsonify({"status": "success", "data": {"devices": [_device_json(r) for r in rows]}})
+    except Exception:
+        return _server_error("List FCM devices error", "Failed to load push devices")
+
+
+@profile_bp.route("/profile/fcm-token/<int:device_id>", methods=["DELETE"])
+@limiter.limit(RateLimitTier.BURST_OK, key_func=user_or_ip_key)
+@token_required
+def remove_fcm_device(current_user, device_id):
+    """Switch push off for one device. Other devices keep receiving."""
+    try:
+        deleted = PushToken.query.filter_by(id=device_id, user_id=current_user.id).delete(synchronize_session=False)
+        db.session.commit()
+        if not deleted:
+            return error_response("Device not found", 404)
+        return success_response("Push notifications turned off for this device")
+    except Exception:
+        return _server_error("Remove FCM device error", "Failed to turn off push notifications")
 
 
 @profile_bp.route("/profile/fcm-token", methods=["DELETE"])
 @limiter.limit(RateLimitTier.BURST_OK, key_func=user_or_ip_key)
 @token_required
-def clear_fcm_token(current_user):
-    """Clear this account's saved FCM token (e.g. on logout or opt-out)."""
+def clear_fcm_tokens(current_user):
+    """Switch push off on every device of this account."""
     try:
-        current_user.fcm_token = None
+        PushToken.query.filter_by(user_id=current_user.id).delete(synchronize_session=False)
         db.session.commit()
-        return success_response("Push notification token cleared")
+        return success_response("Push notifications turned off on all devices")
     except Exception:
-        return _server_error("Clear FCM token error", "Failed to clear push notification token")
+        return _server_error("Clear FCM tokens error", "Failed to turn off push notifications")
 
 
 # ============================================================================

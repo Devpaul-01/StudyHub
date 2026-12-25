@@ -9,9 +9,9 @@ Firebase failure is retried by RQ instead of being lost.
 import logging
 
 from extensions import db
-from models import User
+from models import PushToken
 from services.push_notifications import (
-    FAILED, UNREGISTERED, PushNotificationService,
+    FAILED, SENT, UNREGISTERED, PushNotificationService,
 )
 
 logger = logging.getLogger(__name__)
@@ -22,36 +22,37 @@ def deliver_push_notification_job(
     notification_type: str, notification_id: int,
 ) -> str:
     """
-    Push one notification to the user's registered device.
+    Push one notification to every device the user has registered.
 
-    Plain-value arguments only (RQ serialises them). The token is read fresh here,
-    so a token cleared at logout or replaced by a newer registration is respected
-    and none is ever stored in the queue. A dead token is removed, so it is not
-    tried again on every future notification. A transient failure raises so RQ
-    retries it within PUSH_DELIVERY_RETRY.
+    Plain-value arguments only (RQ serialises them). Tokens are read fresh here, so one removed at
+    logout or switched off since the job was queued is respected, and none is ever stored in the
+    queue. A dead token is removed so it is not tried again on every future notification.
+
+    Retrying re-sends to every device, so a transient failure raises (and RQ retries within
+    PUSH_DELIVERY_RETRY) only when nothing was delivered at all; a partial success is logged and not
+    retried, so a device that already got the notification is not sent it twice.
     """
-    token = db.session.query(User.fcm_token).filter(User.id == user_id).scalar()
-    if not token:
+    # Snapshot (id, token) first: a commit inside the loop expires ORM rows, and the token a send
+    # was attempted with must still be the one compared when pruning.
+    tokens = [(r.id, r.token) for r in PushToken.query.filter_by(user_id=user_id).all()]
+    if not tokens:
         return "no_token"
 
-    result = PushNotificationService.send_to_token(
-        token, title, body,
-        data={
-            "link": link,
-            "type": notification_type,
-            "notification_id": notification_id,
-        },
-    )
+    data = {"link": link, "type": notification_type, "notification_id": notification_id}
+    results = []
+    for row_id, token in tokens:
+        result = PushNotificationService.send_to_token(token, title, body, data=data)
+        results.append(result)
+        if result == UNREGISTERED:
+            # Delete by id and token so a row re-registered meanwhile is not removed.
+            PushToken.query.filter_by(id=row_id, token=token).delete(synchronize_session=False)
+            db.session.commit()
+            logger.info("[PUSH_TOKEN_PRUNED] user_id=%s", user_id)
 
-    if result == UNREGISTERED:
-        # Only clear it if it is still the token that failed: the user may have
-        # registered a new one while this job was waiting.
-        User.query.filter(User.id == user_id, User.fcm_token == token).update(
-            {"fcm_token": None}, synchronize_session=False
-        )
-        db.session.commit()
-        logger.info("[PUSH_TOKEN_PRUNED] user_id=%s", user_id)
-    elif result == FAILED:
+    if SENT in results:
+        if FAILED in results:
+            logger.warning("[PUSH_PARTIAL] user_id=%s some devices failed; not retrying", user_id)
+        return SENT
+    if FAILED in results:
         raise RuntimeError(f"push delivery failed for user {user_id}")
-
-    return result
+    return UNREGISTERED

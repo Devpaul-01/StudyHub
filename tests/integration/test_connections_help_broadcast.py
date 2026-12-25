@@ -3,7 +3,7 @@ import datetime
 import pytest
 
 from extensions import db
-from models import HelpRequest, Notification
+from models import HelpRequest, Notification, PushToken
 
 pytestmark = pytest.mark.integration
 
@@ -95,7 +95,7 @@ def test_help_request_pushes_are_queued_after_commit_for_each_target(
     client, network, auth_headers, csrf_headers, push_jobs
 ):
     for u in (network["strong"], network["studying"]):
-        u.fcm_token = "tok-%d" % u.id
+        db.session.add(PushToken(user_id=u.id, token="tok-%d" % u.id))
     db.session.commit()
 
     r = _post(client, auth_headers, csrf_headers, network["me"], {"subject": "Calculus"})
@@ -110,7 +110,7 @@ def test_help_request_pushes_are_queued_after_commit_for_each_target(
 def test_no_notifications_or_push_when_commit_fails(client, network, auth_headers, csrf_headers, monkeypatch, push_jobs):
     sent = push_jobs
     for u in (network["strong"], network["studying"]):
-        u.fcm_token = "tok-%d" % u.id
+        db.session.add(PushToken(user_id=u.id, token="tok-%d" % u.id))
     db.session.commit()
 
     real_commit = db.session.commit

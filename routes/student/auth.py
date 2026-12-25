@@ -15,7 +15,7 @@ import jwt
 import datetime
 import os
 
-from models import User, StudentProfile, Notification, OnboardingDetails, Connection, UserActivity
+from models import User, StudentProfile, Notification, OnboardingDetails, Connection, UserActivity, PushToken
 from extensions import db
 # Token issuance/verification (generate_tokens_for_user, decode_token)
 # lives exclusively in .helpers now — utils.py no longer duplicates these, so
@@ -1331,13 +1331,17 @@ def logout():
         except Exception:
             pass
 
-        # Stop push notifications for this account reaching the device it
-        # just logged out of (it may be shared, or used by someone else
-        # next). Best-effort: never blocks logout.
+        # Stop push notifications for this account reaching the device it just logged out of (it
+        # may be shared, or used by someone else next). The client says which device it is with
+        # push_device_id; without it the account's push is switched off everywhere, the safe
+        # default. Best-effort: never blocks logout.
         try:
             if user_id:
-                User.query.filter_by(id=user_id).update(
-                    {User.fcm_token: None}, synchronize_session=False)
+                device_id = (request.get_json(silent=True) or {}).get("push_device_id")
+                query = PushToken.query.filter_by(user_id=user_id)
+                if isinstance(device_id, int) and not isinstance(device_id, bool):
+                    query = query.filter_by(id=device_id)
+                query.delete(synchronize_session=False)
                 db.session.commit()
         except Exception:
             db.session.rollback()

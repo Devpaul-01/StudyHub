@@ -429,7 +429,6 @@ class User(UserMixin, db.Model):
     username          = db.Column(db.String(50), unique=True, nullable=True, index=True)
     email             = db.Column(db.String(120), unique=True, nullable=False, index=True)
     pin               = db.Column(db.String(200), nullable=False)
-    fcm_token         = db.Column(db.String(500), nullable=True)
 
     # google_id is Google's stable, unique per-account "sub" claim (NOT the
     # email — emails can be re-registered elsewhere/change). NULL google_id
@@ -1890,6 +1889,27 @@ class MessageReport(db.Model):
 
     def __repr__(self):
         return f"<MessageReport {self.id}: Message {self.message_id} - {self.reason} [{self.status}]>"
+
+
+
+class PushToken(db.Model):
+    """
+    One browser/device registered for push notifications.
+
+    A person can be signed in on several devices, and each has its own Firebase token, so tokens
+    live in their own table instead of a single column on users (which meant enabling push on a
+    second device silently moved pushes away from the first, and turning it off anywhere turned it
+    off everywhere). A token belongs to exactly one account: registering it on a device detaches it
+    from whoever held it before (shared computer, switching accounts).
+    """
+    __tablename__ = "push_tokens"
+
+    id           = db.Column(db.Integer, primary_key=True)
+    user_id      = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    token        = db.Column(db.String(500), nullable=False, unique=True)
+    device_label = db.Column(db.String(100), nullable=True)
+    created_at   = db.Column(db.DateTime, default=datetime.datetime.utcnow, nullable=False)
+    last_used_at = db.Column(db.DateTime, default=datetime.datetime.utcnow, nullable=False)
 
 
 class PasswordResetToken(db.Model):
