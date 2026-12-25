@@ -118,6 +118,24 @@ describe('login and logout', () => {
     expect(useSessionStore.getState().status).toBe('unauthenticated')
     expect(queryClient.getQueryData(['x'])).toBeUndefined()
   })
+
+  it('tells the server which device is logging out so the others keep their push notifications', async () => {
+    useSessionStore.getState().setAuthenticated(user())
+    localStorage.setItem(`push-device:${user().id}`, '7')
+    let body: unknown
+    server.use(http.post(`${API}/student/logout`, async ({ request }) => ((body = await request.json()), HttpResponse.json({ status: 'success' }))))
+    await logout()
+    expect(body).toEqual({ push_device_id: 7 })
+  })
+
+  it('sends no device id when this browser never registered for push', async () => {
+    localStorage.clear()
+    useSessionStore.getState().setAuthenticated(user())
+    let body: unknown
+    server.use(http.post(`${API}/student/logout`, async ({ request }) => ((body = await request.json()), HttpResponse.json({ status: 'success' }))))
+    await logout()
+    expect(body).toEqual({})
+  })
 })
 
 describe('session expiry during use', () => {

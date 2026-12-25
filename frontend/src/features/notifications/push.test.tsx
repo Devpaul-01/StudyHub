@@ -23,7 +23,7 @@ vi.mock('./firebase-sdk', () => ({ SDK_VERSION: 'test', loadMessaging: vi.fn(asy
 
 import { PushPrompt } from './components/push-prompt'
 import { PushSettings } from './components/push-settings'
-import { buildPushConfig, serviceWorkerUrl } from './push'
+import { buildPushConfig, describeThisDevice, serviceWorkerUrl } from './push'
 
 const FULL = { ...mockEnv.env }
 
@@ -45,6 +45,19 @@ describe('buildPushConfig', () => {
   it('puts the config in the service worker URL', () => {
     const url = serviceWorkerUrl(buildPushConfig(FULL as never)!)
     expect(url).toBe('/firebase-messaging-sw.js?apiKey=key&projectId=proj&messagingSenderId=123&appId=app')
+  })
+})
+
+describe('describeThisDevice', () => {
+  it.each([
+    ['Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36', 'Chrome on Windows'],
+    ['Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 Chrome/120.0 Safari/537.36 Edg/120.0', 'Edge on Windows'],
+    ['Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36', 'Chrome on Android'],
+    ['Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) Gecko/20100101 Firefox/121.0', 'Firefox on macOS'],
+    ['Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile Safari/604.1', 'Safari on iOS'],
+    ['', 'Browser'],
+  ])('names %s', (ua, expected) => {
+    expect(describeThisDevice(ua)).toBe(expected)
   })
 })
 
@@ -79,9 +92,10 @@ describe('PushSettings', () => {
   const serve = (status = 200) => {
     saved.length = 0
     server.use(
+      http.get(`${API}/student/profile/fcm-tokens`, () => HttpResponse.json({ status: 'success', data: { devices: [{ id: 5, device_label: 'Chrome on Linux', created_at: null, last_used_at: null }] } })),
       http.post(`${API}/student/profile/fcm-token`, async ({ request }) => {
         saved.push(await request.json())
-        return status === 200 ? HttpResponse.json({ status: 'success' }) : HttpResponse.json({ status: 'error', message: 'no' }, { status })
+        return status === 200 ? HttpResponse.json({ status: 'success', data: { device_id: 5 } }) : HttpResponse.json({ status: 'error', message: 'no' }, { status })
       }),
     )
   }
@@ -118,7 +132,8 @@ describe('PushSettings', () => {
     await waitFor(() => expect(screen.getByRole('switch', { name: 'Push notifications' })).toBeChecked())
     expect(register).toHaveBeenCalledWith('/firebase-messaging-sw.js?apiKey=key&projectId=proj&messagingSenderId=123&appId=app')
     expect(sdk.getToken).toHaveBeenCalledWith(expect.objectContaining({ vapidKey: 'vapid' }))
-    expect(saved).toEqual([{ token: 'token-1' }])
+    expect(saved).toEqual([{ token: 'token-1', device_label: expect.any(String) }])
+    expect(localStorage.getItem('push-device:1')).toBe('5')
   })
 
   it('stays off when you decline the permission prompt', async () => {
@@ -151,20 +166,44 @@ describe('PushSettings', () => {
     await waitFor(() => expect(screen.getByRole('switch', { name: 'Push notifications' })).not.toBeChecked())
   })
 
-  it('turns push off: deletes the token and tells the server', async () => {
+  it('turns push off for this device only', async () => {
     permission = 'granted'
-    localStorage.setItem('push-enabled:1', 'true')
-    let cleared = 0
-    server.use(http.delete(`${API}/student/profile/fcm-token`, () => (cleared++, HttpResponse.json({ status: 'success' }))))
+    localStorage.setItem('push-device:1', '5')
+    let removed = 0
+    server.use(
+      http.get(`${API}/student/profile/fcm-tokens`, () => HttpResponse.json({ status: 'success', data: { devices: [{ id: 5, device_label: 'This one', created_at: null, last_used_at: null }, { id: 6, device_label: 'Phone', created_at: null, last_used_at: null }] } })),
+      http.delete(`${API}/student/profile/fcm-token/5`, () => (removed++, HttpResponse.json({ status: 'success' }))),
+    )
     renderWithProviders(<PushSettings />)
 
-    const toggle = screen.getByRole('switch', { name: 'Push notifications' })
-    expect(toggle).toBeChecked()
+    const toggle = await screen.findByRole('switch', { name: 'Push notifications' })
+    await waitFor(() => expect(toggle).toBeChecked())
     await userEvent.click(toggle)
 
     await waitFor(() => expect(screen.getByRole('switch', { name: 'Push notifications' })).not.toBeChecked())
     expect(sdk.deleteToken).toHaveBeenCalled()
-    expect(cleared).toBe(1)
+    expect(removed).toBe(1)
+    expect(localStorage.getItem('push-device:1')).toBeNull()
+  })
+
+  it('shows push as off when the server no longer has this device', async () => {
+    permission = 'granted'
+    localStorage.setItem('push-device:1', '5')
+    server.use(http.get(`${API}/student/profile/fcm-tokens`, () => HttpResponse.json({ status: 'success', data: { devices: [] } })))
+    renderWithProviders(<PushSettings />)
+
+    await waitFor(() => expect(localStorage.getItem('push-device:1')).toBeNull())
+    expect(screen.getByRole('switch', { name: 'Push notifications' })).not.toBeChecked()
+  })
+
+  it('does not ask the server about devices until this browser has registered', async () => {
+    permission = 'granted'
+    let asked = 0
+    server.use(http.get(`${API}/student/profile/fcm-tokens`, () => (asked++, HttpResponse.json({ status: 'success', data: { devices: [] } }))))
+    renderWithProviders(<PushSettings />)
+    expect(screen.getByRole('switch', { name: 'Push notifications' })).not.toBeChecked()
+    await new Promise((r) => setTimeout(r, 50))
+    expect(asked).toBe(0)
   })
 
   it('offers push in a dismissible prompt that stays dismissed', async () => {
@@ -185,7 +224,7 @@ describe('PushSettings', () => {
     blocked.unmount()
 
     permission = 'granted'
-    localStorage.setItem('push-enabled:1', 'true')
+    localStorage.setItem('push-device:1', '5')
     const on = renderWithProviders(<PushPrompt />)
     expect(on.container).toBeEmptyDOMElement()
   })

@@ -1,10 +1,11 @@
-import { useCallback, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { useCurrentUser } from '@/core/auth/use-auth'
-import { usePersistentState } from '@/lib/use-persistent-state'
-import { clearFcmToken, saveFcmToken } from '../api'
-import { loadMessaging, type MessagingSdk } from '../firebase-sdk'
-import { browserSupportsPush, buildPushConfig, serviceWorkerUrl } from '../push'
+import { readPushDeviceId, writePushDeviceId } from '@/lib/push-device'
+import { listPushDevices, pushDevicesKey, registerPushDevice, removePushDevice } from '../api'
+import { loadMessaging } from '../firebase-sdk'
+import { browserSupportsPush, buildPushConfig, describeThisDevice, serviceWorkerUrl } from '../push'
 
 /**
  * - `unconfigured`: no Firebase config in this build, so the opt-in is hidden.
@@ -16,19 +17,30 @@ export type PushState = 'unconfigured' | 'unsupported' | 'blocked' | 'off' | 'on
 
 export function usePush() {
   const me = useCurrentUser()
+  const qc = useQueryClient()
   const config = buildPushConfig()
-  // The server has no "is this device registered?" endpoint, so remember it per person on this browser.
-  const [enabled, setEnabled] = usePersistentState(`push-enabled:${me.id}`, false)
-  const [denied, setDenied] = useState(() => browserSupportsPush() && Notification.permission === 'denied')
+  const supported = browserSupportsPush()
+  const [deviceId, setDeviceId] = useState<number | null>(() => readPushDeviceId(me.id))
+  const [denied, setDenied] = useState(() => supported && Notification.permission === 'denied')
   const [busy, setBusy] = useState(false)
+
+  // This device is "on" only if the server still has it: it is gone after logout elsewhere or a
+  // "turn off everywhere". Nothing is asked until this browser has registered at least once.
+  const devices = useQuery({ queryKey: pushDevicesKey(), queryFn: ({ signal }) => listPushDevices(signal), enabled: !!config && supported && deviceId !== null, staleTime: 60_000 })
+  const registered = deviceId !== null && !!devices.data?.some((d) => d.id === deviceId)
+
+  // Forget a device the server has dropped. The state below already reads "off" from `registered`.
+  useEffect(() => {
+    if (deviceId !== null && devices.isSuccess && !registered) writePushDeviceId(me.id, null)
+  }, [deviceId, devices.isSuccess, registered, me.id])
 
   const state: PushState = !config
     ? 'unconfigured'
-    : !browserSupportsPush()
+    : !supported
       ? 'unsupported'
       : denied || Notification.permission === 'denied'
         ? 'blocked'
-        : enabled && Notification.permission === 'granted'
+        : deviceId !== null && Notification.permission === 'granted' && (devices.isPending || registered)
           ? 'on'
           : 'off'
 
@@ -47,8 +59,10 @@ export function usePush() {
       const sdk = await loadMessaging(config.firebase)
       const token = await sdk.getToken({ vapidKey: config.vapidKey, serviceWorkerRegistration: registration })
       if (!token) throw new Error('No push token')
-      await saveFcmToken(token)
-      setEnabled(true)
+      const saved = await registerPushDevice(token, describeThisDevice())
+      writePushDeviceId(me.id, saved.device_id)
+      setDeviceId(saved.device_id)
+      await qc.invalidateQueries({ queryKey: pushDevicesKey() })
       toast.success('Push notifications are on for this device.')
       return true
     } catch {
@@ -57,21 +71,23 @@ export function usePush() {
     } finally {
       setBusy(false)
     }
-  }, [config, busy, setEnabled])
+  }, [config, busy, me.id, qc])
 
   const disable = useCallback(async () => {
-    if (!config || busy) return false
+    if (!config || busy || deviceId === null) return false
     setBusy(true)
     try {
-      // Best effort: the server-side token is what stops pushes, so clear that regardless.
+      // Best effort: removing the server-side device is what stops pushes, so do that regardless.
       try {
-        const sdk: MessagingSdk = await loadMessaging(config.firebase)
+        const sdk = await loadMessaging(config.firebase)
         await sdk.deleteToken()
       } catch {
         /* the browser may already have revoked it */
       }
-      await clearFcmToken()
-      setEnabled(false)
+      await removePushDevice(deviceId)
+      writePushDeviceId(me.id, null)
+      setDeviceId(null)
+      await qc.invalidateQueries({ queryKey: pushDevicesKey() })
       toast.success('Push notifications are off for this device.')
       return true
     } catch {
@@ -80,7 +96,7 @@ export function usePush() {
     } finally {
       setBusy(false)
     }
-  }, [config, busy, setEnabled])
+  }, [config, busy, deviceId, me.id, qc])
 
   return { state, busy, enable, disable }
 }

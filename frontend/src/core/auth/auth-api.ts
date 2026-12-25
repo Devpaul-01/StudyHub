@@ -14,8 +14,9 @@ export const authApi = {
     const data = await api.get<{ user: CurrentUser }>('/student/users/me', { signal })
     return data.user
   },
-  async logout() {
-    await api.post('/student/logout', {}, { skipAuthRefresh: true })
+  /** `pushDeviceId` switches off push for this browser only; without it the server switches off every device. */
+  async logout(pushDeviceId?: number | null) {
+    await api.post('/student/logout', pushDeviceId ? { push_device_id: pushDeviceId } : {}, { skipAuthRefresh: true })
   },
   async refresh() {
     await api.post('/student/refresh-token', undefined, { skipAuthRefresh: true })

@@ -1,6 +1,7 @@
 import { configureApiClient, isApiError } from '@/core/api'
 import { readCsrfToken } from '@/core/api/csrf'
 import { queryClient } from '@/core/query/query-client'
+import { readPushDeviceId } from '@/lib/push-device'
 import { authApi } from './auth-api'
 import { broadcastAuth, listenAuth } from './channel'
 import { refreshSession } from './refresh'
@@ -59,7 +60,7 @@ export async function login(input: LoginInput) {
 
 export async function logout() {
   try {
-    await authApi.logout()
+    await authApi.logout(readPushDeviceId(useSessionStore.getState().user?.id))
   } catch {
     // Even if the request fails we still drop local state; the cookies expire on their own.
   }

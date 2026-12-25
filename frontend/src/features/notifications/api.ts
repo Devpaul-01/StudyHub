@@ -38,6 +38,21 @@ export const deleteNotification = (id: number) => api.delete(`/student/profile/n
 export const deleteAllNotifications = () => api.delete('/student/profile/notifications/delete-all')
 export const updateNotificationSetting = (setting: SettingName, value: boolean) => api.post('/student/profile/notifications/settings', { setting, value })
 
-/** Save this device's push token. The server keeps one token per user (see docs/handoff/b-backend-gaps.md). */
-export const saveFcmToken = (token: string) => api.post('/student/profile/fcm-token', { token })
-export const clearFcmToken = () => api.delete('/student/profile/fcm-token')
+// ---- push devices ----
+
+export const pushDevicesKey = () => notificationKeys.sub('push-devices')
+
+export interface PushDevice {
+  id: number
+  device_label: string | null
+  created_at: string | null
+  last_used_at: string | null
+}
+
+/** Register this browser. The server answers with a device id to remember; the token itself is never sent back. */
+export const registerPushDevice = (token: string, deviceLabel: string) =>
+  api.post<{ device_id: number }>('/student/profile/fcm-token', { token, device_label: deviceLabel })
+export const listPushDevices = async (signal?: AbortSignal) =>
+  (await api.get<{ devices: PushDevice[] }>('/student/profile/fcm-tokens', { signal }))?.devices ?? []
+/** Switch push off for one device; the person's other devices keep receiving. */
+export const removePushDevice = (deviceId: number) => api.delete(`/student/profile/fcm-token/${deviceId}`)
