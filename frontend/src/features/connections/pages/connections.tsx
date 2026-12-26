@@ -19,7 +19,7 @@ import { RequestCard } from '../components/request-card'
 import { SuggestionCard } from '../components/suggestion-card'
 import { useMarkReceivedSeen } from '../hooks/use-connection-actions'
 import { useConnectionPages } from '../hooks/use-connection-pages'
-import { usePendingRequestCount } from '../hooks/use-pending-request-count'
+import { usePendingRequestCount, useReceivedCounts } from '../hooks/use-pending-request-count'
 import type { ConnectionRow, RequestRow } from '../types'
 
 const TABS = ['connections', 'online', 'requests', 'suggestions', 'blocked'] as const
@@ -31,7 +31,7 @@ const grid = 'grid gap-3 sm:grid-cols-2'
 export function ConnectionsPage() {
   const [params, setParams] = useSearchParams()
   const tab = asTab(params.get('tab'))
-  const unseen = usePendingRequestCount() ?? 0
+  const pending = usePendingRequestCount() ?? 0
   const [dialog, setDialog] = useState<'ask' | 'find' | null>(null)
 
   const setTab = (next: string) => setParams(next === 'connections' ? {} : { tab: next }, { replace: true })
@@ -55,7 +55,7 @@ export function ConnectionsPage() {
           <TabsTrigger value="online">Online now</TabsTrigger>
           <TabsTrigger value="requests">
             Requests
-            {unseen > 0 ? <Badge tone="primary" aria-label={`${unseen} new`}>{unseen}</Badge> : null}
+            {pending > 0 ? <Badge tone="primary" aria-label={`${pending} pending`}>{pending}</Badge> : null}
           </TabsTrigger>
           <TabsTrigger value="suggestions">Suggestions</TabsTrigger>
           <TabsTrigger value="blocked">Blocked</TabsTrigger>
@@ -117,11 +117,12 @@ function ConnectionsTab({ onSuggestions }: { onSuggestions: () => void }) {
 
 function RequestsTab({ box, onBox }: { box: 'received' | 'sent'; onBox: (box: 'received' | 'sent') => void }) {
   const query = useConnectionPages<RequestRow>(box)
-  const unseen = usePendingRequestCount() ?? 0
+  const unseen = useReceivedCounts().data?.unseen ?? 0
   const markSeen = useMarkReceivedSeen()
   const marked = useRef(false)
 
-  // Showing the received list is what "seen" means, so clear the badge once it has loaded.
+  // Showing the received list is what "seen" means, so tell the server once it has loaded. The badge
+  // counts every request still waiting, so it stays until you accept or decline.
   useEffect(() => {
     if (box === 'received' && query.isSuccess && unseen > 0 && !marked.current) {
       marked.current = true

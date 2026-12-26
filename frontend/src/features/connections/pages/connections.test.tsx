@@ -18,7 +18,11 @@ function baseline() {
     http.get(`${API}/student/connections/requests/received`, empty),
     http.get(`${API}/student/connections/requests/sent`, empty),
     http.get(`${API}/student/connections/blocked/list`, () => HttpResponse.json({ status: 'success', data: { blocked_users: [], total: 0 } })),
-    http.get(`${API}/student/connections/unseen/received`, () => HttpResponse.json({ status: 'success', data: { count: 0 } })),
+    http.get(`${API}/student/connections/requests/received/count`, () => HttpResponse.json({ status: 'success', data: { pending: 0, unseen: 0 } })),
+    http.post(`${API}/student/connections/status`, async ({ request }) => {
+      const { user_ids } = (await request.json()) as { user_ids: number[] }
+      return HttpResponse.json({ status: 'success', data: { statuses: Object.fromEntries(user_ids.map((id) => [id, { state: 'none' }])) } })
+    }),
   )
 }
 
@@ -90,12 +94,12 @@ describe('ConnectionsPage: connections tab', () => {
 })
 
 describe('ConnectionsPage: requests tab', () => {
-  it('accepts a received request and clears the unseen badge once shown', async () => {
+  it('accepts a received request, and marks it seen once shown', async () => {
     baseline()
     let seen = 0
     let accepted = 0
     server.use(
-      http.get(`${API}/student/connections/unseen/received`, () => HttpResponse.json({ status: 'success', data: { count: seen ? 0 : 2 } })),
+      http.get(`${API}/student/connections/requests/received/count`, () => HttpResponse.json({ status: 'success', data: { pending: 2, unseen: seen ? 0 : 2 } })),
       http.get(`${API}/student/connections/requests/received`, () =>
         page([{ request_id: 12, user: person(7, { name: 'Ada Lovelace' }), message: 'Study together?', time_ago: '2h ago', mutuals_count: 3 }]),
       ),
@@ -111,6 +115,8 @@ describe('ConnectionsPage: requests tab', () => {
     renderWithProviders(<ConnectionsPage />, { route: '/connections?tab=requests' })
 
     expect(await screen.findByText('Study together?')).toBeInTheDocument()
+    // The badge counts every request still waiting, so being seen does not clear it.
+    expect(await screen.findByLabelText('2 pending')).toBeInTheDocument()
     expect(screen.getByText('2h ago · 3 mutual')).toBeInTheDocument()
     await waitFor(() => expect(seen).toBe(1))
 

@@ -26,11 +26,8 @@ export async function getNotificationPage(filter: string, unreadOnly: boolean, c
   return toCursorPage(d.notifications, { has_more: d.has_more, next_cursor: d.next_cursor })
 }
 
-/** There is no GET for the settings (removed server-side); the list response carries them, so ask for one row. */
-export async function getNotificationSettings(signal?: AbortSignal): Promise<NotificationSettings> {
-  const d = await api.get<NotificationsResponse>('/student/profile/notifications/all', { signal, query: { limit: 1 } })
-  return { enable_notification: d.enable_notification, enable_notification_sound: d.enable_notification_sound }
-}
+export const getNotificationSettings = (signal?: AbortSignal) =>
+  api.get<NotificationSettings>('/student/profile/notifications/settings', { signal })
 
 export const markNotificationRead = (id: number) => api.post(`/student/profile/notifications/${id}/mark-read`)
 export const markAllNotificationsRead = (type?: string) => api.post('/student/profile/notifications/mark-all-read', type ? { type } : undefined)

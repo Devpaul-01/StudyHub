@@ -30,7 +30,7 @@ export const useRemoveConnection = () => useConnectionMutation(removeConnection,
 export const useBlockUser = () => useConnectionMutation(blockUser, 'User blocked')
 export const useUnblockUser = () => useConnectionMutation(unblockUser, 'User unblocked')
 
-/** Clears the Connections badge once the received requests have been shown. Silent: it is bookkeeping. */
+/** Records that the received requests have been shown. Silent: it is bookkeeping. */
 export function useMarkReceivedSeen() {
   const qc = useQueryClient()
   return useMutation({

@@ -1,18 +1,17 @@
 import { api } from '@/core/api'
 import { createQueryKeys } from '@/core/query/keys'
 import { toCursorPage } from '@/core/query/pagination'
-import type { BlockedUser, BroadcastResult, ConnectionRow, FindHelpResult, HelpRequest, HelpVolunteers, ListBody, RequestRow, SendRequestResult, Suggestions } from './types'
+import type { BlockedUser, BroadcastResult, ConnectionRow, FindHelpResult, HelpRequest, HelpVolunteers, ListBody, SendRequestResult, Suggestions } from './types'
 
 export const connectionKeys = createQueryKeys('connections')
 export const helpKeys = createQueryKeys('help')
 
 /** One key per list, all under the `connections` scope so `connectionKeys.all` invalidates every one. */
 export const connectionListKeys = {
-  accepted: () => connectionKeys.sub('accepted'),
-  received: () => connectionKeys.sub('received'),
-  sent: () => connectionKeys.sub('sent'),
   blocked: () => connectionKeys.sub('blocked'),
-  unseenReceived: () => connectionKeys.sub('unseen-received'),
+  receivedCount: () => connectionKeys.sub('received-count'),
+  /** Your relationship with one person, for ConnectButton. */
+  status: (userId: number) => connectionKeys.sub('status', userId),
   /** Paged versions of the lists, for the Connections page (the ones above are the first 200 rows). */
   pages: (kind: 'accepted' | 'received' | 'sent') => connectionKeys.sub('pages', kind),
   suggestions: () => connectionKeys.sub('suggestions'),
@@ -20,24 +19,12 @@ export const connectionListKeys = {
   notes: (connectionId: number) => connectionKeys.sub('notes', connectionId),
 }
 
-// The list routes cap a page at 200 rows (`?limit`, default 200) and return top-level `has_more`.
-const FIRST_PAGE = { limit: 200 }
-
-export const getAcceptedConnections = async (signal?: AbortSignal) =>
-  (await api.raw.get<ListBody<ConnectionRow>>('/student/connections/list', { signal, query: FIRST_PAGE })).data ?? []
-
-export const getReceivedRequests = async (signal?: AbortSignal) =>
-  (await api.raw.get<ListBody<RequestRow>>('/student/connections/requests/received', { signal, query: FIRST_PAGE })).data ?? []
-
-export const getSentRequests = async (signal?: AbortSignal) =>
-  (await api.raw.get<ListBody<RequestRow>>('/student/connections/requests/sent', { signal, query: FIRST_PAGE })).data ?? []
-
 export const getBlockedUsers = async (signal?: AbortSignal) =>
   (await api.get<{ blocked_users: BlockedUser[]; total: number }>('/student/connections/blocked/list', { signal }))?.blocked_users ?? []
 
-/** Pending requests sent to you that you have not looked at yet (clears when the requests tab is opened). */
-export const getUnseenReceivedCount = (signal?: AbortSignal) =>
-  api.get<{ count: number }>('/student/connections/unseen/received', { signal })
+/** Requests waiting for your answer (`pending`), and how many of those you have not looked at yet (`unseen`). */
+export const getReceivedCounts = (signal?: AbortSignal) =>
+  api.get<{ pending: number; unseen: number }>('/student/connections/requests/received/count', { signal })
 
 export const sendConnectionRequest = (userId: number, message?: string) =>
   api.post<SendRequestResult>(`/student/connections/request/${userId}`, message ? { message } : undefined)

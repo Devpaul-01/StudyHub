@@ -5,7 +5,7 @@ import { usePendingRequestCount } from './use-pending-request-count'
 export interface UnreadCounts {
   /** Unread direct messages. */
   messages: number
-  /** Connection requests received and not yet seen. */
+  /** Connection requests waiting for your answer. */
   connectionRequests: number
   /** Unread notifications. */
   notifications: number

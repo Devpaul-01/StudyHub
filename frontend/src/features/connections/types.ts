@@ -1,5 +1,11 @@
 /** How the signed-in user relates to another user. */
-export type ConnectionState = 'none' | 'pending_sent' | 'pending_received' | 'connected' | 'blocked'
+export type ConnectionState = 'none' | 'pending_sent' | 'pending_received' | 'connected' | 'blocked' | 'self'
+
+/** GET /student/connections/status/<id>. `request_id` comes with the pending states. */
+export interface UserRelationship {
+  state: ConnectionState
+  request_id?: number
+}
 
 /** The few user fields every connection list returns (routes/student/connections/crud.py). */
 export interface ConnectionUser {

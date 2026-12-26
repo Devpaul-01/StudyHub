@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 import { renderWithProviders } from '@/test/render'
 import { API, server } from '@/test/server'
 import type { NotificationItem } from '../types'
@@ -150,6 +150,10 @@ describe('NotificationsPage', () => {
 })
 
 describe('NotificationSettingsPage', () => {
+  beforeEach(() => {
+    server.use(http.get(`${API}/student/profile/notifications/settings`, () => HttpResponse.json({ status: 'success', data: { enable_notification: true, enable_notification_sound: false } })))
+  })
+
   it('shows the current settings and saves a change', async () => {
     serve()
     let body: unknown
