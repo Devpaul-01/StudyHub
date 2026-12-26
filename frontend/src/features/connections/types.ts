@@ -1,7 +1,7 @@
 /** How the signed-in user relates to another user. */
 export type ConnectionState = 'none' | 'pending_sent' | 'pending_received' | 'connected' | 'blocked' | 'self'
 
-/** GET /student/connections/status/<id>. `request_id` comes with the pending states. */
+/** One entry of POST /student/connections/status. `request_id` comes with the pending states. */
 export interface UserRelationship {
   state: ConnectionState
   request_id?: number

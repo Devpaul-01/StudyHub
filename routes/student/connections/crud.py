@@ -1200,26 +1200,18 @@ def _relationships(me_id, other_ids):
     return {other: _relationship(me_id, other, by_other.get(other)) for other in other_ids}
 
 
-@connections_crud_bp.route("/connections/status/<int:user_id>", methods=["GET"])
-@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=user_or_ip_key)
-@token_required
-def connection_status(current_user, user_id):
-    """The relationship with one user: none | pending_sent | pending_received | connected | blocked | self."""
-    try:
-        return jsonify({"status": "success", "data": _relationships(current_user.id, [user_id])[user_id]})
-    except Exception:
-        current_app.logger.error("Connection status error", exc_info=True)
-        return error_response("Failed to get connection status", 500)
-
-
 @connections_crud_bp.route("/connections/status", methods=["POST"])
 @limiter.limit(RateLimitTier.BURST_OK, key_func=user_or_ip_key)
 @token_required
 def connection_status_batch(current_user):
     """
-    The same for up to 100 users at once, so a list of people costs one request.
+    Your relationship with up to 100 users at once, so a screen full of people costs one request:
+    none | pending_sent | pending_received | connected | blocked | self.
 
     Body: { "user_ids": [1, 2] }  ->  data: { "statuses": { "1": {...}, "2": {...} } }
+
+    (A single-user GET was removed earlier for having no consumer, audit CON-24; this batch form is
+    what ConnectButton calls, one user or many.)
     """
     try:
         ids = (request.get_json(silent=True) or {}).get("user_ids")

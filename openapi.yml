@@ -2371,32 +2371,11 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
 
-  /student/connections/status/{user_id}:
-    get:
-      tags: [Connections]
-      summary: Your relationship with one user
-      description: A block is reported only to the person who made it; the other side reads none.
-      parameters:
-        - { name: user_id, in: path, required: true, schema: { type: integer } }
-      responses:
-        '200':
-          description: OK.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  status: { type: string, enum: [success] }
-                  data:
-                    type: object
-                    properties:
-                      state: { type: string, enum: [none, pending_sent, pending_received, connected, blocked, self] }
-                      request_id: { type: integer, description: Present for pending requests. }
-
   /student/connections/status:
     post:
       tags: [Connections]
       summary: Your relationship with up to 100 users
+      description: A block is reported only to the person who made it; the other side reads none.
       requestBody:
         required: true
         content:
