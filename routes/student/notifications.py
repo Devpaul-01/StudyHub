@@ -368,6 +368,23 @@ def delete_all_notifications(current_user):
 # NOTIFICATION SETTINGS
 # ============================================================================
 
+_LIVE_SETTINGS = ("enable_notification", "enable_notification_sound")
+
+
+@notifications_bp.route("/profile/notifications/settings", methods=["GET"])
+@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=user_or_ip_key)
+@token_required
+def get_notification_settings(current_user):
+    """
+    The two notification settings that exist, and nothing else.
+
+    An earlier GET here was removed (audit NOTIF-20) because it advertised category and email
+    settings that were never implemented. This one returns only the live settings, so a settings
+    screen does not have to load a page of notifications just to read two switches.
+    """
+    stored = current_user.notification_settings or {}
+    return jsonify({"status": "success", "data": {name: stored.get(name, True) for name in _LIVE_SETTINGS}})
+
 @notifications_bp.route("/profile/notifications/settings", methods=["POST"])
 @limiter.limit(RateLimitTier.WRITE_HEAVY, key_func=user_or_ip_key)
 @token_required
@@ -384,9 +401,6 @@ def update_notification_settings(current_user):
     or a second tab used to flip the setting back (audit NOTIF-19). The row is
     locked so concurrent updates of different keys cannot overwrite each other.
 
-    (GET /profile/notifications/settings was removed: nothing called it, and it
-    advertised category/email settings that were never implemented - audit
-    NOTIF-20. GET /all still returns the two live settings.)
     """
     try:
         data = request.get_json(silent=True) or {}
@@ -397,7 +411,7 @@ def update_notification_settings(current_user):
         if not setting_name:
             return error_response("Setting name is required")
 
-        valid_settings = ["enable_notification", "enable_notification_sound"]
+        valid_settings = list(_LIVE_SETTINGS)
         if setting_name not in valid_settings:
             return error_response(f"Invalid setting name. Must be one of: {', '.join(valid_settings)}")
 

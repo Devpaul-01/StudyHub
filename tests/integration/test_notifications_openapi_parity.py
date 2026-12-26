@@ -36,7 +36,3 @@ def test_no_documented_notification_route_is_missing_from_the_code(app, spec):
     real = _flask_routes(app)
     stale = [p for p in spec if p.startswith(PREFIX) and p not in real]
     assert not stale, f"documented but not implemented: {stale}"
-
-
-def test_the_removed_get_settings_endpoint_is_not_documented(spec):
-    assert "get" not in spec[f"{PREFIX}/settings"]

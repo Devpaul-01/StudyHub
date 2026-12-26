@@ -1159,6 +1159,95 @@ def unseen_received_count(current_user):
         return error_response("Failed to get unseen received connections count", 500)
 
 
+# ============================================================================
+# LIGHTWEIGHT LOOKUPS: relationship status and request counts
+# ============================================================================
+
+MAX_STATUS_BATCH = 100
+
+
+def _relationship(me_id, other_id, row):
+    """
+    What `me` is to `other`, from the pair's row (or None).
+
+    A block is reported only to the person who did the blocking. The other side reads "none", the
+    same as a stranger, so this route cannot be used to find out who has blocked you.
+    """
+    if other_id == me_id:
+        return {"state": "self"}
+    if row is None:
+        return {"state": "none"}
+    if row.status == "accepted":
+        return {"state": "connected"}
+    if row.status == "pending":
+        if row.requester_id == me_id:
+            return {"state": "pending_sent", "request_id": row.id}
+        return {"state": "pending_received", "request_id": row.id}
+    if row.status == "blocked" and row.blocked_by_id == me_id:
+        return {"state": "blocked"}
+    return {"state": "none"}
+
+
+def _relationships(me_id, other_ids):
+    """{other_id: relationship} with one query, whatever the number of ids."""
+    rows = Connection.query.filter(
+        or_(
+            and_(Connection.requester_id == me_id, Connection.receiver_id.in_(other_ids)),
+            and_(Connection.receiver_id == me_id, Connection.requester_id.in_(other_ids)),
+        )
+    ).all()
+    by_other = {(r.receiver_id if r.requester_id == me_id else r.requester_id): r for r in rows}
+    return {other: _relationship(me_id, other, by_other.get(other)) for other in other_ids}
+
+
+@connections_crud_bp.route("/connections/status/<int:user_id>", methods=["GET"])
+@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=user_or_ip_key)
+@token_required
+def connection_status(current_user, user_id):
+    """The relationship with one user: none | pending_sent | pending_received | connected | blocked | self."""
+    try:
+        return jsonify({"status": "success", "data": _relationships(current_user.id, [user_id])[user_id]})
+    except Exception:
+        current_app.logger.error("Connection status error", exc_info=True)
+        return error_response("Failed to get connection status", 500)
+
+
+@connections_crud_bp.route("/connections/status", methods=["POST"])
+@limiter.limit(RateLimitTier.BURST_OK, key_func=user_or_ip_key)
+@token_required
+def connection_status_batch(current_user):
+    """
+    The same for up to 100 users at once, so a list of people costs one request.
+
+    Body: { "user_ids": [1, 2] }  ->  data: { "statuses": { "1": {...}, "2": {...} } }
+    """
+    try:
+        ids = (request.get_json(silent=True) or {}).get("user_ids")
+        if not isinstance(ids, list) or not ids or not all(isinstance(i, int) and not isinstance(i, bool) and i > 0 for i in ids):
+            return error_response("user_ids must be a non-empty list of positive integers", 400)
+        ids = list(dict.fromkeys(ids))
+        if len(ids) > MAX_STATUS_BATCH:
+            return error_response(f"Ask for at most {MAX_STATUS_BATCH} users at once", 400)
+        statuses = _relationships(current_user.id, ids)
+        return jsonify({"status": "success", "data": {"statuses": {str(k): v for k, v in statuses.items()}}})
+    except Exception:
+        current_app.logger.error("Connection status batch error", exc_info=True)
+        return error_response("Failed to get connection statuses", 500)
+
+
+@connections_crud_bp.route("/connections/requests/received/count", methods=["GET"])
+@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=user_or_ip_key)
+@token_required
+def received_requests_count(current_user):
+    """How many requests are waiting for your answer (`pending`), and how many of those are new (`unseen`)."""
+    try:
+        pending = Connection.query.filter(Connection.receiver_id == current_user.id, Connection.status == "pending").count()
+        return jsonify({"status": "success", "data": {"pending": pending, "unseen": _unseen_received_query(current_user.id).count()}})
+    except Exception:
+        current_app.logger.error("Received requests count error", exc_info=True)
+        return error_response("Failed to count requests", 500)
+
+
 @connections_crud_bp.route("/connections/unseen/sent", methods=["GET"])
 @limiter.limit(RateLimitTier.BURST_OK, key_func=user_or_ip_key)
 @token_required

@@ -251,12 +251,20 @@ class TestDeleteAllNotifications:
 # ============================================================================
 
 class TestNotificationSettings:
-    def test_get_settings_endpoint_was_removed(self, client, make_user, auth_headers):
-        """Nothing called it and it advertised unimplemented options (NOTIF-20).
-        The two live settings come back from GET /all."""
+    def test_get_returns_only_the_two_live_settings(self, client, db_session, make_user, auth_headers):
+        """NOTIF-20 removed a GET that advertised options which were never built; this one must not."""
         user = make_user(status="approved")
         resp = client.get("/student/profile/notifications/settings", headers=auth_headers(user))
-        assert resp.status_code == 405
+        assert resp.status_code == 200
+        assert resp.get_json()["data"] == {"enable_notification": True, "enable_notification_sound": True}
+
+        user.notification_settings = {"enable_notification": False, "email_frequency": "daily"}
+        db_session.commit()
+        data = client.get("/student/profile/notifications/settings", headers=auth_headers(user)).get_json()["data"]
+        assert data == {"enable_notification": False, "enable_notification_sound": True}
+
+    def test_get_settings_needs_a_signed_in_user(self, client):
+        assert client.get("/student/profile/notifications/settings").status_code == 401
 
     def test_all_returns_the_two_live_settings(self, client, make_user, auth_headers):
         user = make_user(status="approved")

@@ -2371,6 +2371,82 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
 
+  /student/connections/status/{user_id}:
+    get:
+      tags: [Connections]
+      summary: Your relationship with one user
+      description: A block is reported only to the person who made it; the other side reads none.
+      parameters:
+        - { name: user_id, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, enum: [success] }
+                  data:
+                    type: object
+                    properties:
+                      state: { type: string, enum: [none, pending_sent, pending_received, connected, blocked, self] }
+                      request_id: { type: integer, description: Present for pending requests. }
+
+  /student/connections/status:
+    post:
+      tags: [Connections]
+      summary: Your relationship with up to 100 users
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user_ids]
+              properties:
+                user_ids: { type: array, maxItems: 100, items: { type: integer } }
+      responses:
+        '200':
+          description: OK. data.statuses maps each user id to its relationship.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, enum: [success] }
+                  data:
+                    type: object
+                    properties:
+                      statuses:
+                        type: object
+                        additionalProperties:
+                          type: object
+                          properties:
+                            state: { type: string, enum: [none, pending_sent, pending_received, connected, blocked, self] }
+                            request_id: { type: integer, description: Present for pending requests. }
+        '400':
+          description: user_ids missing, malformed or too long.
+
+  /student/connections/requests/received/count:
+    get:
+      tags: [Connections]
+      summary: Count requests waiting for your answer
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, enum: [success] }
+                  data:
+                    type: object
+                    properties:
+                      pending: { type: integer }
+                      unseen: { type: integer }
+
   /student/connections/requests/received:
     get:
       tags: [Connections]
@@ -6452,6 +6528,23 @@ paths:
                   data: { type: object, properties: { deleted_count: { type: integer } } }
 
   /student/profile/notifications/settings:
+    get:
+      tags: [Notifications]
+      summary: Read the two notification settings
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, enum: [success] }
+                  data:
+                    type: object
+                    properties:
+                      enable_notification: { type: boolean }
+                      enable_notification_sound: { type: boolean }
     post:
       tags: [Notifications]
       summary: Change a notification setting
