@@ -54,3 +54,10 @@
 - `GET /student/leaderboard/me`, `/rank-history` and the rising lists are cached for several minutes, so a new point total can take that long to show on the board.
 - Hex colours in level payloads (`color`) are ignored; the UI only uses design tokens.
 - `POST /student/leaderboard/snapshot` is staff-only and has no UI, as instructed.
+
+## Found by the end-to-end tests
+
+- Saving academic info or the study schedule needs an `OnboardingDetails` row. An account without one gets 400 "Academic profile not found". Every normal registration creates it.
+- "Started homework" activity is recorded when an assignment is created with `share_for_help`, not by the `start_working` quick action.
+- The chat route wraps the person's text as `**Question:** …` before sending it to the model.
+- After a client aborts a chat stream, the partial reply is saved only once the server next tries to write, so the client re-reads the conversation a few times after Stop.
