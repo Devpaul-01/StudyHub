@@ -37,7 +37,7 @@ Not in the table by design: `POST /student/leaderboard/snapshot` (staff-only), n
 - `npm run check` (typecheck, lint, 273 unit tests, build).
 - `npm run e2e`: 58 Playwright tests against the real backend on PostgreSQL and Redis, plus light and dark phone-layout checks (390 px) of the screens above. See `frontend/e2e/README.md`.
 - Backend: 970 unit and 1879 integration tests pass (63 skipped, including the concurrency tests that need `TEST_DATABASE_URL`).
-- `.github/workflows/frontend-tests.yml` runs the frontend check and the e2e suite. It was simulated locally with `CI=true`; check its first run on GitHub.
+- CI workflow: **not in the repo yet** (the push token could not create workflow files). Once `frontend-tests.yml` is added under `.github/workflows/`, it runs `npm run check` and the e2e suite. Simulated locally with `CI=true`: 63 of 63 passed.
 
 ## Not verified
 
