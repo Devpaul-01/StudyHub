@@ -34,16 +34,21 @@ Not in the table by design: `POST /student/leaderboard/snapshot` (staff-only), n
 
 ## Verified, and how
 
-- `npm run check` (typecheck, lint, 270 tests, build) passes on this branch.
-- Backend contracts were read from the code and, for every non-AI endpoint used by profile, settings, Learnora (conversations), progress and analytics, checked against a local backend on PostgreSQL with seeded data.
-- Behaviour (forms, optimistic switches, pagination, streaming, abort, retry, errors) is covered by Vitest tests against mocked responses shaped like the real ones.
-- Backend fixes carry their own pytest tests: 38 analytics and 115 homework/assignment tests pass.
+- `npm run check` (typecheck, lint, 273 unit tests, build).
+- `npm run e2e`: 58 Playwright tests against the real backend on PostgreSQL and Redis, plus light and dark phone-layout checks (390 px) of the screens above. See `frontend/e2e/README.md`.
+- Backend: 970 unit and 1879 integration tests pass (63 skipped, including the concurrency tests that need `TEST_DATABASE_URL`).
+- `.github/workflows/frontend-tests.yml` runs the frontend check and the e2e suite. It was simulated locally with `CI=true`; check its first run on GitHub.
 
 ## Not verified
 
-- **Light and dark mode and 390 px layouts were not looked at in a browser.** No browser was available. Everything uses tokens and responsive utilities, with tables inside `overflow-x-auto`, but nobody has seen the pages rendered.
-- **Learnora streaming against a real model.** No provider key is configured locally; the stream is covered by mocked SSE only. Locally the chat answers `503 provider_unavailable`, which the UI handles.
-- **Avatar upload to real storage** (Cloudinary is not configured locally).
-- **Realtime pieces**: the Activity lists poll every 30 s; no socket event exists for them in the contract.
-- **ConnectButton and MessageButton** (Agent B) are picked up automatically if their `public.ts` exists; until then the profile shows plain links. Not tested with the real widgets.
-- Cross-feature checks from the "whole app" checklist (merged branches, deployed preview, CSP, screen reader pass) are outside this branch.
+- **A real AI model and real Cloudinary.** The e2e suite uses local stand-ins for both.
+- **Desktop layouts** were exercised by the e2e tests but not reviewed visually. No screen-reader pass was done.
+- **ConnectButton and MessageButton** (Agent B) are picked up automatically if their `public.ts` exists. Not tested with the real widgets.
+- **One intermittent backend test:** `test_one_students_ai_usage_does_not_throttle_another_student` failed once in a full integration run on this branch and passed in the next. The cause was not found.
+- Cross-feature checks from the "whole app" checklist need the merged branches.
+
+## Shared files changed (for the merge)
+
+`components/ui/tabs.tsx` (selected tab scrolls into view), `layouts/app-shell.tsx` (full-bleed pages reach the bottom bar), `test/setup.ts` (jsdom stubs), `package.json` and lockfile (`@playwright/test`), `tsconfig.json`, `.gitignore`.
+
+`tests/integration/test_profile_view.py` was overwritten in an early commit on this branch and later restored. Keep the final version, which matches the base branch.
