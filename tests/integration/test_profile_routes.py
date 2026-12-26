@@ -1002,6 +1002,7 @@ class TestMyProfileData:
         assert set(data) == {
             "id", "name", "username", "bio", "avatar", "department", "class_level",
             "reputation", "reputation_level", "login_streak", "stats", "skills", "learning_goals",
+            "connection_settings",  # the settings page shows the connection-sound toggle
         }
         assert set(data["stats"]) == {"total_posts", "total_helpful", "connections_count"}
 
