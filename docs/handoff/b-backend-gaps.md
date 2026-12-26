@@ -1,62 +1,27 @@
 # Agent B backend gaps
 
-Things the Collaboration & Messaging screens need that the backend does not provide. Each entry
-says what was expected, what ships instead, and which screen is affected.
+All gaps recorded earlier are closed. Kept as a record of what changed and what to know when
+deploying.
 
-## 1. No per-user connection status
+| # | Gap | Resolution |
+|---|---|---|
+| 1 | No per-user connection status | `POST /student/connections/status` (up to 100 ids). `ConnectButton` batches every button on screen into one request. A block is reported only to the person who made it. No single-user `GET`: it was removed earlier for having no consumer (audit CON-24). |
+| 2 | Badge showed "unseen", not "pending" | `GET /student/connections/requests/received/count` returns `pending` and `unseen`. The badge shows `pending`. |
+| 3 | One push token per user | `push_tokens` table, one row per device (10 per account). `GET /profile/fcm-tokens`, `DELETE /profile/fcm-token/<id>` (one) and `DELETE /profile/fcm-token` (all). Pushes go to every device. |
+| 4 | No `GET` for notification settings | `GET /profile/notifications/settings` is back and returns only the two live settings. The version removed under audit NOTIF-20 advertised options that never existed. |
+| 5 | "Presence is not pushed" | **This entry was wrong.** The server already emits `user_status_changed` on connect and disconnect; the frontend did not listen. It does now, and a backend test pins the event down. |
 
-- **Needed by:** `ConnectButton({ userId })` (`features/connections/public.ts`), embedded on post
-  cards (Agent A) and profiles (Agent C).
-- **Expected:** `GET /student/connections/status/<user_id>` returning
-  `{ state: "none" | "pending_sent" | "pending_received" | "connected" | "blocked", request_id? }`,
-  or a batch form `POST /student/connections/status` with `{ user_ids: [...] }`.
-- **What ships instead:** the button derives its state from four existing list routes
-  (`connections/list`, `requests/received`, `requests/sent`, `blocked/list`), cached once and
-  shared by every button on screen. Two costs: the payloads are heavy (health scores, onboarding
-  previews) for what is a one-word answer, and each route caps a page at 200 rows, so a user
-  beyond that reads as "none" until the server resolves the duplicate on send
-  (`send_connection_request` is idempotent and answers `already_connected` / `pending`).
-- **Related:** post payloads already carry `connection_status` for the author
-  (`routes/student/posts/crud.py`), so the data exists server-side; a lightweight status route would
-  also let cards skip the four lists.
+## Deploying
 
-## 2. "Pending received requests" badge is really "unseen"
+- **Run migration `d4e8a1c7f203`.** It copies each `users.fcm_token` into `push_tokens`, then
+  **drops the column**, so back the database up first. Old code cannot run against the new schema
+  and new code needs it, so deploy the two together.
+- The migration was exercised up and down on SQLite, **not on PostgreSQL**.
+- Downgrading keeps only each user's newest device.
 
-- **Needed by:** the Connections nav badge ("pending received requests").
-- **What exists:** `GET /student/connections/unseen/received` counts pending requests the receiver
-  has not yet seen; it clears when `POST /student/connections/mark-received-seen` is called.
-  There is no cheap count of *all* pending received requests (`requests/received` returns full rows).
-- **What ships instead:** the badge uses the unseen count, which matches the backend's own intent
-  (its docstring calls it the badge source). A request stays pending after it is seen, so the badge
-  clears when the Requests tab is opened and the request remains in the list.
-- **Ask:** confirm unseen is the intended badge. If the product wants "all pending", add
-  `GET /student/connections/requests/received/count`.
+## Behaviour to know
 
-## 3. Push notifications: one FCM token per user
-
-- **Needed by:** the push opt-in (`features/notifications`, `public/firebase-messaging-sw.js`).
-- **What exists:** `POST/DELETE /student/profile/fcm-token` stores a single `User.fcm_token`, and
-  saving a token clears it from any other account. There is no route to read whether this device is
-  registered.
-- **Effect:** turning push on from a second device silently moves pushes to that device, and turning
-  it off on one device turns it off everywhere. The UI remembers "on" per person per browser in
-  `localStorage` because it cannot ask the server.
-- **Ask:** a per-device token table (`user_id`, `token`, `created_at`) with `GET` to list this user's
-  devices, and `DELETE` taking the token to remove only that one.
-
-## 4. No GET for notification settings
-
-- **What exists:** `GET /student/profile/notifications/settings` was removed (audit NOTIF-20); the two
-  live settings (`enable_notification`, `enable_notification_sound`) come back on `GET .../all`.
-- **What ships instead:** the settings page asks `.../all?limit=1` and reads the two flags.
-- **Ask:** none required; a dedicated `GET` would save fetching a row.
-
-## 5. Presence is not pushed
-
-- **Needed by:** the online dot in the inbox and conversation header.
-- **What exists:** `partner_online` on `GET /messages/conversations`, and the `get_online_status`
-  socket request, but no event when someone comes online or goes offline.
-- **What ships instead:** one `get_online_status` request per socket connection; dots refresh on
-  reconnect and when the conversation list is refetched. They can lag while the app stays open.
-- **Ask:** emit `user_online` / `user_offline` to a user's connections from `handle_connect` /
-  `handle_disconnect`.
+- Logout switches off push for the device named by `push_device_id`. Without one it switches off
+  every device of the account (the safe default for older clients).
+- If a push reaches some devices and fails on others it is not retried, so nobody receives it
+  twice. It is retried only when no device got it.

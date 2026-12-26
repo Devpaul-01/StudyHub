@@ -1,7 +1,7 @@
 # Agent B status: Collaboration & Messaging
 
-Branch: `feat/studyhub-agent-b-collaboration`. Everything below is pushed there. `npm run check`
-passes (28 test files, 340 tests, typecheck, lint, build).
+Branch: `feat/studyhub-agent-b-collaboration`. Everything below is pushed there. The backend gaps
+have since been closed (see `b-backend-gaps.md`), which includes a database migration.
 
 ## Built
 
