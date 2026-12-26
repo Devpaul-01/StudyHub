@@ -1164,6 +1164,17 @@ paths:
         Disconnects any live WebSocket session, revokes the entire refresh-token family, and
         clears all three auth cookies. Each step is best-effort — a failure in one never blocks
         the others. BURST_OK rate tier, per IP.
+
+        Push notifications are switched off for the device named by `push_device_id`; without
+        it they are switched off on every device of the account.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                push_device_id: { type: integer }
       responses:
         '200':
           description: Logged out.
@@ -1668,11 +1679,11 @@ paths:
   /student/profile/fcm-token:
     post:
       tags: [Profile]
-      summary: Register this device's push-notification (FCM) token
+      summary: Register this device for push notifications
       description: >
-        One token per account, and a token belongs to one account - saving
-        it detaches it from any other account that held it. The token is
-        also cleared when the account logs out.
+        Each device has its own token (at most 10 per account; the least
+        recently used are dropped). A token belongs to one account: saving it
+        detaches it from any other account that held it.
       requestBody:
         required: true
         content:
@@ -1682,9 +1693,10 @@ paths:
               required: [token]
               properties:
                 token: { type: string, maxLength: 500 }
+                device_label: { type: string, maxLength: 100 }
       responses:
         '200':
-          description: Saved.
+          description: Saved. Keep device_id to recognise or switch off this device.
           content:
             application/json:
               schema:
@@ -1692,6 +1704,10 @@ paths:
                 properties:
                   status: { type: string, enum: [success] }
                   message: { type: string }
+                  data:
+                    type: object
+                    properties:
+                      device_id: { type: integer }
         '400':
           description: Token missing or longer than 500 characters.
           content:
@@ -1699,10 +1715,10 @@ paths:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
     delete:
       tags: [Profile]
-      summary: Clear this account's push-notification token
+      summary: Turn push notifications off on every device
       responses:
         '200':
-          description: Cleared.
+          description: All devices removed.
           content:
             application/json:
               schema:
@@ -1710,6 +1726,54 @@ paths:
                 properties:
                   status: { type: string, enum: [success] }
                   message: { type: string }
+
+  /student/profile/fcm-tokens:
+    get:
+      tags: [Profile]
+      summary: List the devices registered for push (tokens are never returned)
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, enum: [success] }
+                  data:
+                    type: object
+                    properties:
+                      devices:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            id: { type: integer }
+                            device_label: { type: string, nullable: true }
+                            created_at: { type: string, format: date-time, nullable: true }
+                            last_used_at: { type: string, format: date-time, nullable: true }
+
+  /student/profile/fcm-token/{device_id}:
+    delete:
+      tags: [Profile]
+      summary: Turn push notifications off on one device
+      parameters:
+        - { name: device_id, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200':
+          description: Device removed.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, enum: [success] }
+                  message: { type: string }
+        '404':
+          description: No such device on this account.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
 
   /student/profile/visibility-settings:
     get:
