@@ -1,10 +1,14 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { EventEmitter } from 'node:events'
 import { http, HttpResponse } from 'msw'
+import type { Socket } from 'socket.io-client'
 import { describe, expect, it } from 'vitest'
+import { RealtimeProvider } from '@/core/realtime/realtime'
 import { renderWithProviders } from '@/test/render'
 import { API, server } from '@/test/server'
 import type { ConnectionUser } from '../types'
+import { ConnectionsRealtime } from '../components/connections-realtime'
 import { ConnectionsPage } from './connections'
 
 const person = (id: number, extra: Partial<ConnectionUser> = {}): ConnectionUser => ({ id, username: `user${id}`, name: `User ${id}`, avatar: null, ...extra })
@@ -242,6 +246,27 @@ describe('ConnectionsPage: online now', () => {
     renderWithProviders(<ConnectionsPage />, { route: '/connections?tab=online' })
     expect(await screen.findByRole('link', { name: 'Ada Lovelace' })).toBeInTheDocument()
     expect(screen.getByText('Online')).toBeInTheDocument()
+  })
+
+  it('refreshes the list when someone comes online', async () => {
+    baseline()
+    let online: unknown[] = []
+    server.use(http.get(`${API}/student/connections/online`, () => page(online)))
+    const fake = new EventEmitter() as EventEmitter & { active: boolean; connect: () => void; disconnect: () => void }
+    Object.assign(fake, { active: true, connect: () => {}, disconnect: () => {} })
+    const factory = () => fake as unknown as Socket
+    renderWithProviders(
+      <RealtimeProvider factory={factory}>
+        <ConnectionsRealtime />
+        <ConnectionsPage />
+      </RealtimeProvider>,
+      { route: '/connections?tab=online' },
+    )
+    expect(await screen.findByText('Nobody is online right now')).toBeInTheDocument()
+
+    online = [{ id: 1, user: person(7, { name: 'Ada Lovelace', is_online: true }) }]
+    act(() => void fake.emit('user_status_changed', { user_id: 7, is_online: true }))
+    expect(await screen.findByRole('link', { name: 'Ada Lovelace' })).toBeInTheDocument()
   })
 
   it('shows an empty state when nobody is online', async () => {

@@ -267,6 +267,17 @@ describe('MessagesPage: live updates', () => {
     expect(screen.queryByText('message 1')).not.toBeInTheDocument()
   })
 
+  it('updates the online dot when a connection comes or goes', async () => {
+    const { server: fromServer } = setup({ conversations: [conv({ partner_online: false })] })
+    await screen.findByText('message 1')
+    expect(screen.queryByText('Online', { selector: 'p' })).not.toBeInTheDocument()
+
+    fromServer('user_status_changed', { user_id: 7, is_online: true })
+    expect(await screen.findByText('Online', { selector: 'p' })).toBeInTheDocument()
+    fromServer('user_status_changed', { user_id: 7, is_online: false })
+    await waitFor(() => expect(screen.queryByText('Online', { selector: 'p' })).not.toBeInTheDocument())
+  })
+
   it('refetches the conversation after a reconnect', async () => {
     const { w, connect, server: fromServer } = setup()
     await screen.findByText('message 1')

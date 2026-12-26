@@ -90,7 +90,10 @@ export function useMessagesRealtime() {
   useSocketEvent<{ user_id: number }>('typing_started', ({ user_id }) => setTyping(user_id, true))
   useSocketEvent<{ user_id: number }>('typing_stopped', ({ user_id }) => setTyping(user_id, false))
 
-  // Presence is not pushed, so ask once per connection instead of polling.
+  // Connections coming and going are pushed; who was already online is asked once per connection.
+  useSocketEvent<{ user_id: number; is_online: boolean }>('user_status_changed', ({ user_id, is_online }) => {
+    qc.setQueryData<ConversationsData>(conversationsKey(), (old) => (old ? setOnline(old, { [user_id]: is_online }) : old))
+  })
   useSocketEvent<{ statuses: Record<string, boolean> }>('online_statuses', ({ statuses }) => {
     qc.setQueryData<ConversationsData>(conversationsKey(), (old) => (old ? setOnline(old, statuses) : old))
   })
