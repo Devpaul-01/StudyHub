@@ -1,7 +1,7 @@
 import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 import { API, server } from '@/test/server'
 import { makeUser, renderWithProviders } from '@/test/render'
 import type { PublicProfile } from '../types'
@@ -31,6 +31,12 @@ const publicProfile = (over: Partial<PublicProfile> = {}): { data: PublicProfile
   },
 })
 
+/** ConnectButton (from the connections feature) asks for the relationship with the person shown. */
+const relationship = (state: string) =>
+  http.post(`${API}/student/connections/status`, () => HttpResponse.json({ status: 'success', data: { statuses: { '2': { state } } } }))
+
+beforeEach(() => server.use(relationship('none')))
+
 const renderProfile = (username = 'bob_math', user = makeUser()) =>
   renderWithProviders(<ProfilePage />, { route: `/u/${username}`, path: '/u/:username', user })
 
@@ -47,7 +53,8 @@ describe('ProfilePage', () => {
     expect(screen.getByText('First Post')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /Eigenvalues explained/ })).toHaveAttribute('href', '/posts/11')
     expect(screen.getByRole('link', { name: 'Calc II finals' })).toHaveAttribute('href', '/threads/5')
-    // someone else's profile has no edit or pin controls, and links to messaging until Agent B's widget exists
+    // someone else's profile has no edit or pin controls, only connect and message
+    expect(await screen.findByRole('button', { name: /connect/i })).toBeInTheDocument()
     expect(screen.queryByRole('link', { name: /edit profile/i })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /pin/i })).not.toBeInTheDocument()
     expect(screen.getByRole('link', { name: /message/i })).toHaveAttribute('href', '/messages/2')

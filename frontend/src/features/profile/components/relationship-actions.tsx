@@ -1,31 +1,12 @@
-import { Link } from 'react-router'
-import { MessageSquare, Users } from 'lucide-react'
-import { paths } from '@/app/paths'
-import { Button } from '@/components/ui/button'
-import { ConnectButtonWidget, MessageButtonWidget } from './optional-widgets'
+import { ConnectButton } from '@/features/connections/public'
+import { MessageButton } from '@/features/messages/public'
 
-/** Connect and message actions for someone else's profile. Uses Agent B's widgets once they exist. */
+/** Connect and message actions for someone else's profile. Each widget works out its own state. */
 export function RelationshipActions({ userId }: { userId: number }) {
   return (
     <>
-      {ConnectButtonWidget ? (
-        <ConnectButtonWidget userId={userId} />
-      ) : (
-        <Button asChild variant="secondary">
-          <Link to={paths.connections}>
-            <Users aria-hidden="true" /> Connections
-          </Link>
-        </Button>
-      )}
-      {MessageButtonWidget ? (
-        <MessageButtonWidget userId={userId} />
-      ) : (
-        <Button asChild variant="secondary">
-          <Link to={paths.conversation(userId)}>
-            <MessageSquare aria-hidden="true" /> Message
-          </Link>
-        </Button>
-      )}
+      <ConnectButton userId={userId} size="md" />
+      <MessageButton userId={userId} size="md" />
     </>
   )
 }
