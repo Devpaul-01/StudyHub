@@ -7,7 +7,7 @@
 | Change password | No endpoint (only forgot/reset by email token) | No control. Settings has no "Security" section. |
 | Change email | No endpoint | No control. |
 | Delete account | No endpoint | No control. |
-| Notification settings | `POST /student/notifications/settings` is write-only; only two values come back, on `GET /student/notifications/all` | Not built by Agent C. It belongs to the notifications settings screen (Agent B). A write-only form cannot show current values. |
+| Notification settings | Read and write exist: `GET`/`POST /student/profile/notifications/settings` (the `GET` was added by Agent B) | Shown on Agent B’s notification settings screen, not on Agent C’s settings page. |
 
 ## Backend changes made on this branch (additive, tested)
 
