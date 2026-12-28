@@ -62,6 +62,8 @@ def main() -> None:
         alice = person("alice_codes", "Alice Johnson", "Computer Science", "300 Level", 120, "Learner")
         bob = person("bob_math", "Bob Smith", "Mathematics", "200 Level", 40, "Newbie")
         carol = person("carol_chem", "Carol Davis", "Chemistry", "100 Level", 10, "Newbie")
+        dana = person("dana_admin", "Dana Admin", "Computer Science", "400 Level", 0, "Newbie")
+        dana.role = "admin"
         db.session.add(Connection(requester_id=alice.id, receiver_id=bob.id, status="accepted", responded_at=now))
         db.session.commit()
 
