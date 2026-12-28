@@ -3,7 +3,7 @@ StudyHub - User Profile Management
 Handles profile viewing, editing, stats, badges, and customization
 """
 
-from flask import Blueprint, request, jsonify, current_app, render_template
+from flask import Blueprint, request, jsonify, current_app
 from werkzeug.utils import secure_filename
 from sqlalchemy import func, or_, and_
 import datetime
@@ -664,17 +664,6 @@ def clear_fcm_tokens(current_user):
 # OWN PROFILE PAGE
 # ============================================================================
 
-@profile_bp.route("/profile/me", methods=["GET"])
-def own_profile_page():
-    """Serve the app shell opened on the profile tab.
-
-    Batch 1 fix: "profile/profile.html" doesn't exist under templates/.
-    post/feed2.html is the single-page app shell used for every other page
-    (see /profile/homepage below); static/js/feed/feed.init.js checks for
-    this exact path and opens straight to the profile tab. The profile data
-    itself comes from GET /profile/me/data.
-    """
-    return render_template("post/feed2.html")
 
 
 # ============================================================================
@@ -750,34 +739,6 @@ def get_visibility_settings(current_user):
 # VIEW ANOTHER USER'S PROFILE
 # ============================================================================
 
-@profile_bp.route("/profile/view/<username>", methods=["GET"])
-def view_profile_page(username):
-    """
-    Batch 4: standalone public-profile PAGE.
-
-    GET /profile/<username> below is an existing, working JSON API route
-    (not a page — it has no render_template call) that this project's own
-    frontend already tries to navigate to for viewing another user's
-    profile — see viewProfile() in static/js/feed/feed.utils.js, which
-    sends the browser to /profile/<username> on a username click. That
-    always 404'd for two separate reasons: it's missing the /student
-    blueprint prefix this whole app is registered under, AND even with
-    the correct prefix it would have hit this JSON API, returning raw
-    data instead of a page.
-
-    This route exists at a different path (/profile/view/<username>,
-    not /profile/<username>) specifically so it doesn't collide with or
-    change the existing JSON API's contract — anything else already
-    calling GET /student/profile/<username> expecting JSON keeps working
-    exactly as before. The page itself fetches that same JSON API via
-    the browser's own request (see static/js/profile-view/
-    profile-view.api.js), the same way search.html fetches search data.
-
-    The shell contains no user data, so it is served without a token: a
-    logged-out visitor gets the page, whose first API call returns 401 and
-    sends them to the login screen (core/api.js) instead of showing raw JSON.
-    """
-    return render_template("profile-view.html")
 
 
 def _connection_status(viewer, other):
@@ -1379,7 +1340,3 @@ def get_popular_skills(current_user):
 # ============================================================================
 # HOMEPAGE
 # ============================================================================
-
-@profile_bp.route("/profile/homepage", methods=["GET"])
-def homepage():
-    return render_template("post/feed2.html")

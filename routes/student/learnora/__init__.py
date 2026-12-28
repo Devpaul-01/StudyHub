@@ -49,7 +49,7 @@ from werkzeug.utils import secure_filename
 from werkzeug.datastructures import FileStorage
 
 from flask import (
-    request, render_template, jsonify, Response,
+    request, jsonify, Response,
     stream_with_context, current_app, Blueprint, abort,
 )
 
@@ -738,10 +738,6 @@ def _persist_assistant_turn(
 # MAIN CHAT
 # -----------------------------------------------------------
 
-@learnora_bp.route("/", methods=["GET"])
-@token_required
-def learnora_page(current_user):
-    return render_template('learnora/learnora.html')
 
 
 @learnora_bp.route("/api/chat", methods=["POST"])

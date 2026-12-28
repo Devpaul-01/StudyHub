@@ -17,7 +17,7 @@ page) is gone. Full member lists are available via the existing
 GET /threads/<id>/members endpoint.
 """
 
-from flask import Blueprint, request, jsonify, current_app, render_template
+from flask import Blueprint, request, jsonify, current_app
 from sqlalchemy import or_, and_, func, desc
 import datetime
 
@@ -58,10 +58,6 @@ search_bp = Blueprint("student_search", __name__)
 # Batch 1 found and removed. Making this page base.html's first child
 # template fixes that orphan as a side effect, rather than needing a
 # second, separate fix for it.
-@search_bp.route("/search", methods=["GET"])
-@token_required
-def search_page(current_user):
-    return render_template("search.html")
 
 
 # ============================================================================

@@ -123,23 +123,6 @@ class TestGetCurrentUserShort:
 # GET /features, GET/POST /demo  (template rendering, no auth)
 # ============================================================================
 
-class TestStaticPages:
-    def test_features_page_renders(self, client):
-        resp = client.get("/student/features")
-
-        assert resp.status_code == 200
-
-    def test_demo_page_renders_get(self, client):
-        resp = client.get("/student/demo")
-
-        assert resp.status_code == 200
-
-    def test_demo_page_renders_post(self, client):
-        resp = client.post("/student/demo")
-
-        assert resp.status_code == 200
-
-
 # ============================================================================
 # POST /validate-user
 # ============================================================================
@@ -205,11 +188,6 @@ class TestValidateUser:
 # ============================================================================
 
 class TestVerifyEmail:
-    def test_get_renders_page(self, client):
-        resp = client.get("/student/verify-email/some-token")
-
-        assert resp.status_code == 200
-
     def test_post_invalid_token_rejected(self, client):
         resp = client.post("/student/verify-email/not-a-real-token")
 

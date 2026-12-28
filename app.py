@@ -18,7 +18,7 @@ loaded = load_dotenv()
 import random
 import json
 
-from flask import Flask, Response, render_template, request, jsonify, send_from_directory
+from flask import Flask, Response, request, jsonify, send_from_directory
 from flask_cors import CORS
 from flask_migrate import Migrate
 from sqlalchemy import text
@@ -471,40 +471,6 @@ def create_app(config_class=None):
     # Routes
     # ========================================================================
     
-    @app.route("/")
-    def home():
-        """Landing page"""
-        return render_template("index.html")
-
-    # Batch 5: Firebase's service worker must be served from the site
-    # root (or carry a Service-Worker-Allowed header) to be allowed to
-    # control pages outside its own directory — a worker served from the
-    # default /static/... path would only ever have scope over
-    # /static/*, which is useless for showing notifications while the
-    # user is on any other page. Flask's default static handler can't
-    # serve a file at the bare root path, so this is a small dedicated
-    # route rather than a change to the app's static folder config.
-    @app.route("/firebase-messaging-sw.js")
-    def firebase_messaging_sw():
-        # The config comes from the environment (services/push_config.py); when
-        # push is not configured there is nothing to register, so 404.
-        from services import push_config
-        config = push_config.web_push_config()
-        if config is None:
-            return ("", 404)
-        with open(os.path.join(app.static_folder, "firebase-messaging-sw.js"), encoding="utf-8") as f:
-            source = push_config.render_service_worker(f.read(), config)
-        response = Response(source, mimetype="application/javascript")
-        # The browser re-checks the worker file on every page load anyway; make
-        # sure no intermediary serves a stale copy after a config change.
-        response.headers["Cache-Control"] = "no-cache"
-        return response
-
-    @app.context_processor
-    def inject_push_config():
-        from services import push_config
-        return {"push_web_config": push_config.web_push_config()}
-
     @app.route("/api/track-visit", methods=["POST"])
     @limiter.limit(RateLimitTier.BURST_OK, key_func=ip_key)
     def track_visit():

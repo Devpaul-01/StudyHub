@@ -68,7 +68,7 @@ def _safe_link(link: str | None) -> str | None:
     Notification links are rendered into the page and navigated to on click, so
     anything else (absolute URLs, protocol-relative "//host", "javascript:",
     backslash tricks, control characters) is dropped rather than stored
-    (audit NOTIF-01). static/js/notification/notification.utils.js applies the
+    (audit NOTIF-01). The React app applies the
     same rules on the client.
     """
     if link is None:

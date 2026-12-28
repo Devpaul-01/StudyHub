@@ -59,10 +59,3 @@ def test_configured_gateway_response_has_every_key_the_card_reads(
 
     assert CONFIGURED_KEYS <= set(data)
     assert data["text_model_fallback_count"] == 1
-
-
-def test_card_reads_only_keys_the_backend_returns():
-    source = ADMIN_JS.read_text()
-    body = source[source.index("async function loadProviders"):source.index("// ── Reconciliation")]
-    used = set(re.findall(r"\bd\.([a-z_]+)", body))
-    assert used <= CONFIGURED_KEYS, f"card reads fields the API does not return: {used - CONFIGURED_KEYS}"

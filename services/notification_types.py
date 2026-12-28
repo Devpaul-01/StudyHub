@@ -10,7 +10,7 @@ help_*), and @mentions in threads showed under "Threads" but not "Mentions".
 Rules enforced by tests/unit/test_notification_types.py:
 - every type any producer emits is registered here
 - every chip has at least one producing type
-- static/js/notification/notification.constants.js lists exactly these chips
+- frontend/src/features/notifications/types.ts lists exactly these chips
 """
 
 # (chip value, chip label, notification types shown under that chip).

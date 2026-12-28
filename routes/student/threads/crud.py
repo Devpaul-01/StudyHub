@@ -10,7 +10,7 @@ See routes/student/threads/__init__.py for the sub-blueprint aggregation
 that re-exposes all routes under the same paths as before.
 """
 
-from flask import Blueprint, request, jsonify, current_app, render_template
+from flask import Blueprint, request, jsonify, current_app
 from sqlalchemy import or_, and_, func, desc, case
 import datetime
 import mimetypes
@@ -47,10 +47,6 @@ import re as _re
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 threads_crud_bp = Blueprint("threads_crud", __name__)
-@threads_crud_bp.route("/", methods=["GET"])
-@token_required
-def threads_page(current_user):
-    return render_template('threads/threads.html')
 
 
 # ============================================================================

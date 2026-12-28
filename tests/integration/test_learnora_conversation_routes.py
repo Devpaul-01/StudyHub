@@ -51,20 +51,6 @@ def _conversation(db_session, user, **overrides):
 # GET /learnora/
 # ============================================================================
 
-class TestLearnoraPage:
-    def test_requires_auth(self, client):
-        resp = client.get("/student/learnora/")
-
-        assert resp.status_code == 401
-
-    def test_renders_for_authenticated_user(self, client, make_user, auth_headers):
-        user = make_user()
-
-        resp = client.get("/student/learnora/", headers=auth_headers(user))
-
-        assert resp.status_code == 200
-
-
 # ============================================================================
 # POST /learnora/api/conversation/new
 # ============================================================================

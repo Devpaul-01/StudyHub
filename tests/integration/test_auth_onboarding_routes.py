@@ -57,11 +57,6 @@ def _registering(make_user, email, status="pending_verification", **kw):
 # GET/POST /onboard/<email>
 # ============================================================================
 
-class TestOnboardGet:
-    def test_renders_onboard_page(self, client):
-        assert client.get("/student/onboard/someone@example.com").status_code == 200
-
-
 class TestOnboardPost:
     def test_requires_authorization(self, client, make_user):
         user = make_user(email="noauth@example.com", status="pending_onboarding")
@@ -198,28 +193,6 @@ class TestOnboardPost:
 # ============================================================================
 # GET/POST /complete-registration
 # ============================================================================
-
-class TestCompleteRegistrationGet:
-    def test_renders_blank_page_with_no_params(self, client):
-        assert client.get("/student/complete-registration").status_code == 200
-
-    def test_token_param_is_no_longer_special(self, client):
-        assert client.get("/student/complete-registration?token=garbage").status_code == 200
-
-    def test_onboarding_is_optional_so_pending_onboarding_shows_the_form(self, client, make_user):
-        user = _registering(make_user, "skip@example.com", status="pending_onboarding")
-        resp = client.get(f"/student/complete-registration?email={user.email}")
-        assert resp.status_code == 200
-
-    def test_approved_user_redirects_to_homepage(self, client, make_user):
-        user = make_user(email="done@example.com", status="approved")
-        resp = client.get(f"/student/complete-registration?email={user.email}")
-        assert resp.status_code == 302 and "/student/profile/homepage" in resp.headers["Location"]
-
-    def test_pending_verification_user_shows_form(self, client, make_user):
-        user = _registering(make_user, "pv@example.com")
-        assert client.get(f"/student/complete-registration?email={user.email}").status_code == 200
-
 
 def _complete(client, email, username="newuser", password="secret123", confirm=None, **extra):
     return client.post("/student/complete-registration", json={

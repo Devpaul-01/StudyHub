@@ -14,7 +14,6 @@ Environment variables (Firebase console -> Project settings):
 Server-side sending additionally needs FIREBASE_CREDENTIALS_PATH
 (see services/push_notifications.py).
 """
-import json
 import os
 
 _FIELDS = {
@@ -29,7 +28,7 @@ _REQUIRED = ("apiKey", "projectId", "messagingSenderId", "appId")
 _VAPID_ENV = "FIREBASE_VAPID_KEY"
 
 # Replaced with the JSON config when the service worker is served.
-SERVICE_WORKER_MARKER = "/*__FIREBASE_CONFIG__*/null"
+
 
 
 def web_push_config(env=None):
@@ -40,12 +39,3 @@ def web_push_config(env=None):
     if not vapid_key or any(not firebase[key] for key in _REQUIRED):
         return None
     return {"firebase": {k: v for k, v in firebase.items() if v}, "vapidKey": vapid_key}
-
-
-def render_service_worker(template_text: str, config) -> str:
-    """Insert the Firebase config into the service worker source."""
-    if SERVICE_WORKER_MARKER not in template_text:
-        raise ValueError("service worker template is missing its config marker")
-    # json.dumps output is valid JS; "</" is escaped so it can never end a <script>.
-    payload = json.dumps(config["firebase"]).replace("</", "<\\/")
-    return template_text.replace(SERVICE_WORKER_MARKER, payload)

@@ -247,8 +247,7 @@ class TestAdminTriggerReconciliation:
 
 
 # ============================================================================
-# Role matrix: who may open the page, which cards it shows, which endpoints
-# each role may call. One table so the gates cannot drift apart again (the
+# Role matrix: which endpoints each role may call. One table so the gates cannot drift apart again (the
 # page used to be admin/system while the moderation API was admin/moderator).
 # ============================================================================
 
@@ -256,33 +255,20 @@ class TestRoleMatrix:
     OPS = ("/admin/health", "/admin/scheduler", "/admin/ai-providers")
     MODERATION = ("/admin/moderation/reports",)
 
-    @pytest.mark.parametrize("role,page,ops,moderation", [
-        ("admin", 200, 200, 200),
-        ("system", 200, 200, 403),
-        ("moderator", 200, 403, 200),
-        ("student", 403, 403, 403),
+    @pytest.mark.parametrize("role,ops,moderation", [
+        ("admin", 200, 200),
+        ("system", 200, 403),
+        ("moderator", 403, 200),
+        ("student", 403, 403),
     ])
-    def test_role_matrix(self, client, make_user, auth_headers, role, page, ops, moderation):
+    def test_role_matrix(self, client, make_user, auth_headers, role, ops, moderation):
         user = make_user(role=role, status="approved")
         headers = auth_headers(user)
 
-        assert client.get("/admin", headers=headers).status_code == page
         for url in self.OPS:
             assert client.get(url, headers=headers).status_code == ops, url
         for url in self.MODERATION:
             assert client.get(url, headers=headers).status_code == moderation, url
-
-    def test_page_only_renders_the_cards_a_role_can_use(self, client, make_user, auth_headers):
-        moderator = make_user(role="moderator", status="approved")
-        system = make_user(role="system", status="approved")
-
-        mod_html = client.get("/admin", headers=auth_headers(moderator)).get_data(as_text=True)
-        sys_html = client.get("/admin", headers=auth_headers(system)).get_data(as_text=True)
-
-        assert 'id="admin-mod-reports"' in mod_html
-        assert 'id="admin-health-body"' not in mod_html
-        assert 'id="admin-health-body"' in sys_html
-        assert 'id="admin-mod-reports"' not in sys_html
 
     @pytest.mark.parametrize("role,expected", [("admin", 201), ("system", 201), ("moderator", 403)])
     def test_snapshot_uses_the_ops_gate(
@@ -523,30 +509,3 @@ class TestPublicHealth:
 # ============================================================================
 # The /admin page for a browser
 # ============================================================================
-
-class TestAdminPageNavigation:
-    BROWSER = {"Accept": "text/html,application/xhtml+xml"}
-
-    def test_signed_out_browser_is_redirected_to_login(self, client):
-        resp = client.get("/admin", headers=self.BROWSER)
-
-        assert resp.status_code == 302
-        assert resp.headers["Location"].endswith("/student/login")
-
-    def test_signed_out_api_call_still_gets_json(self, client):
-        resp = client.get("/admin")
-
-        assert resp.status_code == 401
-        assert resp.is_json
-
-    def test_signed_in_student_gets_403_not_a_redirect(self, client, make_user, auth_headers):
-        student = make_user(role="student", status="approved")
-
-        resp = client.get("/admin", headers={**auth_headers(student), **self.BROWSER})
-
-        assert resp.status_code == 403
-
-    def test_trailing_slash_serves_the_page(self, client, make_user, auth_headers):
-        admin = make_user(role="admin", status="approved")
-
-        assert client.get("/admin/", headers=auth_headers(admin)).status_code == 200

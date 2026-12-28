@@ -36,14 +36,3 @@ def test_blank_values_count_as_missing(blank):
 
 def test_placeholder_free_by_construction():
     assert "YOUR_" not in str(push_config.web_push_config(FULL))
-
-
-def test_service_worker_gets_the_config_and_cannot_break_out():
-    config = {"firebase": {"apiKey": "k</script><script>alert(1)", "projectId": "p"}}
-    source = push_config.render_service_worker(f"const C = {push_config.SERVICE_WORKER_MARKER};", config)
-    assert "</script>" not in source and '"projectId": "p"' in source
-
-
-def test_service_worker_template_without_marker_is_an_error():
-    with pytest.raises(ValueError):
-        push_config.render_service_worker("no marker here", {"firebase": {}})

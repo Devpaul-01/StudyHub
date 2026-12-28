@@ -23,20 +23,6 @@ pytestmark = pytest.mark.integration
 # GET /student/set-password — plain template renders
 # ============================================================================
 
-class TestPasswordResetPageRenders:
-    def test_reset_password_request_page_renders(self, client):
-        resp = client.get("/student/reset-password")
-        assert resp.status_code == 200
-
-    def test_verify_reset_page_renders_for_get(self, client):
-        resp = client.get("/student/verify-reset/some-token")
-        assert resp.status_code == 200
-
-    def test_set_password_page_renders_for_get(self, client):
-        resp = client.get("/student/set-password")
-        assert resp.status_code == 200
-
-
 # ============================================================================
 # POST /student/verify-reset/<token> — read-only peek, does NOT consume
 # ============================================================================

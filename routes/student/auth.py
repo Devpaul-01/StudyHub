@@ -1,6 +1,6 @@
 # routes/student/auth.py
 
-from flask import Blueprint, request, jsonify, redirect, url_for, current_app, make_response, render_template, session
+from flask import Blueprint, request, jsonify, redirect, url_for, current_app, make_response, session
 from werkzeug.security import check_password_hash, generate_password_hash
 import secrets
 import time
@@ -413,7 +413,7 @@ def google_callback():
 
         notification_service.notify_welcome(
             new_user.id, name,
-            features_link=url_for("student.student_auth.features"),
+            features_link="/",
             rich=False,
         )
         auth_service.record_activity(new_user.id, "register", score=5)
@@ -487,20 +487,12 @@ def get_current_user(current_user):
     })
 
 
-@auth_bp.route("/features", methods=["GET"])
-def features():
-    return render_template("features.html")
-
-
-@auth_bp.route("/demo", methods=["GET", "POST"])
-def demo():
-    return render_template("demo.html")
 
 
 # ============================================================================
 # ONBOARDING
 # ============================================================================
-@auth_bp.route("/onboard/<email>", methods=["GET", "POST"])
+@auth_bp.route("/onboard/<email>", methods=["POST"])
 @limiter.limit(RateLimitTier.REGISTRATION, key_func=ip_key, methods=["POST"])
 def onboard(email):
     """
@@ -514,9 +506,6 @@ def onboard(email):
     * Users who are still registering move from pending_onboarding to
       pending_verification and receive their session cookies here.
     """
-    if request.method == "GET":
-        return render_template("onboard.html")
-
     try:
         if not _is_request_authorized_for_email(email):
             return error_response("Unauthorized", 401)
@@ -618,7 +607,7 @@ def _send_verification_link(user):
     )
 
 
-@auth_bp.route("/register", methods=["GET", "POST"])
+@auth_bp.route("/register", methods=["POST"])
 @limiter.limit(RateLimitTier.REGISTRATION, key_func=ip_key, methods=["POST"])
 def register():
     """
@@ -629,9 +618,6 @@ def register():
     registration was never finished simply sends a fresh link, which is also
     how a user recovers from a lost or expired email (audit AUD-03/06).
     """
-    if request.method == "GET":
-        return render_template("auth/register.html")
-
     try:
         data = get_json_data()
         if data is None:
@@ -691,7 +677,7 @@ def register():
 
         notification_service.notify_welcome(
             new_user.id, email.split('@')[0],
-            features_link=url_for("student.student_auth.features"),
+            features_link="/",
             rich=True,
         )
         auth_service.record_activity(new_user.id, "register", score=5)
@@ -768,7 +754,7 @@ def _dummy_hash():
     return _dummy_password_hash
 
 
-@auth_bp.route("/login", methods=["GET", "POST"])
+@auth_bp.route("/login", methods=["POST"])
 @limiter.limit(RateLimitTier.AUTH_ATTEMPT, key_func=ip_key, methods=["POST"])
 def login():
     """
@@ -780,9 +766,6 @@ def login():
     proven they know its password. Failed attempts are also counted per
     account across all IPs.
     """
-    if request.method == "GET":
-        return render_template("auth/login.html")
-
     try:
         data = get_json_data()
         if data is None:
@@ -912,16 +895,13 @@ def validate_user():
         return error_response("Password reset failed. Please try again.")
 
 
-@auth_bp.route("/verify-reset/<token>", methods=["GET", "POST"])
+@auth_bp.route("/verify-reset/<token>", methods=["POST"])
 @limiter.limit(RateLimitTier.SENSITIVE_AUTH, key_func=ip_key)
 def reset_password_api(token):
     """
     Check a reset link. Read-only: opening or previewing the link does not
     spend it; it is spent by set_password() when the password changes.
     """
-    if request.method == "GET":
-        return render_template("auth/verify_reset.html")
-
     from errors import ValidationError
 
     try:
@@ -939,7 +919,7 @@ def reset_password_api(token):
     )
 
 
-@auth_bp.route("/set-password", methods=["GET", "POST"])
+@auth_bp.route("/set-password", methods=["POST"])
 @limiter.limit(RateLimitTier.SENSITIVE_AUTH, key_func=ip_key, methods=["POST"])
 def set_password():
     """
@@ -949,9 +929,6 @@ def set_password():
     revoked in ONE transaction: if anything fails the token stays usable, and
     two simultaneous requests cannot both succeed (audit AUD-07/AUD-08).
     """
-    if request.method == "GET":
-        return render_template("auth/set_password.html")
-
     from errors import ValidationError
 
     data = get_json_data() or {}
@@ -990,7 +967,7 @@ def set_password():
     )
 
 
-@auth_bp.route("/verify-email/<token>", methods=["GET", "POST"])
+@auth_bp.route("/verify-email/<token>", methods=["POST"])
 @limiter.limit(RateLimitTier.SENSITIVE_AUTH, key_func=ip_key)
 def verify_email_api(token):
     """
@@ -1002,9 +979,6 @@ def verify_email_api(token):
     gets a friendly answer in the browser that is already signed in; anyone
     else is told to sign in or request a new link.
     """
-    if request.method == "GET":
-        return render_template("auth/verify-email.html")
-
     from errors import ValidationError
     from models import EmailVerificationToken
 
@@ -1090,7 +1064,7 @@ def check_username():
         return error_response("Check failed")
 
 
-@auth_bp.route("/complete-registration", methods=["GET", "POST"])
+@auth_bp.route("/complete-registration", methods=["POST"])
 @limiter.limit(RateLimitTier.REGISTRATION, key_func=ip_key, methods=["POST"])
 def complete_registration():
     """
@@ -1101,14 +1075,6 @@ def complete_registration():
     changing credentials of an existing account is not this route's job
     (audit AUD-02). Onboarding is optional -- it is not required first.
     """
-    if request.method == "GET":
-        email = _normalize_email(request.args.get("email"))
-        if email:
-            user = User.query.filter_by(email=email).first()
-            if user and user.status == "approved":
-                return redirect("/student/profile/homepage")
-        return render_template("auth/complete-registration.html")
-
     # ── POST ──────────────────────────────────────────────────────────────────
     try:
         data = get_json_data()
@@ -1202,13 +1168,6 @@ def complete_registration():
         db.session.rollback()
         current_app.logger.error("Complete registration error", exc_info=True)
         return error_response("Registration failed. Please try again.")
-
-
-@auth_bp.route("/reset-password", methods=["GET"])
-def reset_password():
-    """Render password reset request page."""
-    return render_template("auth/reset_request.html")
-
 
 
 

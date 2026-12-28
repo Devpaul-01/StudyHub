@@ -41,6 +41,7 @@ def test_a_type_appears_under_one_chip_only():
 
 
 def test_frontend_chip_list_matches_the_registry():
-    js = (ROOT / "static/js/notification/notification.constants.js").read_text(encoding="utf-8")
-    chips = re.findall(r"\{\s*value:\s*'([^']*)',\s*label:\s*'([^']*)'\s*\}", js)
+    ts = (ROOT / "frontend/src/features/notifications/types.ts").read_text(encoding="utf-8")
+    block = ts[ts.index("export const FILTERS"):ts.index("export type FilterValue")]
+    chips = re.findall(r"value:\s*'([^']*)',\s*label:\s*'([^']*)'", block)
     assert chips == [(value, label) for value, label, _types in nt.GROUPS]

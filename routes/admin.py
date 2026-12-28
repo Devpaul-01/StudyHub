@@ -30,9 +30,8 @@ Auth (routes/student/helpers.py):
 The page only renders the cards a role can actually use.
 """
 
-from functools import wraps
 
-from flask import Blueprint, jsonify, current_app, redirect, render_template, request, url_for
+from flask import Blueprint, jsonify, current_app, request
 from routes.student.helpers import (
     admin_required, moderator_required, staff_required, success_response, error_response,
     verify_double_submit_csrf,
@@ -56,38 +55,6 @@ def enforce_admin_csrf():
     verify_double_submit_csrf()
 
 
-# Batch 5: admin panel UI. The four routes below (health, scheduler,
-# ai-providers, reconciliation) already existed as a working JSON API
-# with no UI anywhere calling any of them — this page is the first
-# frontend for them. Same admin_required gate as the API routes, so
-# non-admin/system accounts get the same 403 hitting this page that they
-# already get hitting the API directly.
-def _redirect_browsers_to_login(view):
-    """The role gates answer with JSON, which is right for the API but not
-    for a person who opened /admin in a browser without being signed in.
-    Turn a 401 on a browser (HTML) navigation into a redirect to the login
-    page; API-style requests still get the JSON error."""
-    @wraps(view)
-    def wrapper(*args, **kwargs):
-        response = view(*args, **kwargs)
-        status = response[1] if isinstance(response, tuple) else getattr(response, "status_code", 200)
-        if status == 401 and request.accept_mimetypes.accept_html and not request.is_json:
-            return redirect(url_for("student.student_auth.login"))
-        return response
-    return wrapper
-
-
-@admin_bp.route("", methods=["GET"], strict_slashes=False)  # /admin and /admin/
-@_redirect_browsers_to_login
-@staff_required
-def admin_panel(current_user):
-    # Same role sets as the endpoint gates, so a card is only rendered for
-    # a role whose requests to it would succeed.
-    return render_template(
-        "admin.html",
-        can_ops=current_user.role in ("admin", "system"),
-        can_moderate=current_user.role in ("admin", "moderator"),
-    )
 
 
 @admin_bp.route("/health", methods=["GET"])
