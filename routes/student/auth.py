@@ -22,6 +22,7 @@ from extensions import db
 # everything JWT-related is imported from a single source of truth here.
 from utils import send_password_reset, send_verification_email
 from .helpers import (
+    role_required,
     generate_tokens_for_user, decode_token, token_required,
     token_required_allow_pending, PENDING_STATUSES,
     success_response, error_response, set_auth_cookies, clear_auth_cookies,
@@ -208,7 +209,8 @@ def _clear_google_oauth_session():
 # ============================================================================
 @auth_bp.route("users/me", methods=["GET"])
 @limiter.limit(RateLimitTier.BURST_OK, key_func=user_or_ip_key)
-@token_required_allow_pending
+# Every role: the SPA loads this first, so staff accounts need it to sign in at all.
+@role_required("student", "admin", "moderator", "system", allow_pending=True)
 def current_user(current_user):
     existing_user = User.query.get(current_user.id)
 
