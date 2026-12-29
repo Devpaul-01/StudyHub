@@ -35,6 +35,14 @@ const backendEnv = {
   CLOUDINARY_API_KEY: 'e2ekey',
   CLOUDINARY_API_SECRET: 'e2esecret',
   CLOUDINARY_UPLOAD_PREFIX: GATEWAY,
+  // Outgoing email goes to the fake server too.
+  MAIL_SERVER: 'localhost',
+  MAIL_PORT: '4025',
+  MAIL_USE_TLS: 'False',
+  MAIL_USERNAME: 'no-reply@studyhub.test',
+  MAIL_PASSWORD: 'e2e',
+  MAIL_DEFAULT_SENDER: 'no-reply@studyhub.test',
+  PUBLIC_BASE_URL: FRONTEND,
   PYTHONPATH: '.',
 }
 
