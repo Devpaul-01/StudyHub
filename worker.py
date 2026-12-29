@@ -39,8 +39,7 @@ import sys
 from rq import Worker
 
 from app import create_app
-from extensions import redis_client
-from services.job_queue import email_queue, badge_queue, maintenance_queue, push_queue
+from services.job_queue import email_queue, badge_queue, maintenance_queue, push_queue, queue_connection
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
@@ -91,7 +90,7 @@ def main() -> int:
 
     with app.app_context():
         queues = [email_queue, push_queue, badge_queue, maintenance_queue]
-        worker = Worker(queues, connection=redis_client)
+        worker = Worker(queues, connection=queue_connection)
         _install_signal_handlers(worker)
 
         logger.info(

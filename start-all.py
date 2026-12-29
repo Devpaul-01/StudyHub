@@ -75,8 +75,8 @@ def _run_worker_thread(app):
     use of the default forking Worker.
     """
     from rq import SimpleWorker
-    from extensions import redis_client
-    from services.job_queue import email_queue, push_queue, badge_queue, maintenance_queue
+    from rq.timeouts import TimerDeathPenalty
+    from services.job_queue import email_queue, push_queue, badge_queue, maintenance_queue, queue_connection
 
     class _ThreadSafeSimpleWorker(SimpleWorker):
         """
@@ -102,12 +102,16 @@ def _run_worker_thread(app):
         _shutdown_event; this thread doesn't need its own.
         """
 
+        # The default job timeout uses SIGALRM, which only works in the main
+        # thread: every job would fail with ValueError before running.
+        death_penalty_class = TimerDeathPenalty
+
         def _install_signal_handlers(self):
             pass
 
     with app.app_context():
         worker = _ThreadSafeSimpleWorker(
-            [email_queue, push_queue, badge_queue, maintenance_queue], connection=redis_client
+            [email_queue, push_queue, badge_queue, maintenance_queue], connection=queue_connection
         )
         logger.info(
             "[START_ALL_WORKER_THREAD_STARTED] queues=%s",
