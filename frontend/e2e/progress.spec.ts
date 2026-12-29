@@ -67,9 +67,12 @@ test.describe('leaderboard', () => {
 test.describe('badges', () => {
   test('lists earned badges and features and unfeatures one', async ({ page }) => {
     await page.goto('/badges')
-    await expect(page.getByText(/3 earned · 1\/3 featured/)).toBeVisible()
-    const featureButtons = page.getByRole('button', { name: /^(Feature|Unfeature) / })
-    await expect(featureButtons).toHaveCount(3)
+    // At least the three seeded badges: the background worker may have awarded more by now.
+    const summary = page.getByText(/\d+ earned · 1\/3 featured/)
+    await expect(summary).toBeVisible()
+    const earned = Number((await summary.innerText()).match(/(\d+) earned/)?.[1])
+    expect(earned).toBeGreaterThanOrEqual(3)
+    await expect(page.getByRole('button', { name: /^(Feature|Unfeature) / })).toHaveCount(earned)
     const first = page.getByRole('button', { name: /^Feature / }).first()
     const label = (await first.getAttribute('aria-label')) as string
     await first.click()
