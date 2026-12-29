@@ -1,6 +1,8 @@
 import { expect, test } from '@playwright/test'
 import { USERS } from './support/users'
 
+// Named to run after the other specs: it publishes content, and they assert on the seeded data.
+
 test.describe('posts and search', () => {
   test.use({ storageState: USERS.alice.state })
 
