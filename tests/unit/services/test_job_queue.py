@@ -62,33 +62,17 @@ def test_only_this_module_constructs_queue_instances():
 # _redis_connection_for_queues — fallback behavior
 # ============================================================================
 
-def test_redis_connection_for_queues_reuses_extensions_redis_client_when_present(monkeypatch):
-    fake_client = Mock(name="fake-redis-client")
-    monkeypatch.setattr(job_queue, "redis_client", fake_client)
-
-    result = job_queue._redis_connection_for_queues()
-
-    assert result is fake_client
-
-
-def test_redis_connection_for_queues_builds_new_client_from_url_when_none(monkeypatch):
-    """
-    When extensions.redis_client is None (the documented fail-open
-    state when Redis was unreachable at import time), the fallback must
-    construct — not reuse — a client from REDIS_URL, and must not raise
-    even though nothing is listening on that URL: redis.from_url doesn't
-    open a connection at construction time.
-    """
-    monkeypatch.setattr(job_queue, "redis_client", None)
+def test_redis_connection_for_queues_builds_its_own_binary_client(monkeypatch):
+    """Never the shared text-decoding client: RQ payloads are binary."""
     monkeypatch.setenv("REDIS_URL", "redis://nothing-listens-here:6399/0")
 
     result = job_queue._redis_connection_for_queues()
 
     assert isinstance(result, redis_module.Redis)
+    assert not result.connection_pool.connection_kwargs.get("decode_responses")
 
 
 def test_redis_connection_for_queues_falls_back_to_localhost_default_when_env_unset(monkeypatch):
-    monkeypatch.setattr(job_queue, "redis_client", None)
     monkeypatch.delenv("REDIS_URL", raising=False)
 
     result = job_queue._redis_connection_for_queues()
