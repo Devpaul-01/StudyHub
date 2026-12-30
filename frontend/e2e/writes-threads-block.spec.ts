@@ -45,6 +45,39 @@ test('a connection added to a new thread can share a file in the thread', async 
   await expect(alice.getByText(file.name).last()).toBeVisible()
 })
 
+test('a thread can be renamed, left by a member and deleted by its owner', async ({ browser }) => {
+  test.setTimeout(90_000)
+  const alice = await as(browser, 'alice')
+  const title = `Chemistry group ${Date.now()}`
+  await alice.goto('/threads/new')
+  await alice.getByRole('textbox', { name: /^title/i }).fill(title)
+  await alice.getByRole('checkbox', { name: new RegExp(USERS.bob.name) }).check()
+  await alice.getByRole('button', { name: 'Create thread' }).click()
+  await expect(alice).toHaveURL(/\/threads\/\d+$/)
+  const url = new URL(alice.url()).pathname
+
+  await alice.getByRole('button', { name: 'Thread options' }).click()
+  await alice.getByRole('menuitem', { name: 'Settings' }).click()
+  const renamed = `${title} (renamed)`
+  await alice.getByRole('textbox', { name: /^title/i }).fill(renamed)
+  await alice.getByRole('button', { name: 'Save changes' }).click()
+  await expect(alice.getByRole('button', { name: 'Save changes' })).toBeDisabled()
+
+  const bob = await as(browser, 'bob')
+  await bob.goto(url)
+  await expect(bob.getByText(renamed).first()).toBeVisible()
+  await bob.getByRole('button', { name: 'Thread options' }).click()
+  await bob.getByRole('menuitem', { name: 'Leave thread' }).click()
+  await bob.getByRole('button', { name: 'Leave', exact: true }).click()
+  await expect(bob).not.toHaveURL(new RegExp(`${url}$`))
+
+  await alice.getByRole('button', { name: 'Delete thread' }).click()
+  await alice.getByRole('textbox', { name: /to confirm/ }).fill(renamed)
+  await alice.getByRole('button', { name: 'Delete forever' }).click()
+  await expect(alice).toHaveURL(/\/threads$/)
+  await expect(alice.getByText(renamed)).toBeHidden()
+})
+
 test('a chat file can be sent, the message deleted, and the person blocked and unblocked', async ({ browser }) => {
   test.setTimeout(90_000)
   const alice = await as(browser, 'alice')

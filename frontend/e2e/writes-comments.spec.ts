@@ -55,6 +55,12 @@ test('a post with a file can be liked, bookmarked, discussed, edited and deleted
   await alice.locator('form').filter({ has: alice.getByRole('textbox', { name: /^Reply to Bob/ }) }).locator('button[type=submit]').click()
   await expect(alice.getByText('You are welcome.')).toBeVisible()
 
+  await bob.goto(url)
+  await comment.getByRole('button', { name: 'Comment options' }).first().click()
+  await bob.getByRole('menuitem', { name: 'Delete' }).click()
+  await bob.getByRole('button', { name: /^Delete/ }).click()
+  await expect(bob.getByText('Very helpful, thank you.')).toBeHidden()
+
   await alice.getByRole('button', { name: 'Post options' }).click()
   await alice.getByRole('menuitem', { name: 'Edit' }).click()
   await alice.getByRole('textbox', { name: /^title/i }).fill(`${title} (updated)`)
