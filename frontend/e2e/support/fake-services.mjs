@@ -113,8 +113,8 @@ const server = createServer(async (req, res) => {
     files.set(publicId, { bytes, type })
     uploads.push({ public_id: publicId, bytes: bytes.length, type })
     const secure = `http://localhost:${PORT}/files/${encodeURI(publicId)}`
-    // Posts only accept https attachment links on Cloudinary's domain, so answer like the real thing.
-    const link = publicId.startsWith('posts/') ? `https://res.cloudinary.com/${name}/raw/upload/${publicId}` : secure
+    // Attachments only accept https links on Cloudinary's domain, so answer like the real thing.
+    const link = /^(posts|post_resources|messages|threads?)[/_]/.test(publicId) ? `https://res.cloudinary.com/${name}/raw/upload/${publicId}` : secure
     return json(200, { public_id: publicId, version: 1, resource_type: rtype === 'auto' ? 'image' : rtype, type: 'upload', bytes: bytes.length, format: ext, url: link, secure_url: link, cloud: name })
   }
   if (url.pathname === '/__uploads') {
