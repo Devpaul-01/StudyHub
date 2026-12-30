@@ -11,7 +11,7 @@ export default defineFeature({
   appRoutes: [
     {
       index: true,
-      lazy: async () => ({ Component: (await import('./pages/feed')).FeedPage }),
+      lazy: async () => ({ Component: (await import('./pages/home')).HomePage }),
       handle: handle({ title: 'Home' }),
     },
     {

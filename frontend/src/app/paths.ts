@@ -10,6 +10,7 @@ const seg = (value: string | number) => encodeURIComponent(String(value))
 
 export const paths = {
   home: '/',
+  admin: '/admin',
 
   // --- Entry & Community (agent A) ---------------------------------------------------------
   login: '/login',

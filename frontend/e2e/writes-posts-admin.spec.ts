@@ -25,8 +25,10 @@ test.describe('admin panel', () => {
   test.describe('as an admin', () => {
     test.use({ storageState: USERS.dana.state })
 
-    test('loads the moderation queue and live system status', async ({ page }) => {
-      await page.goto('/admin')
+    test('lands on the panel and sees the queue and live system status', async ({ page }) => {
+      await page.goto('/')
+      await expect(page).toHaveURL(/\/admin$/)
+      await expect(page.getByRole('link', { name: 'Threads' })).toHaveCount(0)
       await expect(page.getByRole('heading', { name: 'Moderation queue' })).toBeVisible()
       await expect(page.getByText('No reports match this filter.')).toBeVisible()
       await expect(page.getByText('Database')).toBeVisible()
