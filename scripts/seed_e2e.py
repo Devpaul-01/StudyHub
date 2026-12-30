@@ -33,12 +33,16 @@ def main() -> None:
     from app import create_app
     from extensions import db
     from models import Badge, Connection, OnboardingDetails, ReputationHistory, StudentProfile, User, UserBadge
+    import redis
+
     from services import badge_service
     from tests.unit.factories import make_comment, make_post
 
     app, _ = create_app()
     with app.app_context():
         db.drop_all()
+        # Cached lists are keyed by id, so an earlier run's cache would describe this run's users.
+        redis.from_url(os.environ["REDIS_URL"]).flushdb()
         db.create_all()
         now = dt.datetime.utcnow()
         pin = generate_password_hash(E2E_PASSWORD)
