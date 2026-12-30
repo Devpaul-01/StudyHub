@@ -68,3 +68,31 @@ test('a post with a file can be liked, bookmarked, discussed, edited and deleted
   await alice.goto(url)
   await expect(alice.getByRole('heading', { name: `${title} (updated)` })).toBeHidden()
 })
+
+test('a reported post reaches the moderation queue and can be removed', async ({ browser }) => {
+  test.setTimeout(90_000)
+  const alice = await as(browser, 'alice')
+  const title = `Suspicious offer ${Date.now()}`
+  await alice.goto('/posts/new')
+  await alice.getByRole('textbox', { name: /^title/i }).fill(title)
+  await alice.getByRole('textbox', { name: /^details/i }).fill('Buy exam answers here.')
+  await alice.getByRole('button', { name: 'Post', exact: true }).click()
+  await expect(alice).toHaveURL(/\/posts\/\d+$/)
+  const url = new URL(alice.url()).pathname
+
+  const bob = await as(browser, 'bob')
+  await bob.goto(url)
+  await bob.getByRole('button', { name: 'Post options' }).click()
+  await bob.getByRole('menuitem', { name: 'Report' }).click()
+  await bob.getByRole('button', { name: 'Submit report' }).click()
+  await expect(bob.getByRole('dialog')).toBeHidden()
+
+  const dana = await as(browser, 'dana')
+  await dana.goto('/admin')
+  await expect(dana.getByText(new RegExp(title))).toBeVisible()
+  await dana.getByRole('button', { name: 'Resolve' }).click()
+  await expect(dana.getByText('No reports match this filter.')).toBeVisible()
+
+  await bob.reload()
+  await expect(bob.getByRole('heading', { name: title })).toBeHidden()
+})
