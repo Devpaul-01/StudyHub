@@ -118,6 +118,7 @@ class TestCreateSnapshot:
     ):
         # The route takes the scheduler's distributed lock, so it needs Redis.
         admin = make_user(role="admin", reputation=50, status="approved")
+        make_user(reputation=20, status="approved")  # staff are not ranked
 
         resp = client.post(
             "/student/leaderboard/snapshot",

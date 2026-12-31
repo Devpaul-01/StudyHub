@@ -238,7 +238,7 @@ def top_contributors(current_user):
         period = request.args.get("period", "all_time")
         limit = min(request.args.get("limit", 20, type=int), 50)
         
-        query = User.query.filter(User.status == "approved")
+        query = User.query.filter(User.status == "approved", User.role == "student")
         
         # Department filter
         if department:

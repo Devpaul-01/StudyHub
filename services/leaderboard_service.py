@@ -237,7 +237,7 @@ def _score_rows(period: str, department: str | None):
                 func.coalesce(User.reputation, 0).label("score"),
             )
             .outerjoin(StudentProfile, StudentProfile.user_id == User.id)
-            .filter(User.status == "approved")
+            .filter(User.status == "approved", User.role == "student")
         )
         if department:
             q = q.filter(StudentProfile.department == department)
@@ -250,7 +250,7 @@ def _score_rows(period: str, department: str | None):
         )
         .join(User, User.id == ReputationHistory.user_id)
         .outerjoin(StudentProfile, StudentProfile.user_id == ReputationHistory.user_id)
-        .filter(ReputationHistory.created_at >= _period_start(period), User.status == "approved")
+        .filter(ReputationHistory.created_at >= _period_start(period), User.status == "approved", User.role == "student")
     )
     if department:
         q = q.filter(StudentProfile.department == department)
@@ -897,7 +897,7 @@ def get_connections_leaderboard(user_id: int, period: str = "weekly") -> dict:
     # below a friend on -5.
     approved = {
         u.id: u
-        for u in User.query.filter(User.id.in_(friend_ids_list), User.status == "approved").all()
+        for u in User.query.filter(User.id.in_(friend_ids_list), User.status == "approved", User.role == "student").all()
     }
     if period == "all_time":
         scores = {uid: int(u.reputation or 0) for uid, u in approved.items()}
@@ -976,7 +976,7 @@ def _get_rising_stars_page(limit: int, department_key: str) -> dict:
         .filter(
             ReputationHistory.created_at >= week_ago,
             ReputationHistory.points_change > 0,
-            User.status == "approved",
+            User.status == "approved", User.role == "student",
         )
     )
     if department:
@@ -1075,12 +1075,12 @@ def get_leaderboard_stats() -> dict:
     """
     week_ago = datetime.datetime.utcnow() - timedelta(days=7)
 
-    total_users = db.session.query(func.count(User.id)).filter(User.status == "approved").scalar() or 0
+    total_users = db.session.query(func.count(User.id)).filter(User.status == "approved", User.role == "student").scalar() or 0
 
     active_week = (
         db.session.query(func.count(func.distinct(ReputationHistory.user_id)))
         .join(User, User.id == ReputationHistory.user_id)
-        .filter(ReputationHistory.created_at >= week_ago, User.status == "approved")
+        .filter(ReputationHistory.created_at >= week_ago, User.status == "approved", User.role == "student")
         .scalar()
     ) or 0
 
@@ -1092,12 +1092,12 @@ def get_leaderboard_stats() -> dict:
         .filter(
             ReputationHistory.created_at >= week_ago,
             ReputationHistory.points_change > 0,
-            User.status == "approved",
+            User.status == "approved", User.role == "student",
         )
         .scalar()
     ) or 0
 
-    avg_rep = db.session.query(func.avg(User.reputation)).filter(User.status == "approved").scalar()
+    avg_rep = db.session.query(func.avg(User.reputation)).filter(User.status == "approved", User.role == "student").scalar()
     avg_rep = round(float(avg_rep or 0), 1)
 
     top_dept_row = (
@@ -1107,7 +1107,7 @@ def get_leaderboard_stats() -> dict:
             func.count(User.id).label("member_count"),
         )
         .join(User, User.id == StudentProfile.user_id)
-        .filter(User.status == "approved", StudentProfile.department.isnot(None))
+        .filter(User.status == "approved", User.role == "student", StudentProfile.department.isnot(None))
         .group_by(StudentProfile.department)
         .order_by(desc("dept_rep"), asc(StudentProfile.department))
         .first()
@@ -1129,7 +1129,7 @@ def get_leaderboard_stats() -> dict:
         .filter(
             ReputationHistory.created_at >= week_ago,
             ReputationHistory.points_change > 0,
-            User.status == "approved",
+            User.status == "approved", User.role == "student",
         )
         .group_by(ReputationHistory.user_id)
         .order_by(desc("gain"), asc(ReputationHistory.user_id))
@@ -1145,7 +1145,7 @@ def get_leaderboard_stats() -> dict:
             }
 
     top_all_time = (
-        db.session.query(User).filter(User.status == "approved").order_by(desc(User.reputation), asc(User.id)).first()
+        db.session.query(User).filter(User.status == "approved", User.role == "student").order_by(desc(User.reputation), asc(User.id)).first()
     )
     top_scorer = None
     if top_all_time:
@@ -1184,7 +1184,7 @@ def _get_leaderboard_filters_shared() -> dict:
     departments = (
         db.session.query(StudentProfile.department)
         .join(User, User.id == StudentProfile.user_id)
-        .filter(User.status == "approved", StudentProfile.department.isnot(None))
+        .filter(User.status == "approved", User.role == "student", StudentProfile.department.isnot(None))
         .group_by(StudentProfile.department)
         .order_by(StudentProfile.department.asc())
         .all()
@@ -1380,7 +1380,7 @@ def take_snapshot(snapshot_type: str = "weekly") -> dict:
             ).label("department_rank"),
         )
         .outerjoin(StudentProfile, StudentProfile.user_id == User.id)
-        .filter(User.status == "approved")
+        .filter(User.status == "approved", User.role == "student")
         .all()
     )
 
