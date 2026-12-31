@@ -133,3 +133,44 @@ test('signing out ends the session', async ({ browser }) => {
   await page.goto('/bookmarks')
   await expect(page).toHaveURL(/\/login/)
 })
+
+test('the AI tools refine a draft and answer a question about a post', async ({ browser }) => {
+  const alice = await as(browser, 'alice')
+  await alice.goto('/posts/new')
+  await alice.getByRole('textbox', { name: /^title/i }).fill('help pls')
+  await alice.getByRole('textbox', { name: /^details/i }).fill('dont get it')
+  await alice.getByRole('button', { name: 'Refine with AI' }).click()
+  await alice.getByRole('dialog').getByRole('button', { name: 'Refine', exact: true }).click()
+  await alice.getByRole('button', { name: 'Use this version' }).click()
+  await expect(alice.getByRole('textbox', { name: /^title/i })).toHaveValue('A clearer title')
+
+  await alice.getByRole('button', { name: 'Post', exact: true }).click()
+  await expect(alice).toHaveURL(/\/posts\/\d+$/)
+  await alice.getByRole('button', { name: 'Post options' }).click()
+  await alice.getByRole('menuitem', { name: 'Ask Learnora' }).click()
+  await alice.getByRole('dialog').getByRole('button', { name: 'Ask', exact: true }).click()
+  await expect(alice.getByRole('region', { name: 'Learnora’s answer' })).not.toBeEmpty()
+})
+
+test('a request for help reaches a connection, and helpers can be found by subject', async ({ browser }) => {
+  const alice = await as(browser, 'alice')
+  await alice.goto('/connections')
+  await alice.getByRole('button', { name: 'Ask for help' }).click()
+  // Only connections whose profile matches are notified; Bob studies Mathematics.
+  const subject = 'Mathematics'
+  await alice.getByRole('textbox', { name: /^subject/i }).fill(subject)
+  await alice.getByRole('button', { name: 'Send request' }).click()
+  await expect(alice.getByRole('dialog')).toBeHidden()
+
+  const bob = await as(browser, 'bob')
+  await bob.goto('/notifications')
+  await bob.getByText(/Help needed with Mathematics/).first().click()
+  await expect(bob).toHaveURL(/\/connections\/help\/\d+$/)
+  await expect(bob.getByText(subject).first()).toBeVisible()
+
+  await alice.goto('/connections')
+  await alice.getByRole('button', { name: 'Find a helper' }).click()
+  await alice.getByRole('dialog').getByRole('textbox', { name: /^subject/i }).fill('Mathematics')
+  await alice.getByRole('dialog').getByRole('button', { name: 'Search' }).click()
+  await expect(alice.getByRole('dialog').getByText(USERS.bob.name)).toBeVisible()
+})

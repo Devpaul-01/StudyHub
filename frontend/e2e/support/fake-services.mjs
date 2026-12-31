@@ -151,7 +151,9 @@ const server = createServer(async (req, res) => {
   const send = (delta, finish) => res.write(`data: ${JSON.stringify({ choices: [{ delta: delta ? { content: delta } : {}, finish_reason: finish ?? null }] })}\n\n`)
 
   let words, delay, finish = 'stop'
-  if (lastUser.includes('[slow]')) { words = Array.from({ length: 80 }, (_, i) => `word${i + 1}`); delay = 150 }
+  // The post refiner asks for one JSON object back.
+  if (lastUser.includes('JSON object now')) { words = [JSON.stringify({ title: 'A clearer title', content: 'A clearer body.' })]; delay = 10 }
+  else if (lastUser.includes('[slow]')) { words = Array.from({ length: 80 }, (_, i) => `word${i + 1}`); delay = 150 }
   else if (lastUser.includes('[length]')) { words = ['This', 'reply', 'stops', 'half', 'way', 'through']; delay = 20; finish = 'length' }
   else { words = `Echo: ${lastUser.replace(/\s+/g, ' ').slice(0, 80)}. That is the whole answer.`.split(' '); delay = 15 }
 

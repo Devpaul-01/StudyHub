@@ -69,6 +69,9 @@ def main() -> None:
         dana = person("dana_admin", "Dana Admin", "Computer Science", "400 Level", 0, "Newbie")
         dana.role = "admin"
         db.session.add(Connection(requester_id=alice.id, receiver_id=bob.id, status="accepted", responded_at=now))
+        db.session.flush()
+        # Help requests only notify connections who study the subject.
+        OnboardingDetails.query.filter_by(user_id=bob.id).one().strong_subjects = ["Mathematics"]
         db.session.commit()
 
         badge_service.seed_badges()
