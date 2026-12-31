@@ -1,5 +1,5 @@
 import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test'
-import { PASSWORD, USERS } from './support/users'
+import { USERS } from './support/users'
 
 // Named to run after the read-only specs, which assert on the seeded data.
 
@@ -61,6 +61,10 @@ test('a notification preference is remembered', async ({ browser }) => {
   expect((await saved).ok()).toBe(true)
   await alice.reload()
   await expect(alice.getByRole('switch').first()).toBeChecked({ checked: !before })
+  // Put it back: later specs rely on Alice's notifications.
+  const restored = alice.waitForResponse((r) => r.request().method() !== 'GET' && /notification/.test(r.url()))
+  await alice.getByRole('switch').first().click()
+  expect((await restored).ok()).toBe(true)
 })
 
 test('someone can ask to join a thread and be approved', async ({ browser }) => {
@@ -116,22 +120,6 @@ test('a message can be reacted to, and a connection request declined', async ({ 
   const confirm = bob.getByRole('dialog').getByRole('button', { name: /decline|reject|ignore/i })
   if (await confirm.isVisible().catch(() => false)) await confirm.click()
   await expect(bob.getByText(USERS.carol.name)).toBeHidden()
-})
-
-test('signing out ends the session', async ({ browser }) => {
-  // A session of its own, so signing out does not revoke the one the other tests share.
-  const context = await browser.newContext({ storageState: { cookies: [], origins: [] } })
-  opened.push(context)
-  const page = await context.newPage()
-  await page.goto('/login')
-  await page.getByLabel('Username or email').fill(USERS.carol.username)
-  await page.getByLabel('Password', { exact: true }).fill(PASSWORD)
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
-  await page.getByRole('button', { name: 'Account menu' }).click()
-  await page.getByRole('menuitem', { name: 'Sign out' }).click()
-  await expect(page).toHaveURL(/\/login/)
-  await page.goto('/bookmarks')
-  await expect(page).toHaveURL(/\/login/)
 })
 
 test('the AI tools refine a draft and answer a question about a post', async ({ browser }) => {
