@@ -88,6 +88,30 @@ migrate = Migrate()
 # Application Factory
 # ============================================================================
 
+def _init_empty_database():
+    """
+    The Alembic history starts from an existing schema, so `flask db upgrade`
+    cannot build a new database. Build it from the models instead, then stamp it
+    so that later migrations apply normally. Refuses to touch a database that
+    already has tables: create_all() never alters them, and stamping them would
+    hide migrations they still need.
+    """
+    import click
+    from flask_migrate import stamp
+    from sqlalchemy import inspect
+    import models  # noqa: F401 - registers every table on db.metadata
+    from services.badge_service import seed_badges
+
+    existing = inspect(db.engine).get_table_names()
+    if existing:
+        raise click.ClickException(
+            f"The database already has {len(existing)} table(s). Run `flask db upgrade` instead.")
+    db.create_all()
+    stamp(revision="head")
+    seed_badges()
+    click.echo("Database created and stamped at the latest migration.")
+
+
 def create_app(config_class=None):
     """Create and configure the Flask application"""
     config_class = config_class or get_config()
@@ -445,6 +469,11 @@ def create_app(config_class=None):
     # demand (e.g. after editing BADGE_DEFINITIONS). Set
     # SEED_BADGES_ON_STARTUP=false to opt out of the startup run.
     # ========================================================================
+    @app.cli.command("init-db")
+    def init_db_command():
+        """Create the schema in an EMPTY database and mark it as migrated."""
+        _init_empty_database()
+
     @app.cli.command("seed-badges")
     def seed_badges_command():
         """Create/refresh the badge definitions (idempotent)."""

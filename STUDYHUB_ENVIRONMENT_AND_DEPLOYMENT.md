@@ -171,22 +171,13 @@ Checklist: the value is an **exact origin** (scheme + host, no trailing slash, n
 
 ### 5.3 Creating the database
 
-The Alembic history does not upgrade an **empty** database (known defect D14). Initialise a new database from the models and mark it as current:
+The Alembic history does not upgrade an **empty** database (known defect D14). For a new database, run once, with `SCHEDULER_ENABLED=false`:
 
 ```bash
-# Railway: "Run a command" / railway run, or locally with DATABASE_NEW_URL pointed at Railway's public URL
-python - <<'EOF'
-from app import create_app
-from extensions import db
-from flask_migrate import stamp
-app, _ = create_app()
-with app.app_context():
-    db.create_all()
-    stamp(revision="head")
-EOF
+flask --app app init-db   # creates the schema, stamps it at head, seeds badges
 ```
 
-This was run against a scratch PostgreSQL database during preparation: 49 tables were created and `alembic_version` stamped. Run it once, with `SCHEDULER_ENABLED=false`. Afterwards use normal migrations (`flask db upgrade` needs the app factory; run it through the same pattern with `flask_migrate.upgrade()`).
+It refuses to run if any table already exists. After that, and for every existing database, use `flask --app app db upgrade`. (Use `--app app`; `--app app:create_app` does not work because the factory returns a tuple.)
 
 ### 5.4 Processes
 
@@ -277,7 +268,7 @@ export SECRET_KEY=dev-only-change-me
 export FLASK_ENV=development
 export CORS_ALLOWED_ORIGINS=http://localhost:5173     # use "localhost", not 127.0.0.1
 export SCHEDULER_ENABLED=false
-# create the schema once (section 5.3), then:
+flask --app app init-db                                # once, on an empty database
 python start-all.py                                    # listens on PORT (default 5001)
 
 # 2. Frontend
@@ -319,7 +310,7 @@ Do these in order on the real URLs. Each one closes an item this document marks 
 | Vercel→Railway proxy and first-party cookies in real Safari | Designed and tested against an equivalent local proxy; real-host test pending (checklist 4–6) |
 | Client IP behind two proxies | Not measured; procedure in 7.2 |
 | `start-all.py` on the Werkzeug development server in production | Works; split services before real load |
-| Alembic cannot build an empty database | Workaround in 5.3 |
+| Alembic cannot build an empty database | Use `flask init-db` (5.3) |
 | Upload limit mismatch (16 MB enforced, 25/50 MB advertised) | Backend to reconcile |
 | Railway config-as-code format | Dashboard settings used; format not confirmed |
 | `psycopg2` build on Railpack | May need `psycopg2-binary` |

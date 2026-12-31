@@ -207,7 +207,7 @@ Test coverage is still growing — more tests, across both the unit and integrat
 
 ### Database migrations
 
-Alembic (through Flask-Migrate) manages schema changes: run `flask db upgrade` after pulling. The authentication/onboarding migration (`c3a1d94e7b52`) is idempotent, so it is safe on a database built from the current models and on an older one: it replaces raw one-time tokens with hashed ones (outstanding reset/verification links are discarded), drops columns that were never read, and adds `users.google_id` when missing. Only a few tables are migration-managed so far; a baseline for the rest of the schema is still open.
+Alembic (through Flask-Migrate) manages schema changes: run `flask --app app db upgrade` after pulling. A new, empty database is created with `flask --app app init-db` instead. The authentication/onboarding migration (`c3a1d94e7b52`) is idempotent, so it is safe on a database built from the current models and on an older one: it replaces raw one-time tokens with hashed ones (outstanding reset/verification links are discarded), drops columns that were never read, and adds `users.google_id` when missing. Only a few tables are migration-managed so far; a baseline for the rest of the schema is still open.
 
 ### Running Just the Unit or Integration Suite
 
