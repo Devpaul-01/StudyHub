@@ -587,8 +587,11 @@ def save_fcm_token(current_user):
     """
     try:
         data = request.get_json(silent=True) or {}
-        token = (data.get("token") or "").strip()
-        label = (data.get("device_label") or "").strip()[:_DEVICE_LABEL_MAX] or None
+        token, label = data.get("token") or "", data.get("device_label") or ""
+        if not isinstance(token, str) or not isinstance(label, str):
+            return error_response("token and device_label must be text")
+        token = token.strip()
+        label = label.strip()[:_DEVICE_LABEL_MAX] or None
 
         if not token:
             return error_response("A token is required")

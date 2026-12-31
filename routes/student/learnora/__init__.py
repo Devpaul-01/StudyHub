@@ -1720,8 +1720,9 @@ def update_conversation_title(current_user, conversation_id):
         title (str, required): New title, max 200 characters
     """
     try:
-        data = request.get_json() or {}
-        new_title = data.get("title", "").strip()
+        data = request.get_json(silent=True) or {}
+        title = data.get("title")
+        new_title = title.strip() if isinstance(title, str) else ""
 
         if not new_title:
             return jsonify({"status": "error", "message": "title field is required"}), 400

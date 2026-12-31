@@ -201,6 +201,8 @@ def mark_all_notifications_read(current_user):
         data = request.get_json(silent=True) or {}
         notif_type = data.get("type")
         before_date = data.get("before_date")
+        if any(v is not None and not isinstance(v, str) for v in (notif_type, before_date)):
+            return error_response("type and before_date must be text")
         
         # Base query for unread notifications
         query = Notification.query.filter(

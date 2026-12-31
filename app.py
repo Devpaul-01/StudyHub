@@ -31,6 +31,7 @@ from routes.student.helpers import (
     token_required, success_response, error_response
 )
 from config import get_config
+from services.request_guard import clamp_paging, find_problem
 from errors import AppError
 from werkzeug.middleware.proxy_fix import ProxyFix
 
@@ -407,6 +408,13 @@ def create_app(config_class=None):
         
         return response
     
+    @app.before_request
+    def reject_unusable_requests():
+        clamp_paging(request)
+        problem = find_problem(request)
+        if problem:
+            return jsonify({"status": "error", "message": problem}), 400
+
     # ========================================================================
     # Request Logging
     # ========================================================================
