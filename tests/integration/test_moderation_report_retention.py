@@ -17,6 +17,10 @@ pytestmark = pytest.mark.integration
 
 @pytest.fixture
 def enforce_foreign_keys(db_session):
+    # PostgreSQL always enforces foreign keys; only SQLite needs switching on.
+    if db_session.get_bind().dialect.name != "sqlite":
+        yield
+        return
     db_session.execute(text("PRAGMA foreign_keys=ON"))
     db_session.commit()
     yield

@@ -61,6 +61,7 @@ class TestCrossThreadAI:
             app, make_user, make_thread, make_thread_member,
             make_thread_message, monkeypatch)
         own = make_thread_message(a, attacker, text_content="my own text")
+        db_session.commit()  # the action runs in its own app context, so its own connection
         wt._call_learnora_action(app, a.id, own.id, "explain", None, attacker.id)
         assert "my own text" in seen["prompt"]
 
