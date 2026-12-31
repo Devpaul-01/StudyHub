@@ -275,6 +275,7 @@ class TestRoleMatrix:
         self, client, make_user, auth_headers, csrf_headers, fakeredis_client, role, expected
     ):
         user = make_user(role=role, status="approved")
+        make_user(status="approved", reputation=5)  # someone to rank: staff are not
 
         resp = client.post(
             "/student/leaderboard/snapshot",
