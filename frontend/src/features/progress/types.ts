@@ -188,7 +188,7 @@ export interface ReputationHistory {
 // ---- analytics ----
 export interface AnalyticsOverview {
   current_stats: { login_streak: number; reputation_level: string; total_helpful: number; total_posts: number; total_reputation: number }
-  hero_stats: { activity_level: { level: string; emoji: string; color?: string }; department_rank: number | null; helpful_count: number; monthly_views: number; reputation_change: number }
+  hero_stats: { activity_level: { level: string; emoji: string; color?: string }; department_rank: number | null; helpful_count: number; weekly_views: number; reputation_change: number }
   quick_facts: { class_level: string | null; department: string | null; days_active: number; joined_at: string }
 }
 export interface Engagement {
@@ -196,7 +196,7 @@ export interface Engagement {
   comments: { total_created: number; total_likes: number; marked_helpful: number; marked_solution: number }
   threads: { created: number; joined: number; messages_sent: number }
 }
-export interface HeatmapDay { date: string; level: number; score: number; posts: number; comments: number; messages: number; helpful: number }
+export interface HeatmapDay { date: string; level: number; score: number; posts: number; comments: number }
 export interface Heatmap {
   heatmap: HeatmapDay[]
   summary: { active_days: number; total_days: number; total_score: number; avg_daily_score: number; current_streak: number; best_day: HeatmapDay | null }
@@ -208,7 +208,7 @@ export interface Comparison {
 }
 export interface Impact {
   impact: {
-    people_reached: number; questions_answered: number; questions_solved: number; study_buddies_helped: number
+    people_reached: number; questions_answered: number; questions_solved: number;
     resources_shared: number; times_bookmarked: number; total_helpful: number; active_connections: number
   }
   impact_score: number
@@ -220,7 +220,7 @@ export interface Insights {
 export interface WeeklySummary {
   period: string
   message: string
-  summary: { posts_created: number; people_helped: number; new_connections: number; badges_earned: number; reputation_earned: number }
+  summary: { posts_created: number; new_connections: number; badges_earned: number; reputation_earned: number }
 }
 export interface PostAnalytics {
   post: { id: number; title: string; posted_at: string }
@@ -231,6 +231,8 @@ export interface PostAnalytics {
 export type ExportType = 'overview' | 'activity' | 'reputation' | 'posts'
 export interface ExportData {
   export_type: ExportType
+  /** The server caps one export; `true` means older rows were left out. */
+  truncated: boolean
   generated_at: string
   records: Record<string, string | number | boolean | null>[]
 }

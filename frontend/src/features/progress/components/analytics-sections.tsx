@@ -45,7 +45,7 @@ export function OverviewStats() {
       <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat label="Activity level" value={<span><span aria-hidden="true">{h.activity_level.emoji} </span>{humanize(h.activity_level.level)}</span>} />
         <Stat label="Reputation this week" value={`${h.reputation_change > 0 ? '+' : ''}${formatNumber(h.reputation_change)}`} hint={`${formatNumber(c.total_reputation)} in total`} />
-        <Stat label="Views this month" value={formatNumber(h.monthly_views)} />
+        <Stat label="Views this week" value={formatNumber(h.weekly_views)} />
         <Stat label="Department rank" value={h.department_rank ? `#${h.department_rank}` : '–'} hint={f.department ?? undefined} />
       </dl>
       <p className="text-sm text-muted">{f.days_active} active days since you joined on {formatDate(f.joined_at)}.</p>
@@ -60,8 +60,8 @@ export function WeeklySummaryPanel() {
       {q.isPending ? <Loading /> : q.isError ? <ErrorState compact error={q.error} onRetry={() => void q.refetch()} /> : (
         <div className="grid grid-cols-1 gap-3">
           <p className="text-sm">{q.data.message}</p>
-          <dl className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-            {([['Posts', q.data.summary.posts_created], ['People helped', q.data.summary.people_helped], ['Connections', q.data.summary.new_connections], ['Badges', q.data.summary.badges_earned], ['Reputation', q.data.summary.reputation_earned]] as const).map(([k, v]) => (
+          <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            {([['Posts', q.data.summary.posts_created], ['Connections', q.data.summary.new_connections], ['Badges', q.data.summary.badges_earned], ['Reputation', q.data.summary.reputation_earned]] as const).map(([k, v]) => (
               <div key={k}><dt className="text-sm text-muted">{k}</dt><dd className="text-xl font-bold">{formatNumber(v)}</dd></div>
             ))}
           </dl>
@@ -202,7 +202,7 @@ export function ExportPanel() {
       const data = await exp.mutateAsync(type)
       if (data.records.length === 0) return setNote(`There is nothing in ${label.toLowerCase()} to export yet.`)
       downloadText(`studyhub-${type}-${new Date().toISOString().slice(0, 10)}.csv`, toCsv(data.records))
-      setNote(`${label} exported (${data.records.length} rows).`)
+      setNote(`${label} exported (${data.records.length} rows).${data.truncated ? ' It was too long to include everything, so older rows were left out.' : ''}`)
     } catch {
       // The global mutation handler already shows the error.
     }

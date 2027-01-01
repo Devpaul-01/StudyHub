@@ -206,16 +206,16 @@ describe('Reputation', () => {
 
 describe('Analytics', () => {
   afterEach(() => vi.restoreAllMocks())
-  const day = (date: string, level: number, score: number) => ({ date, level, score, posts: score ? 1 : 0, comments: 0, messages: 0, helpful: 0 })
+  const day = (date: string, level: number, score: number) => ({ date, level, score, posts: score ? 1 : 0, comments: 0 })
   const stubAll = (over: Parameters<typeof server.use> = [] as never) =>
     server.use(
       ...over,
-      http.get(`${S}/analytics/overview`, () => ok({ current_stats: { login_streak: 3, reputation_level: 'Learner', total_helpful: 0, total_posts: 4, total_reputation: 120 }, hero_stats: { activity_level: { level: 'moderate', emoji: '🙂' }, department_rank: 1, helpful_count: 0, monthly_views: 42, reputation_change: 30 }, quick_facts: { class_level: '300L', department: 'Computer Science', days_active: 5, joined_at: '2026-12-01T00:00:00' } })),
-      http.get(`${S}/analytics/weekly-summary`, () => ok({ period: 'week', message: 'Nice week!', summary: { posts_created: 2, people_helped: 1, new_connections: 0, badges_earned: 1, reputation_earned: 30 } })),
+      http.get(`${S}/analytics/overview`, () => ok({ current_stats: { login_streak: 3, reputation_level: 'Learner', total_helpful: 0, total_posts: 4, total_reputation: 120 }, hero_stats: { activity_level: { level: 'moderate', emoji: '🙂' }, department_rank: 1, helpful_count: 0, weekly_views: 42, reputation_change: 30 }, quick_facts: { class_level: '300L', department: 'Computer Science', days_active: 5, joined_at: '2026-12-01T00:00:00' } })),
+      http.get(`${S}/analytics/weekly-summary`, () => ok({ period: 'week', message: 'Nice week!', summary: { posts_created: 2, new_connections: 0, badges_earned: 1, reputation_earned: 30 } })),
       http.get(`${S}/analytics/activity-heatmap`, () => ok({ heatmap: [day('2026-12-14', 0, 0), day('2026-12-15', 2, 6), day('2026-12-16', 4, 20)], summary: { active_days: 2, total_days: 3, total_score: 26, avg_daily_score: 8.7, current_streak: 2, best_day: day('2026-12-16', 4, 20) } })),
       http.get(`${S}/analytics/engagement`, () => ok({ posts: { total_created: 4, total_views: 200, total_likes: 9, total_comments: 3, avg_views_per_post: 50, avg_likes_per_post: 2.25, engagement_rate: 6, best_post: { id: 4, title: 'Study notes 0', views: 80, likes: 5, comments: 2 } }, comments: { total_created: 3, total_likes: 1, marked_helpful: 1, marked_solution: 0 }, threads: { created: 0, joined: 1, messages_sent: 4 } })),
       http.get(`${S}/analytics/comparison`, () => ok({ your_stats: { posts: 4, helpful: 0, connections: 1, reputation: 120 }, average_stats: { posts: 2, helpful: 1, connections: 1, reputation: '60.0' }, comparison: { posts: { multiplier: 2, status: 'above_average' }, helpful: { multiplier: 0, status: 'below_average' }, connections: { multiplier: 1, status: 'average' }, reputation: { multiplier: '2.0', status: 'above_average' } } })),
-      http.get(`${S}/analytics/impact`, () => ok({ impact: { people_reached: 12, questions_answered: 1, questions_solved: 0, study_buddies_helped: 0, resources_shared: 2, times_bookmarked: 3, total_helpful: 0, active_connections: 1 }, impact_score: 77 })),
+      http.get(`${S}/analytics/impact`, () => ok({ impact: { people_reached: 12, questions_answered: 1, questions_solved: 0, resources_shared: 2, times_bookmarked: 3, total_helpful: 0, active_connections: 1 }, impact_score: 77 })),
       http.get(`${S}/analytics/insights`, () => ok({ generated_at: '2026-12-19T00:00:00', insights: [{ type: 'timing', icon: '📅', title: 'Best Posting Day', message: 'Your posts get 9.0 likes on Mondays', actionable: 'Try posting more on Mondays' }] })),
     )
 
@@ -251,7 +251,7 @@ describe('Analytics', () => {
   })
 
   it('downloads a CSV with spreadsheet formulas neutralised', async () => {
-    stubAll([http.get(`${S}/analytics/export`, ({ request }) => ok({ export_type: new URL(request.url).searchParams.get('type'), generated_at: '2026-12-19', records: [{ id: 1, title: '=HYPERLINK("http://x")', likes: 3 }] }))])
+    stubAll([http.get(`${S}/analytics/export`, ({ request }) => ok({ export_type: new URL(request.url).searchParams.get('type'), generated_at: '2026-12-19', truncated: false, records: [{ id: 1, title: '=HYPERLINK("http://x")', likes: 3 }] }))])
     let blob: Blob | undefined
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
     URL.createObjectURL = vi.fn((b: Blob) => { blob = b; return 'blob:test' })
@@ -264,8 +264,19 @@ describe('Analytics', () => {
     expect(await screen.findByText('Posts exported (1 rows).')).toBeInTheDocument()
   })
 
+  it('says when the server left older rows out of an export', async () => {
+    stubAll([http.get(`${S}/analytics/export`, () => ok({ export_type: 'posts', generated_at: '2026-12-19', truncated: true, records: [{ id: 1 }] }))])
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+    URL.createObjectURL = vi.fn(() => 'blob:test')
+    URL.revokeObjectURL = vi.fn()
+    render(<AnalyticsPage />, '/analytics', '/analytics')
+    await userEvent.click(await screen.findByRole('button', { name: /Posts/ }))
+    expect(await screen.findByText(/older rows were left out/)).toBeInTheDocument()
+    click.mockRestore()
+  })
+
   it('says when there is nothing to export instead of downloading an empty file', async () => {
-    stubAll([http.get(`${S}/analytics/export`, () => ok({ export_type: 'activity', generated_at: '2026-12-19', records: [] }))])
+    stubAll([http.get(`${S}/analytics/export`, () => ok({ export_type: 'activity', generated_at: '2026-12-19', truncated: false, records: [] }))])
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
     render(<AnalyticsPage />, '/analytics', '/analytics')
     await userEvent.click(await screen.findByRole('button', { name: /Activity/ }))

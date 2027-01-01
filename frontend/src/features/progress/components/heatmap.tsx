@@ -12,7 +12,7 @@ export function Heatmap({ days }: { days: HeatmapDay[] }) {
   // Pad the first week so the first day lands on its weekday row (Monday = 0).
   const lead = (new Date(`${sorted[0]!.date}T00:00:00`).getDay() + 6) % 7
   const active = sorted.filter((d) => d.score > 0)
-  const label = (d: HeatmapDay) => `${formatDate(d.date)}: ${d.score} points, ${d.posts} posts, ${d.comments} comments, ${d.messages} messages, ${d.helpful} helpful`
+  const label = (d: HeatmapDay) => `${formatDate(d.date)}: ${d.score} points, ${d.posts} posts, ${d.comments} comments`
 
   return (
     <div className="grid grid-cols-1 gap-3">
