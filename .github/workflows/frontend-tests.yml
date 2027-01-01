@@ -3,7 +3,7 @@ name: Frontend tests
 # The React app: static checks and unit tests, then the browser tests against a real backend.
 on:
   push:
-    branches: [main, "feat/studyhub-**"]
+    branches: [main, "feat/studyhub-**", "eng/**"]
     paths:
       - "frontend/**"
       - "routes/**"

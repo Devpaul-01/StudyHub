@@ -7,9 +7,9 @@ name: Unit Tests
 
 on:
   push:
-    branches: [main]
+    branches: [main, "feat/studyhub-**", "eng/**"]
   pull_request:
-    branches: [main]
+    branches: [main, "feat/studyhub-**"]
 
 jobs:
   unit-tests:
