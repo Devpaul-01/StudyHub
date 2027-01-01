@@ -49,6 +49,10 @@ export function AppShell() {
       firstRender.current = false
       return
     }
+    // Not when the person is typing in a field that stayed on screen: a new chat gets its own URL while
+    // they may already be writing the next message.
+    const active = document.activeElement
+    if (mainRef.current?.contains(active) && active?.matches('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return
     mainRef.current?.focus({ preventScroll: true })
   }, [location.pathname])
 

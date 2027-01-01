@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { BookOpen, MessageSquare, Shield } from 'lucide-react'
 import { createMemoryRouter, RouterProvider } from 'react-router'
@@ -55,6 +55,38 @@ function renderApp(path: string, reg = registry) {
 beforeEach(() => {
   useSessionStore.getState().setAuthenticated(user())
   window.matchMedia ??= ((q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false, onchange: null })) as never
+})
+
+describe('AppShell focus on navigation', () => {
+  const Chat = () => <><h1>Chat page</h1><input aria-label="Message" /></>
+  const chatRegistry = buildRegistry([
+    defineFeature({
+      id: 'chat',
+      appRoutes: [
+        { path: '/chat', element: <Chat /> },
+        { path: '/chat/:id', element: <Chat /> },
+        { path: '/other', element: <h1>Other page</h1> },
+      ],
+    }),
+  ])
+
+  it('moves focus to the page after a navigation', async () => {
+    const router = renderApp('/chat', chatRegistry)
+    await screen.findByRole('heading', { name: 'Chat page' })
+    await act(() => router.navigate('/other'))
+    expect(screen.getByRole('main')).toHaveFocus()
+  })
+
+  it('leaves the person in a field they are typing in when the URL changes around it', async () => {
+    const router = renderApp('/chat', chatRegistry)
+    const field = await screen.findByRole('textbox', { name: 'Message' })
+    await userEvent.click(field)
+    // a new chat gets its address once the first reply is saved; the composer stays on screen
+    await act(() => router.navigate('/chat/7', { replace: true }))
+    await userEvent.keyboard('next question')
+    expect(field).toHaveFocus()
+    expect(field).toHaveValue('next question')
+  })
 })
 
 describe('AppShell', () => {
