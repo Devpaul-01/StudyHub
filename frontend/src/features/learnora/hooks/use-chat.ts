@@ -4,6 +4,7 @@ import { isApiError } from '@/core/api'
 import { buildChatForm, createConversation, learnoraKeys, type ChatRequest } from '../api'
 import { streamChat } from '../chat-stream'
 import type { ConversationPage, Mode, Quota } from '../types'
+import { conversationQuery } from './use-learnora'
 
 export interface SendInput {
   text: string
@@ -136,8 +137,10 @@ export function useChat({ conversationId, onCreated }: Options) {
           }
         }
         // Swap the on-screen copy for the stored one before clearing it, so nothing flickers or doubles.
+        // A chat that has only just been created has nothing cached to refetch. Load it now: arriving at its
+        // URL without it would swap the messages for a skeleton and disable the composer under the person.
         await Promise.all([
-          id !== undefined ? qc.refetchQueries({ queryKey: learnoraKeys.detail(id) }) : undefined,
+          id === undefined ? undefined : conversationId === undefined ? qc.prefetchInfiniteQuery(conversationQuery(id)) : qc.refetchQueries({ queryKey: learnoraKeys.detail(id) }),
           qc.invalidateQueries({ queryKey: learnoraKeys.lists() }),
           qc.invalidateQueries({ queryKey: learnoraKeys.sub('stats') }),
         ])

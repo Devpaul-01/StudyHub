@@ -122,6 +122,28 @@ describe('a new chat', () => {
     expect(screen.getByRole('textbox', { name: 'Message Learnora' })).toHaveValue('and my follow-up')
   })
 
+  it('never disables the composer while moving to the chat it just created', async () => {
+    base([
+      http.post(`${BASE}/conversation/new`, () => HttpResponse.json({ status: 'success', data: { conversation_id: 9, title: null } }, { status: 201 })),
+      http.post(`${BASE}/chat`, () => sse([{ content: 'First answer.' }, { type: 'done', complete: true, can_continue: false }])),
+      http.get(`${BASE}/conversations/9`, async () => {
+        await new Promise((r) => setTimeout(r, 100))
+        return ok(conversation(9, [msg('user', 'First question'), msg('assistant', 'First answer.')]))
+      }),
+    ])
+    renderAt('/learnora')
+    await screen.findByText('Ask Learnora anything')
+    const box = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message Learnora' })
+    let disabled = false
+    const watch = new MutationObserver(() => { disabled ||= box.disabled })
+    watch.observe(box, { attributes: true, attributeFilter: ['disabled'] })
+    await type('First question')
+    await send()
+    await screen.findByRole('heading', { level: 1, name: 'Eigenvalues' })
+    watch.disconnect()
+    expect(disabled).toBe(false)
+  })
+
   it('sends on Enter, keeps Shift+Enter for new lines, and ignores an empty message', async () => {
     let posts = 0
     base([
