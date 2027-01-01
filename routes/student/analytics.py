@@ -13,7 +13,7 @@ Features:
 """
 
 from flask import Blueprint, request, jsonify, current_app
-from sqlalchemy import func, desc, and_, or_, case
+from sqlalchemy import func, desc, and_, or_, case, select
 import datetime
 
 from models import (
@@ -40,7 +40,7 @@ from services.analytics_service import calculate_engagement_rate, get_activity_l
 # this file is a computed stats/analytics read, several doing non-trivial
 # aggregation (overview, engagement, comparison) that's worth protecting
 # from being hammered.
-from services.rate_limit_service import limiter, RateLimitTier, ip_key
+from services.rate_limit_service import limiter, RateLimitTier, user_or_ip_key
 # Plan §4.4/§17.5: manual cache-aside (not the @cached decorator) around
 # each route's computed data dict — the decorator's JSON-serialization
 # contract requires a plain JSON-serializable return value, but every
@@ -48,18 +48,84 @@ from services.rate_limit_service import limiter, RateLimitTier, ip_key
 # serializable), so the cache boundary sits around the dict construction,
 # with jsonify(...) applied outside it on both the hit and miss paths.
 from services import cache_service
+from services.time_utils import utc_today
+from services.daily_activity_service import current_streak
 
 analytics_bp = Blueprint("student_analytics", __name__)
 
-# datetime.weekday(): 0 = Monday … 6 = Sunday.
+# ---------------------------------------------------------------------------
+# Both SQLite's strftime('%w', …) and PostgreSQL's EXTRACT(dow FROM …) return
+# 0=Sunday … 6=Saturday. Python's calendar.day_name is 0=Monday … 6=Sunday —
+# a different mapping. This explicit list avoids that off-by-one entirely.
+# ---------------------------------------------------------------------------
 _WEEKDAY_NAMES = [
-    "Monday", "Tuesday", "Wednesday", "Thursday",
-    "Friday", "Saturday", "Sunday",
+    "Sunday", "Monday", "Tuesday", "Wednesday",
+    "Thursday", "Friday", "Saturday",
 ]
 
+
+def _is_postgres():
+    """True when the active session is bound to PostgreSQL.
+
+    Production runs on PostgreSQL while the test suite's default database is
+    SQLite; a handful of date functions differ between the two.
+    """
+    return db.session.get_bind().dialect.name == "postgresql"
+
+
+def _weekday_expr(column):
+    """SQL expression for the weekday of ``column`` (0=Sunday … 6=Saturday)."""
+    if _is_postgres():
+        return func.extract("dow", column)
+    return func.strftime("%w", column)
+
+
+def _avg_hours_between(later, earlier):
+    """SQL expression for AVG(``later`` - ``earlier``) expressed in hours."""
+    if _is_postgres():
+        return func.avg(func.extract("epoch", later - earlier)) / 3600.0
+    return func.avg(func.julianday(later) - func.julianday(earlier)) * 24
+
 # Allowed values for the export endpoint's ?type= query parameter.
+REFRESH_COOLDOWN_SECONDS = 30
+
+
+def _honor_refresh(cache_key):
+    """
+    `?refresh=1` lets the dashboard's Refresh button actually refresh: it
+    drops the caller's OWN cached payload (cache keys are per user) so the
+    next read recomputes it. Limited to once per REFRESH_COOLDOWN_SECONDS
+    per key, on top of the route's rate limit, so it cannot be used to
+    defeat the cache and hammer the database.
+    """
+    if request.args.get("refresh") != "1":
+        return
+    cooldown_key = f"{cache_key}:refresh_cd"
+    if cache_service.get(cooldown_key):
+        return
+    cache_service.set(cooldown_key, 1, ttl_seconds=REFRESH_COOLDOWN_SECONDS)
+    cache_service.delete(cache_key)
+
+
+EXPORT_ROW_LIMIT = 5000
 _VALID_EXPORT_TYPES = {"activity", "reputation", "posts", "overview"}
 
+
+
+def _department_standing(user, department):
+    """
+    (rank, total) of `user` among APPROVED users of `department`, ranked by
+    reputation (rank 1 = best). One definition shared by the overview's
+    "department rank" and the Top Contributor insight, so the two can never
+    disagree about who is in the population.
+    """
+    approved_in_dept = db.session.query(User.id).join(StudentProfile).filter(
+        StudentProfile.department == department,
+        User.status == "approved",
+    )
+    total = approved_in_dept.count()
+    ahead = approved_in_dept.filter(User.reputation > user.reputation).count()
+    return ahead + 1, total
 
 
 def generate_insights(user_id):
@@ -70,47 +136,52 @@ def generate_insights(user_id):
         return insights
 
     # Insight 1: Best posting day
-    # Grouped in Python: the SQL date functions (strftime, extract) differ between SQLite and PostgreSQL.
-    recent_posts = db.session.query(Post.posted_at, Post.positive_reactions_count).filter(
+    weekday = _weekday_expr(Post.posted_at)
+    posts_by_day = db.session.query(
+        weekday.label('day'),
+        func.count(Post.id).label('count'),
+        func.avg(Post.positive_reactions_count).label('avg_likes')
+    ).filter(
         Post.student_id == user_id,
         Post.posted_at >= datetime.datetime.utcnow() - datetime.timedelta(days=30)
-    ).all()
-    by_weekday = {}
-    for posted_at, reactions in recent_posts:
-        if posted_at is None or reactions is None:
-            continue
-        by_weekday.setdefault(posted_at.weekday(), []).append(reactions)
-    valid_days = [(day, sum(r) / len(r)) for day, r in by_weekday.items()]
-    if valid_days:
-        best_weekday, best_avg = max(valid_days, key=lambda d: d[1])
-        day_name = _WEEKDAY_NAMES[best_weekday]
-        avg_likes_overall = sum(avg for _, avg in valid_days) / len(valid_days)
-        pct_above = int(best_avg / avg_likes_overall * 100) if avg_likes_overall else 0
-        insights.append({
-            "type": "timing",
-            "icon": "📅",
-            "title": "Best Posting Day",
-            "message": f"Your posts get {best_avg:.1f} likes on {day_name}s - {pct_above}% above average!",
-            "actionable": f"Try posting more on {day_name}s"
-        })
+    ).group_by(weekday).all()
 
-    # Hours between a post and this user's comment on it, averaged in Python (julianday is SQLite-only).
-    reply_pairs = db.session.query(Comment.posted_at, Post.posted_at).join(
-        Post, Comment.post_id == Post.id
-    ).filter(Comment.student_id == user_id).limit(1000).all()
-    gaps = [
-        (c_at - p_at).total_seconds() / 3600
-        for c_at, p_at in reply_pairs
-        if c_at is not None and p_at is not None
-    ]
-    avg_response_time = sum(gaps) / len(gaps) if gaps else None
+    if posts_by_day:
+        # Filter out rows where avg_likes is None before any math. PostgreSQL
+        # returns Decimal from AVG() and a Decimal/float from EXTRACT, so
+        # normalise to plain Python numbers up front.
+        valid_days = [
+            (int(p.day), float(p.avg_likes))
+            for p in posts_by_day if p.avg_likes is not None
+        ]
+        if valid_days:
+            best_day, best_avg_likes = max(valid_days, key=lambda x: x[1])
+            day_name = _WEEKDAY_NAMES[best_day]
+            avg_likes_overall = sum(v for _, v in valid_days) / len(valid_days)
+            pct_above = int(best_avg_likes / avg_likes_overall * 100) if avg_likes_overall else 0
+            insights.append({
+                "type": "timing",
+                "icon": "📅",
+                "title": "Best Posting Day",
+                "message": f"Your posts get {best_avg_likes:.1f} likes on {day_name}s - {pct_above}% above average!",
+                "actionable": f"Try posting more on {day_name}s"
+            })
+
+    avg_response_time = db.session.query(
+        _avg_hours_between(Comment.posted_at, Post.posted_at)
+    ).join(Post, Comment.post_id == Post.id).filter(
+        Comment.student_id == user_id,
+        Comment.is_deleted.isnot(True)
+    ).scalar()
+    if avg_response_time is not None:
+        avg_response_time = float(avg_response_time)
 
     if avg_response_time is not None and avg_response_time < 3:
         insights.append({
             "type": "engagement",
             "icon": "⚡",
             "title": "Quick Responder",
-            "message": f"You respond to posts in {avg_response_time:.1f} hours on average - faster than 75% of users!",
+            "message": f"You respond to posts in {avg_response_time:.1f} hours on average",
             "actionable": "Your quick responses help build reputation"
         })
 
@@ -122,7 +193,7 @@ def generate_insights(user_id):
     if recent_post:
         views_today = PostView.query.filter(
             PostView.post_id == recent_post.id,
-            func.date(PostView.viewed_at) == datetime.date.today()
+            func.date(PostView.viewed_at) == utc_today()
         ).count()
 
         if views_today >= 20:
@@ -166,19 +237,10 @@ def generate_insights(user_id):
     # Resolve profile once and guard against None
     student_profile = StudentProfile.query.filter_by(user_id=user_id).first()
     if student_profile and student_profile.department:
-        dept_filter = StudentProfile.department == student_profile.department
-
-        dept_rank = db.session.query(func.count(User.id)).join(StudentProfile).filter(
-            dept_filter,
-            User.reputation > user.reputation
-        ).scalar() or 0
-
-        total_dept_users = db.session.query(func.count(User.id)).join(StudentProfile).filter(
-            dept_filter
-        ).scalar() or 0
+        dept_rank, total_dept_users = _department_standing(user, student_profile.department)
 
         if total_dept_users > 0:
-            percentile = round((1 - ((dept_rank + 1) / total_dept_users)) * 100)
+            percentile = round((1 - (dept_rank / total_dept_users)) * 100)
             if percentile >= 90:
                 insights.append({
                     "type": "achievement",
@@ -188,13 +250,14 @@ def generate_insights(user_id):
                     "actionable": "Your expertise is valued by the community"
                 })
 
-    # Insight 6: Consistency check
-    if getattr(user, 'login_streak', 0) and user.login_streak >= 7:
+    # Insight 6: Consistency check (streak computed from real activity rows)
+    streak = current_streak(user_id)
+    if streak >= 7:
         insights.append({
             "type": "consistency",
             "icon": "🔥",
             "title": "On Fire!",
-            "message": f"{user.login_streak} day streak! You're building a strong learning habit.",
+            "message": f"{streak} day streak! You're building a strong learning habit.",
             "actionable": "Don't break the streak - come back tomorrow!"
         })
 
@@ -230,13 +293,31 @@ def get_average_user_stats():
             "avg_connections": 0,
         }
 
+    # PostgreSQL returns Decimal from AVG(); Decimal is not JSON serializable
+    # (the cache write would be silently dropped) and jsonify() would emit it
+    # as a string. Cast to float at the query boundary.
+    # Every aggregate must use the same population as ``total_users`` above
+    # (approved users). Previously the AVG() queries had no status filter, so
+    # pending/rejected accounts diluted the averages.
+    approved = User.status == "approved"
+    approved_ids = select(User.id).where(approved)
+
+    # A connection involves two users, so the per-user average is the number
+    # of accepted-connection *endpoints* held by approved users divided by the
+    # number of approved users. (Dividing the raw connection count by the
+    # user count understated the average by 2x.) This matches how the viewer's
+    # own count is computed in get_comparison_stats (either side of the row).
+    accepted = Connection.status == "accepted"
+    connection_endpoints = (
+        Connection.query.filter(accepted, Connection.requester_id.in_(approved_ids)).count()
+        + Connection.query.filter(accepted, Connection.receiver_id.in_(approved_ids)).count()
+    )
+
     avg_stats = {
-        "avg_posts": db.session.query(func.avg(User.total_posts)).scalar() or 0,
-        "avg_reputation": db.session.query(func.avg(User.reputation)).scalar() or 0,
-        "avg_helpful": db.session.query(func.avg(User.total_helpful)).scalar() or 0,
-        "avg_connections": db.session.query(
-            func.count(Connection.id)
-        ).filter(Connection.status == "accepted").scalar() / total_users,
+        "avg_posts": float(db.session.query(func.avg(User.total_posts)).filter(approved).scalar() or 0),
+        "avg_reputation": float(db.session.query(func.avg(User.reputation)).filter(approved).scalar() or 0),
+        "avg_helpful": float(db.session.query(func.avg(User.total_helpful)).filter(approved).scalar() or 0),
+        "avg_connections": float(connection_endpoints / total_users),
     }
 
     return avg_stats
@@ -247,7 +328,7 @@ def get_average_user_stats():
 # ============================================================================
 
 @analytics_bp.route("/analytics/overview", methods=["GET"])
-@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=ip_key)
+@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=user_or_ip_key)
 @token_required
 def get_analytics_overview(current_user):
     """
@@ -261,6 +342,7 @@ def get_analytics_overview(current_user):
         # this TTL is the backstop for the case an invalidation is missed,
         # not the primary correctness mechanism.
         cache_key = f"sh:1:an:overview:{current_user.id}"
+        _honor_refresh(cache_key)
         data = cache_service.get(cache_key)
         if data is not None:
             return jsonify({"status": "success", "data": data})
@@ -278,48 +360,37 @@ def get_analytics_overview(current_user):
             PostView.viewed_at >= week_ago
         ).scalar() or 0
 
-        # AUDIT §4.2 FIX: this used to query PostReaction.reaction_type ==
-        # "helpful", but no live code path ever creates a PostReaction with
-        # that reaction_type — react_to_post hardcodes reaction_type="like"
-        # (the multi-reaction system was intentionally replaced by a single
-        # like-toggle; see that route's own docstring). This query always
-        # evaluated to 0; replaced with the literal value to stop running a
-        # real query against an always-empty filter. Response shape
-        # (hero_stats.helpful_count) is unchanged — still honestly 0.
-        this_week_helpful = 0
+        # Helpful marks are a lifetime counter (User.total_helpful); there is
+        # no per-week event source for them, so the hero card shows the total.
 
-        this_week_rep = db.session.query(
+        this_week_rep = int(db.session.query(
             func.sum(ReputationHistory.points_change)
         ).filter(
             ReputationHistory.user_id == current_user.id,
             ReputationHistory.created_at >= week_ago
-        ).scalar() or 0
+        ).scalar() or 0)
 
         # FIX: guard against missing profile — previously crashed with
         # AttributeError when a user had no StudentProfile row.
         if profile and profile.department:
-            dept_rank = db.session.query(func.count(User.id)).join(StudentProfile).filter(
-                StudentProfile.department == profile.department,
-                User.reputation > current_user.reputation,
-                User.status == "approved"
-            ).scalar() + 1
+            dept_rank, _ = _department_standing(current_user, profile.department)
         else:
             dept_rank = None
 
         # Activity level this week
-        week_activity = db.session.query(
+        week_activity = int(db.session.query(
             func.sum(UserActivity.activity_score)
         ).filter(
             UserActivity.user_id == current_user.id,
-            UserActivity.activity_date >= datetime.date.today() - datetime.timedelta(days=7)
-        ).scalar() or 0
+            UserActivity.activity_date >= utc_today() - datetime.timedelta(days=7)
+        ).scalar() or 0)
 
         activity_level = get_activity_level(week_activity)
 
         data = {
             "hero_stats": {
-                "monthly_views": this_week_views,
-                "helpful_count": this_week_helpful,
+                "weekly_views": this_week_views,
+                "helpful_count": current_user.total_helpful or 0,
                 "department_rank": dept_rank,
                 "reputation_change": int(this_week_rep),
                 "activity_level": activity_level
@@ -328,7 +399,7 @@ def get_analytics_overview(current_user):
                 "total_posts": current_user.total_posts,
                 "total_reputation": current_user.reputation,
                 "reputation_level": current_user.reputation_level,
-                "login_streak": current_user.login_streak,
+                "login_streak": current_streak(current_user.id),
                 "total_helpful": current_user.total_helpful
             },
             "quick_facts": {
@@ -344,12 +415,13 @@ def get_analytics_overview(current_user):
         return jsonify({"status": "success", "data": data})
 
     except Exception as e:
-        current_app.logger.error(f"Analytics overview error: {str(e)}")
-        return error_response("Failed to load analytics overview")
+        db.session.rollback()
+        current_app.logger.exception("Analytics overview error")
+        return error_response("Failed to load analytics overview", 500)
 
 
 @analytics_bp.route("/analytics/activity-heatmap", methods=["GET"])
-@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=ip_key)
+@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=user_or_ip_key)
 @token_required
 def get_activity_heatmap(current_user):
     """
@@ -358,7 +430,7 @@ def get_activity_heatmap(current_user):
     """
     try:
         days = request.args.get("days", 90, type=int)
-        days = min(days, 365)  # Max 1 year
+        days = max(1, min(days, 365))  # 1 day .. 1 year; also rejects 0/negative
 
         # Plan §4.4/§17.5: cache-aside, TTL 300s, TTL fallback only (no
         # natural per-mutation hook — heatmap changes are daily-granular,
@@ -368,11 +440,13 @@ def get_activity_heatmap(current_user):
         # discipline: every parameter affecting the result belongs in the
         # key, not just page numbers).
         cache_key = f"sh:1:an:heatmap:{current_user.id}:{days}"
+        _honor_refresh(cache_key)
         data = cache_service.get(cache_key)
         if data is not None:
             return jsonify({"status": "success", "data": data})
 
-        start_date = datetime.date.today() - datetime.timedelta(days=days)
+        # `days` cells ending today (inclusive): today and the days-1 before it.
+        start_date = utc_today() - datetime.timedelta(days=days - 1)
 
         # Get all activity records
         activities = UserActivity.query.filter(
@@ -388,14 +462,12 @@ def get_activity_heatmap(current_user):
                 "score": activity.activity_score,
                 "posts": activity.posts_created,
                 "comments": activity.comments_created,
-                "messages": activity.messages_sent,
-                "helpful": activity.helpful_count,
                 "level": 0  # Will calculate based on score
             }
 
         # Fill in missing dates with zero activity
         current_date = start_date
-        while current_date <= datetime.date.today():
+        while current_date <= utc_today():
             date_str = current_date.isoformat()
             if date_str not in activity_map:
                 activity_map[date_str] = {
@@ -403,8 +475,6 @@ def get_activity_heatmap(current_user):
                     "score": 0,
                     "posts": 0,
                     "comments": 0,
-                    "messages": 0,
-                    "helpful": 0,
                     "level": 0
                 }
             else:
@@ -430,7 +500,7 @@ def get_activity_heatmap(current_user):
         # Calculate summary stats
         total_active_days = sum(1 for day in heatmap_data if day["score"] > 0)
         total_score = sum(day["score"] for day in heatmap_data)
-        avg_daily_score = round(total_score / days, 1) if days > 0 else 0
+        avg_daily_score = round(total_score / days, 1)
 
         # Find best day
         best_day = max(heatmap_data, key=lambda x: x["score"]) if heatmap_data else None
@@ -443,7 +513,7 @@ def get_activity_heatmap(current_user):
                 "total_score": total_score,
                 "avg_daily_score": avg_daily_score,
                 "best_day": best_day,
-                "current_streak": current_user.login_streak
+                "current_streak": current_streak(current_user.id)
             }
         }
 
@@ -452,12 +522,13 @@ def get_activity_heatmap(current_user):
         return jsonify({"status": "success", "data": data})
 
     except Exception as e:
-        current_app.logger.error(f"Activity heatmap error: {str(e)}")
-        return error_response("Failed to load activity heatmap")
+        db.session.rollback()
+        current_app.logger.exception("Activity heatmap error")
+        return error_response("Failed to load activity heatmap", 500)
 
 
 @analytics_bp.route("/analytics/engagement", methods=["GET"])
-@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=ip_key)
+@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=user_or_ip_key)
 @token_required
 def get_engagement_stats(current_user):
     """
@@ -466,6 +537,7 @@ def get_engagement_stats(current_user):
     try:
         # Plan §4.4/§17.5: cache-aside, TTL 180s, TTL fallback only.
         cache_key = f"sh:1:an:engage:{current_user.id}"
+        _honor_refresh(cache_key)
         data = cache_service.get(cache_key)
         if data is not None:
             return jsonify({"status": "success", "data": data})
@@ -482,7 +554,11 @@ def get_engagement_stats(current_user):
 
         # Best performing post
         best_post = Post.query.filter_by(student_id=current_user.id).order_by(
-            (Post.positive_reactions_count + Post.comments_count).desc()
+            # COALESCE: NULL counters sort first on PostgreSQL DESC (last on
+            # SQLite), which would make an un-engaged post the "best" one.
+            (func.coalesce(Post.positive_reactions_count, 0)
+             + func.coalesce(Post.comments_count, 0)).desc(),
+            Post.id.desc(),
         ).first()
 
         # Comment engagement
@@ -490,7 +566,10 @@ def get_engagement_stats(current_user):
             func.count(Comment.id).label('total'),
             func.sum(Comment.likes_count).label('total_likes'),
             func.count(case((Comment.is_solution == True, 1))).label('solutions')
-        ).filter(Comment.student_id == current_user.id).first()
+        ).filter(
+            Comment.student_id == current_user.id,
+            Comment.is_deleted.isnot(True)
+        ).first()
 
         # Thread participation
         thread_stats = db.session.query(
@@ -502,19 +581,19 @@ def get_engagement_stats(current_user):
 
         # Calculate engagement rate
         engagement_rate = calculate_engagement_rate(
-            post_stats.total_views or 0,
-            post_stats.total_likes or 0,
-            post_stats.total_comments or 0
+            int(post_stats.total_views or 0),
+            int(post_stats.total_likes or 0),
+            int(post_stats.total_comments or 0)
         )
 
         data = {
             "posts": {
-                "total_created": post_stats.total or 0,
-                "total_views": post_stats.total_views or 0,
-                "total_likes": post_stats.total_likes or 0,
-                "total_comments": post_stats.total_comments or 0,
-                "avg_likes_per_post": round(post_stats.avg_likes or 0, 1),
-                "avg_views_per_post": round(post_stats.avg_views or 0, 1),
+                "total_created": int(post_stats.total or 0),
+                "total_views": int(post_stats.total_views or 0),
+                "total_likes": int(post_stats.total_likes or 0),
+                "total_comments": int(post_stats.total_comments or 0),
+                "avg_likes_per_post": round(float(post_stats.avg_likes or 0), 1),
+                "avg_views_per_post": round(float(post_stats.avg_views or 0), 1),
                 "engagement_rate": engagement_rate,
                 "best_post": {
                     "id": best_post.id,
@@ -525,15 +604,15 @@ def get_engagement_stats(current_user):
                 } if best_post else None
             },
             "comments": {
-                "total_created": comment_stats.total or 0,
-                "total_likes": comment_stats.total_likes or 0,
+                "total_created": int(comment_stats.total or 0),
+                "total_likes": int(comment_stats.total_likes or 0),
                 "marked_helpful": current_user.total_helpful,
                 "marked_solution": comment_stats.solutions or 0
             },
             "threads": {
                 "created": threads_created,
-                "joined": thread_stats.joined or 0,
-                "messages_sent": thread_stats.messages_sent or 0
+                "joined": int(thread_stats.joined or 0),
+                "messages_sent": int(thread_stats.messages_sent or 0)
             }
         }
 
@@ -542,12 +621,13 @@ def get_engagement_stats(current_user):
         return jsonify({"status": "success", "data": data})
 
     except Exception as e:
-        current_app.logger.error(f"Engagement stats error: {str(e)}")
-        return error_response("Failed to load engagement stats")
+        db.session.rollback()
+        current_app.logger.exception("Engagement stats error")
+        return error_response("Failed to load engagement stats", 500)
 
 
 @analytics_bp.route("/analytics/impact", methods=["GET"])
-@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=ip_key)
+@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=user_or_ip_key)
 @token_required
 def get_impact_metrics(current_user):
     """
@@ -557,6 +637,7 @@ def get_impact_metrics(current_user):
     try:
         # Plan §4.4/§17.5: cache-aside, TTL 180s, TTL fallback only.
         cache_key = f"sh:1:an:impact:{current_user.id}"
+        _honor_refresh(cache_key)
         data = cache_service.get(cache_key)
         if data is not None:
             return jsonify({"status": "success", "data": data})
@@ -572,13 +653,15 @@ def get_impact_metrics(current_user):
         # Questions you answered
         questions_answered = Comment.query.join(Post).filter(
             Comment.student_id == current_user.id,
+            Comment.is_deleted.isnot(True),
             Post.post_type.in_(["question", "problem"])
         ).count()
 
         # Questions you solved
-        questions_solved = Comment.query.filter_by(
-            student_id=current_user.id,
-            is_solution=True
+        questions_solved = Comment.query.filter(
+            Comment.student_id == current_user.id,
+            Comment.is_solution == True,
+            Comment.is_deleted.isnot(True)
         ).count()
 
         # Resources shared
@@ -602,9 +685,6 @@ def get_impact_metrics(current_user):
             Connection.status == "accepted"
         ).count()
 
-        # Study buddies helped (future feature - placeholder)
-        study_buddies = 0
-
         data = {
             "impact": {
                 "people_reached": people_reached,
@@ -613,7 +693,6 @@ def get_impact_metrics(current_user):
                 "resources_shared": resources_shared,
                 "times_bookmarked": times_bookmarked,
                 "active_connections": connections_count,
-                "study_buddies_helped": study_buddies,
                 "total_helpful": current_user.total_helpful
             },
             "impact_score": (
@@ -629,12 +708,13 @@ def get_impact_metrics(current_user):
         return jsonify({"status": "success", "data": data})
 
     except Exception as e:
-        current_app.logger.error(f"Impact metrics error: {str(e)}")
-        return error_response("Failed to load impact metrics")
+        db.session.rollback()
+        current_app.logger.exception("Impact metrics error")
+        return error_response("Failed to load impact metrics", 500)
 
 
 @analytics_bp.route("/analytics/insights", methods=["GET"])
-@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=ip_key)
+@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=user_or_ip_key)
 @token_required
 def get_insights(current_user):
     """
@@ -649,6 +729,7 @@ def get_insights(current_user):
         # a hit, since a live timestamp on stale-relative-to-DB data would
         # misrepresent when these insights were actually computed.
         cache_key = f"sh:1:an:insights:{current_user.id}"
+        _honor_refresh(cache_key)
         data = cache_service.get(cache_key)
         if data is not None:
             return jsonify({"status": "success", "data": data})
@@ -665,12 +746,13 @@ def get_insights(current_user):
         return jsonify({"status": "success", "data": data})
 
     except Exception as e:
-        current_app.logger.error(f"Insights error: {str(e)}")
-        return error_response("Failed to generate insights")
+        db.session.rollback()
+        current_app.logger.exception("Insights error")
+        return error_response("Failed to generate insights", 500)
 
 
 @analytics_bp.route("/analytics/comparison", methods=["GET"])
-@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=ip_key)
+@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=user_or_ip_key)
 @token_required
 def get_comparison_stats(current_user):
     """
@@ -738,12 +820,13 @@ def get_comparison_stats(current_user):
         })
 
     except Exception as e:
-        current_app.logger.error(f"Comparison stats error: {str(e)}")
-        return error_response("Failed to load comparison")
+        db.session.rollback()
+        current_app.logger.exception("Comparison stats error")
+        return error_response("Failed to load comparison", 500)
 
 
 @analytics_bp.route("/analytics/post/<int:post_id>", methods=["GET"])
-@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=ip_key)
+@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=user_or_ip_key)
 @token_required
 def get_post_analytics(current_user, post_id):
     """
@@ -752,14 +835,13 @@ def get_post_analytics(current_user, post_id):
     try:
         post = Post.query.get(post_id)
 
-        if not post:
+        # Same 404 for "missing" and "not yours" so the endpoint cannot be
+        # used to probe which post ids exist.
+        if not post or post.student_id != current_user.id:
             return error_response("Post not found", 404)
 
-        if post.student_id != current_user.id:
-            return error_response("Can only view analytics for your own posts", 403)
-
         # View timeline (last 30 days)
-        thirty_days_ago = datetime.date.today() - datetime.timedelta(days=30)
+        thirty_days_ago = utc_today() - datetime.timedelta(days=30)
 
         views_by_day = db.session.query(
             func.date(PostView.viewed_at).label('view_date'),
@@ -815,12 +897,13 @@ def get_post_analytics(current_user, post_id):
         })
 
     except Exception as e:
-        current_app.logger.error(f"Post analytics error: {str(e)}")
-        return error_response("Failed to load post analytics")
+        db.session.rollback()
+        current_app.logger.exception("Post analytics error")
+        return error_response("Failed to load post analytics", 500)
 
 
 @analytics_bp.route("/analytics/weekly-summary", methods=["GET"])
-@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=ip_key)
+@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=user_or_ip_key)
 @token_required
 def get_weekly_summary(current_user):
     """
@@ -831,6 +914,7 @@ def get_weekly_summary(current_user):
         # and purpose (a weekly digest) justifies an hour of staleness
         # outright, per plan §4.2's table for this row.
         cache_key = f"sh:1:an:weekly_summary:{current_user.id}"
+        _honor_refresh(cache_key)
         data = cache_service.get(cache_key)
         if data is not None:
             return jsonify({"status": "success", "data": data})
@@ -838,12 +922,12 @@ def get_weekly_summary(current_user):
         week_ago = datetime.datetime.utcnow() - datetime.timedelta(days=7)
 
         # New reputation earned
-        rep_change = db.session.query(
+        rep_change = int(db.session.query(
             func.sum(ReputationHistory.points_change)
         ).filter(
             ReputationHistory.user_id == current_user.id,
             ReputationHistory.created_at >= week_ago
-        ).scalar() or 0
+        ).scalar() or 0)
 
         # New badges earned
         new_badges = UserBadge.query.filter(
@@ -856,13 +940,6 @@ def get_weekly_summary(current_user):
             Post.student_id == current_user.id,
             Post.posted_at >= week_ago
         ).count()
-
-        # AUDIT §4.2 FIX: same always-empty reaction_type="helpful" filter
-        # as get_analytics_overview's this_week_helpful above — see that
-        # site's comment for the full explanation. Replaced with the
-        # literal 0 it always evaluated to; response shape
-        # (summary.people_helped) is unchanged.
-        helpful_this_week = 0
 
         # New connections
         new_connections = Connection.query.filter(
@@ -884,10 +961,9 @@ def get_weekly_summary(current_user):
                 "reputation_earned": rep_change_int,
                 "badges_earned": new_badges,
                 "posts_created": posts_created,
-                "people_helped": helpful_this_week,
                 "new_connections": new_connections
             },
-            "message": f"Great week! You earned {rep_change_int} reputation and helped {helpful_this_week} people! 🎉"
+            "message": f"Great week! You earned {rep_change_int} reputation this week! 🎉"
         }
 
         cache_service.set(cache_key, data, ttl_seconds=3600)
@@ -895,12 +971,13 @@ def get_weekly_summary(current_user):
         return jsonify({"status": "success", "data": data})
 
     except Exception as e:
-        current_app.logger.error(f"Weekly summary error: {str(e)}")
-        return error_response("Failed to load weekly summary")
+        db.session.rollback()
+        current_app.logger.exception("Weekly summary error")
+        return error_response("Failed to load weekly summary", 500)
 
 
 @analytics_bp.route("/analytics/export", methods=["GET"])
-@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=ip_key)
+@limiter.limit(RateLimitTier.PUBLIC_READ, key_func=user_or_ip_key)
 @token_required
 def export_analytics(current_user):
     """
@@ -916,20 +993,23 @@ def export_analytics(current_user):
         if export_type not in _VALID_EXPORT_TYPES:
             export_type = "overview"
 
+        # Hard cap so one request can never materialise an unbounded result
+        # set (a very prolific user has tens of thousands of history rows).
+        # We fetch one extra row to tell the client the export was cut short.
+        limit = EXPORT_ROW_LIMIT + 1
+
         if export_type == "activity":
             # Export activity heatmap
-            ninety_days_ago = datetime.date.today() - datetime.timedelta(days=90)
+            ninety_days_ago = utc_today() - datetime.timedelta(days=90)
             activities = UserActivity.query.filter(
                 UserActivity.user_id == current_user.id,
                 UserActivity.activity_date >= ninety_days_ago
-            ).order_by(UserActivity.activity_date.asc()).all()
+            ).order_by(UserActivity.activity_date.asc()).limit(limit).all()
 
             export_data = [{
                 "date": a.activity_date.isoformat(),
                 "posts_created": a.posts_created,
                 "comments_created": a.comments_created,
-                "messages_sent": a.messages_sent,
-                "helpful_count": a.helpful_count,
                 "activity_score": a.activity_score
             } for a in activities]
 
@@ -937,7 +1017,7 @@ def export_analytics(current_user):
             # Export reputation history
             history = ReputationHistory.query.filter_by(
                 user_id=current_user.id
-            ).order_by(ReputationHistory.created_at.desc()).all()
+            ).order_by(ReputationHistory.created_at.desc()).limit(limit).all()
 
             export_data = [{
                 "date": h.created_at.isoformat(),
@@ -949,13 +1029,18 @@ def export_analytics(current_user):
 
         elif export_type == "posts":
             # Export post performance
-            posts = Post.query.filter_by(student_id=current_user.id).all()
+            posts = (
+                Post.query.filter_by(student_id=current_user.id)
+                .order_by(Post.id.desc())
+                .limit(limit)
+                .all()
+            )
 
             export_data = [{
                 "id": p.id,
                 "title": p.title,
                 "post_type": p.post_type,
-                "posted_at": p.posted_at.isoformat(),
+                "posted_at": p.posted_at.isoformat() if p.posted_at else None,
                 "views": p.views_count,
                 "likes": p.positive_reactions_count,
                 "comments": p.comments_count,
@@ -979,18 +1064,23 @@ def export_analytics(current_user):
                 "value": current_user.total_helpful
             }, {
                 "metric": "Login Streak",
-                "value": current_user.login_streak
+                "value": current_streak(current_user.id)
             }]
+
+        truncated = len(export_data) > EXPORT_ROW_LIMIT
+        export_data = export_data[:EXPORT_ROW_LIMIT]
 
         return jsonify({
             "status": "success",
             "data": {
                 "export_type": export_type,
                 "records": export_data,
+                "truncated": truncated,
                 "generated_at": datetime.datetime.utcnow().isoformat()
             }
         })
 
     except Exception as e:
-        current_app.logger.error(f"Export analytics error: {str(e)}")
-        return error_response("Failed to export analytics")
+        db.session.rollback()
+        current_app.logger.exception("Export analytics error")
+        return error_response("Failed to export analytics", 500)

@@ -1,0 +1,75 @@
+# .github/workflows/postgres-tests.yml
+#
+# Production runs PostgreSQL, but the main suites run on in-memory SQLite.
+# SQLite accepts things PostgreSQL rejects (strftime/julianday, Decimal-free
+# AVG, NULL ordering) and cannot exercise real concurrency, so analytics bugs
+# AN-01/AN-04/AN-05/AN-02 all passed CI while failing in production. This job
+# runs the analytics-adjacent integration tests against a real PostgreSQL
+# service container. Concurrency tests skip themselves on SQLite and only
+# run here.
+#
+# tests/integration/conftest.py needs no change: the engine is bound from
+# DATABASE_NEW_URL when create_app() runs, so pointing it at PostgreSQL is
+# enough.
+
+name: PostgreSQL Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  postgres:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: studyhub_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      SECRET_KEY: test-secret-key-not-for-production
+      DATABASE_NEW_URL: "postgresql+psycopg2://postgres:postgres@localhost:5432/studyhub_test"
+      SCHEDULER_ENABLED: "false"
+      REDIS_URL: "redis://localhost:6399/0"
+      RATE_LIMIT_ENABLED: "true"
+      FLASK_ENV: testing
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install -r requirements-test.txt
+
+      - name: Run analytics-related integration tests on PostgreSQL
+        run: |
+          pytest \
+            tests/integration/test_analytics_routes.py \
+            tests/integration/test_activity_concurrency.py \
+            tests/integration/test_post_view_tracking.py \
+            tests/integration/test_user_activity_retention_job.py \
+            tests/integration/test_posts_comments_routes.py \
+            tests/integration/test_posts_comments_reputation_badges.py \
+            tests/integration/test_reputation_routes.py \
+            -ra
