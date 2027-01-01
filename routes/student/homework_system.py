@@ -955,7 +955,10 @@ def get_homework_feed(current_user):
         page, has_more, next_cursor = _slice_by_cursor(homework_items, cursor, limit)
 
         student_ids = {hw.user_id for hw in page}
-        students_map = {u.id: u for u in User.query.filter(User.id.in_(student_ids)).all()} if student_ids else {}
+        students_map = {
+            u.id: u for u in User.query.options(joinedload(User.student_profile))
+            .filter(User.id.in_(student_ids)).all()
+        } if student_ids else {}
         # N+1 fix (Document 4 §4): one batch call for online status instead of
         # one get_user_online_status() query per row in the loop below.
         online_status_map = get_online_status_batch(list(student_ids))

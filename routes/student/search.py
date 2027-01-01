@@ -19,6 +19,7 @@ GET /threads/<id>/members endpoint.
 
 from flask import Blueprint, request, jsonify, current_app
 from sqlalchemy import or_, and_, func, desc
+from sqlalchemy.orm import selectinload
 import datetime
 
 from services.post_service import popular_tags as popular_tags_ranked
@@ -255,11 +256,12 @@ def top_contributors(current_user):
             query = query.filter(User.last_active >= cutoff)
         
         # Sort by reputation
-        top_users = query.order_by(User.reputation.desc()).limit(limit).all()
+        top_users = query.options(selectinload(User.student_profile)).order_by(
+            User.reputation.desc()).limit(limit).all()
         
         users_data = []
         for idx, user in enumerate(top_users, 1):
-            profile = StudentProfile.query.filter_by(user_id=user.id).first()
+            profile = user.student_profile
             users_data.append({
                 "rank": idx,
                 "id": user.id,
@@ -368,7 +370,8 @@ def unanswered_posts(current_user):
                 )
         
         # Sort by recent first
-        unanswered = query.order_by(Post.posted_at.desc()).limit(limit).all()
+        unanswered = query.options(selectinload(Post.author)).order_by(
+            Post.posted_at.desc()).limit(limit).all()
         
         posts_data = []
         for post in unanswered:
@@ -521,7 +524,8 @@ def open_threads(current_user):
         if department:
             query = query.filter(Thread.department == department)
         
-        open_threads = query.order_by(Thread.last_activity.desc()).limit(limit).all()
+        open_threads = query.options(selectinload(Thread.creator)).order_by(
+            Thread.last_activity.desc()).limit(limit).all()
         
         # Check membership
         thread_ids = [t.id for t in open_threads]
