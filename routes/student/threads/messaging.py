@@ -36,6 +36,7 @@ from services.thread_authorization import is_moderator_or_creator, require_moder
 from services import notification_service
 # Phase 5b (Document 4 §1): WRITE_HEAVY for send/edit/delete/upload,
 # BURST_OK for the message-list GET (polled frequently by chat UIs).
+from services.upload_limit import upload_limit
 from services.rate_limit_service import limiter, RateLimitTier, user_or_ip_key
 
 import sys
@@ -244,6 +245,7 @@ MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024  # 25 MB
 @threads_messaging_bp.route("/threads/<int:thread_id>/messages/upload", methods=["POST"])
 @limiter.limit(RateLimitTier.WRITE_HEAVY, key_func=user_or_ip_key)
 @token_required
+@upload_limit(MAX_FILE_SIZE_BYTES)
 def upload_thread_attachment(current_user, thread_id):
     """
     Upload an attachment for a thread message.

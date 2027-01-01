@@ -62,6 +62,7 @@ from services import direct_message_service as dms
 from services import presence_service
 # Phase 5b (Document 4 §1): WRITE_HEAVY-tier limiting on message send/delete/
 # block actions, BURST_OK for lightweight read-receipt-style actions.
+from services.upload_limit import upload_limit
 from services.rate_limit_service import limiter, RateLimitTier, user_or_ip_key, ip_key
 from services.moderation_service import message_snapshot
 
@@ -118,6 +119,7 @@ _UPLOAD_EXTENSION_TYPES = {
 @messages_bp.route("/messages/resources/upload", methods=["POST"])
 @limiter.limit(RateLimitTier.WRITE_HEAVY, key_func=user_or_ip_key)
 @token_required
+@upload_limit(MAX_UPLOAD_BYTES)
 def upload_message_resource(current_user):
     """
     Upload a resource to Cloudinary
