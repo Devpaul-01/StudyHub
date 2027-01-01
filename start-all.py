@@ -132,8 +132,7 @@ def _run_worker_thread(app):
 def _install_signal_handlers():
     """
     Logs the signal at this codebase's established bracketed-tag
-    convention before deferring to socketio.run()'s own shutdown
-    handling for the main thread. The worker thread is a daemon thread
+    convention, then exits the main thread. The worker thread is a daemon thread
     (see main()), so process exit does not wait on it indefinitely —
     matching the same "don't block shutdown on a background thread"
     property daemon threads already provide elsewhere in this codebase
@@ -143,6 +142,11 @@ def _install_signal_handlers():
         name = signal.Signals(signum).name
         logger.info("[START_ALL_SIGNAL_RECEIVED] signal=%s — shutting down", name)
         _shutdown_event.set()
+        # Replacing the default handler also removed "stop the process", and
+        # socketio.run() does not watch the event above: without this the
+        # server ignored SIGTERM until the platform force-killed it. Raising in
+        # the main thread unwinds serve_forever and lets atexit hooks run.
+        raise SystemExit(0)
 
     signal.signal(signal.SIGINT, _log_signal)
     signal.signal(signal.SIGTERM, _log_signal)
