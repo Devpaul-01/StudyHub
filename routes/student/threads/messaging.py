@@ -36,7 +36,7 @@ from services.thread_authorization import is_moderator_or_creator, require_moder
 from services import notification_service
 # Phase 5b (Document 4 §1): WRITE_HEAVY for send/edit/delete/upload,
 # BURST_OK for the message-list GET (polled frequently by chat UIs).
-from services.upload_limit import upload_limit
+from routes.student.upload_limit import upload_limit
 from services.rate_limit_service import limiter, RateLimitTier, user_or_ip_key
 
 import sys

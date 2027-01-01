@@ -62,7 +62,7 @@ from services import direct_message_service as dms
 from services import presence_service
 # Phase 5b (Document 4 §1): WRITE_HEAVY-tier limiting on message send/delete/
 # block actions, BURST_OK for lightweight read-receipt-style actions.
-from services.upload_limit import upload_limit
+from routes.student.upload_limit import upload_limit
 from services.rate_limit_service import limiter, RateLimitTier, user_or_ip_key, ip_key
 from services.moderation_service import message_snapshot
 
