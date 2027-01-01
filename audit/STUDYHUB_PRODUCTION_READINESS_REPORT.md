@@ -27,6 +27,7 @@ Clear these first:
 | Browser tests, local and GitHub Actions | 83 passed |
 | GitHub Actions: Tests, Unit Tests, Frontend tests | All succeeded at `26812ff` |
 | Layering check | Passed |
+| Hostile-input probe, rerun after the merge | One route returns 500 (`/api/track-visit`, O-2) |
 | Model and migration drift | Only the two expression indexes on `connections`, which autogenerate cannot compare |
 
 ## Architecture
