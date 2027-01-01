@@ -193,20 +193,20 @@ class FileHandler:
             if filename.endswith(".pdf"):
                 text = ""
                 try:
-                    import PyPDF2
+                    import pypdf
                     file.seek(0)
-                    pdf_reader = PyPDF2.PdfReader(file)
+                    pdf_reader = pypdf.PdfReader(file)
                     if len(pdf_reader.pages) > MAX_PDF_PAGES:
                         return f"[ERROR: PDF has too many pages. Max {MAX_PDF_PAGES}]"
                     for page in pdf_reader.pages:
                         text += page.extract_text() or ""
                         if len(text) > 400_000:
                             break  # already over the cap; stop parsing
-                    logger.info("✅ Extracted PDF using PyPDF2")
+                    logger.info("✅ Extracted PDF using pypdf")
                 except ImportError:
                     pass
                 except Exception as e:
-                    logger.warning(f"PyPDF2 failed: {str(e)}")
+                    logger.warning(f"pypdf failed: {str(e)}")
 
                 if len(text) > 400_000:
                     return "[ERROR: PDF too large. Max 400KB]"

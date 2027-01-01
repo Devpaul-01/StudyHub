@@ -147,9 +147,9 @@ class TestExtractDocument:
         assert "Hello from docx" in result
 
     def test_pdf_extraction_does_not_error(self):
-        import PyPDF2
+        import pypdf
 
-        writer = PyPDF2.PdfWriter()
+        writer = pypdf.PdfWriter()
         writer.add_blank_page(width=72, height=72)
         buf = io.BytesIO()
         writer.write(buf)

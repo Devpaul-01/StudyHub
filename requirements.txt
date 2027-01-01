@@ -20,7 +20,7 @@ Pillow
 numpy==2.1.3
 pandas==2.2.3
 docx2txt
-PyPDF2
+pypdf
 cloudinary
 firebase-admin>=6.2.0
 gunicorn[eventlet]
