@@ -16,6 +16,13 @@ pytestmark = pytest.mark.integration
 SEEDED = {"initial_message": "Explain how photosynthesis works"}
 
 
+@pytest.fixture(autouse=True)
+def _no_background_title(monkeypatch):
+    # The title upgrade runs on another thread. In-memory SQLite has one shared connection, so that
+    # thread can roll back the request's transaction and the request answers 500. Not under test here.
+    monkeypatch.setattr("routes.student.learnora._BACKGROUND.submit", lambda *a, **k: None)
+
+
 def test_one_students_ai_usage_does_not_throttle_another_student(
     client, make_user, auth_headers, csrf_headers
 ):
