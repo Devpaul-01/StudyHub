@@ -22,6 +22,8 @@ const python = process.env.E2E_PYTHON ?? 'python3'
 const backendEnv = {
   DATABASE_NEW_URL: process.env.E2E_DATABASE_URL ?? 'postgresql://postgres:postgres@localhost:5432/studyhub_e2e',
   REDIS_URL: process.env.E2E_REDIS_URL ?? 'redis://localhost:6379/5',
+  // A local or CI PostgreSQL has no TLS, and the backend asks for it unless told otherwise.
+  DB_SSLMODE: process.env.DB_SSLMODE ?? 'disable',
   SECRET_KEY: 'e2e-only-secret',
   FLASK_ENV: 'development',
   CORS_ALLOWED_ORIGINS: FRONTEND,
