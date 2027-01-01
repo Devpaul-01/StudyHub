@@ -35,6 +35,7 @@ from models import (
     Notification
 )
 from extensions import db
+from services.post_validation import ValidationError, clean_resources
 from routes.student.helpers import (
     token_required, success_response, error_response
 )
@@ -650,6 +651,7 @@ def create_assignment(current_user):
                 return error_response("Each resource must have a url", 400)
             if not resource.get('type'):
                 return error_response("Each resource must have a type", 400)
+        resources = clean_resources(resources or [])
 
         assignment = Assignment(
             user_id=current_user.id,
@@ -695,6 +697,9 @@ def create_assignment(current_user):
             }
         ), 201
 
+    except ValidationError as e:
+        db.session.rollback()
+        return error_response(str(e))
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Create assignment error: {str(e)}")
@@ -735,7 +740,7 @@ def update_assignment(current_user, assignment_id):
         if 'resources' in data:
             if not isinstance(data['resources'], list):
                 return error_response("Resources must be an array", 400)
-            assignment.resources = data['resources']
+            assignment.resources = clean_resources(data['resources'])
         just_completed = False
         if "status" in data:
             old_status = assignment.status
@@ -776,6 +781,9 @@ def update_assignment(current_user, assignment_id):
             }
         )
 
+    except ValidationError as e:
+        db.session.rollback()
+        return error_response(str(e))
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Update assignment error: {str(e)}")
@@ -1397,7 +1405,7 @@ def submit_solution(current_user, submission_id):
             return error_response("Solution text is required")
 
         submission.solution_text = solution_text
-        submission.solution_resources = data.get("resources", [])
+        submission.solution_resources = clean_resources(data.get("resources", []))
         submission.submitted_at = datetime.utcnow()
         submission.status = "submitted"
 
@@ -1412,6 +1420,9 @@ def submit_solution(current_user, submission_id):
             data={"submission_id": submission.id, "status": submission.status}
         )
 
+    except ValidationError as e:
+        db.session.rollback()
+        return error_response(str(e))
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Submit solution error: {str(e)}")
@@ -1437,7 +1448,7 @@ def give_feedback(current_user, submission_id):
             return error_response("Cannot give feedback - solution not submitted yet")
 
         submission.feedback_text = data.get("feedback_text", "").strip()
-        submission.feedback_resources = data.get("feedback_resources", [])
+        submission.feedback_resources = clean_resources(data.get("feedback_resources", []))
         submission.feedback_at = datetime.utcnow()
 
         reaction_type = data.get("reaction_type")
@@ -1505,6 +1516,9 @@ def give_feedback(current_user, submission_id):
 
         return success_response("Feedback submitted successfully! 🎉")
 
+    except ValidationError as e:
+        db.session.rollback()
+        return error_response(str(e))
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Give feedback error: {str(e)}")
