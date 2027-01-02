@@ -1,7 +1,7 @@
 import { api } from '@/core/api'
 import { createQueryKeys } from '@/core/query/keys'
 import { toCursorPage } from '@/core/query/pagination'
-import type { BlockedUser, BroadcastResult, ConnectionRow, FindHelpResult, HelpRequest, HelpVolunteers, ListBody, SendRequestResult, Suggestions } from './types'
+import type { AvailableEntry, CanHelpEntry, Mutuals, BlockedUser, BroadcastResult, ConnectionRow, FindHelpResult, HelpRequest, HelpVolunteers, ListBody, SendRequestResult, Suggestions } from './types'
 
 export const connectionKeys = createQueryKeys('connections')
 export const helpKeys = createQueryKeys('help')
@@ -16,6 +16,9 @@ export const connectionListKeys = {
   pages: (kind: 'accepted' | 'received' | 'sent') => connectionKeys.sub('pages', kind),
   suggestions: () => connectionKeys.sub('suggestions'),
   online: () => connectionKeys.sub('online'),
+  availableNow: (subject: string) => connectionKeys.sub('available-now', subject),
+  mutuals: (userId: number) => connectionKeys.sub('mutuals', userId),
+  canHelp: () => connectionKeys.sub('can-help'),
   notes: (connectionId: number) => connectionKeys.sub('notes', connectionId),
 }
 
@@ -72,3 +75,11 @@ export const getConnectionNotes = (connectionId: number, signal?: AbortSignal) =
   api.get<{ connection_id: number; notes: string }>(`/student/connections/${connectionId}/notes`, { signal })
 export const updateConnectionNotes = (connectionId: number, notes: string) =>
   api.put<{ connection_id: number; notes: string }>(`/student/connections/${connectionId}/notes/update`, { notes })
+
+/** Connections who are online, scheduled to study now or, given a subject, strong in it. */
+export const getAvailableNow = async (subject: string, signal?: AbortSignal) =>
+  (await api.get<{ available_now: AvailableEntry[] }>('/student/connections/available-now', { signal, query: { subject: subject || undefined } }))?.available_now ?? []
+export const getMutualConnections = (userId: number, signal?: AbortSignal) =>
+  api.get<Mutuals>(`/student/connections/mutual/${userId}`, { signal })
+export const getPeopleYouCanHelp = async (signal?: AbortSignal) =>
+  (await api.get<{ suggestions: CanHelpEntry[] }>('/student/threads/help/suggestions', { signal, query: { limit: 10 } }))?.suggestions ?? []

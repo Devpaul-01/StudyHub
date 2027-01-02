@@ -12,9 +12,11 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useQuery } from '@tanstack/react-query'
 import { connectionListKeys, getBlockedUsers, getOnlineConnections, getSuggestions } from '../api'
 import { AskForHelpDialog } from '../components/ask-for-help-dialog'
+import { AvailableNow } from '../components/available-now'
 import { BlockedCard } from '../components/blocked-card'
 import { ConnectionCard } from '../components/connection-card'
 import { FindHelpDialog } from '../components/find-help-dialog'
+import { PeopleYouCanHelp } from '../components/people-you-can-help'
 import { RequestCard } from '../components/request-card'
 import { SuggestionCard } from '../components/suggestion-card'
 import { useMarkReceivedSeen } from '../hooks/use-connection-actions'
@@ -22,7 +24,7 @@ import { useConnectionPages } from '../hooks/use-connection-pages'
 import { usePendingRequestCount, useReceivedCounts } from '../hooks/use-pending-request-count'
 import type { ConnectionRow, RequestRow } from '../types'
 
-const TABS = ['connections', 'online', 'requests', 'suggestions', 'blocked'] as const
+const TABS = ['connections', 'online', 'available', 'requests', 'suggestions', 'blocked'] as const
 type Tab = (typeof TABS)[number]
 const asTab = (v: string | null): Tab => (TABS.includes(v as Tab) ? (v as Tab) : 'connections')
 
@@ -53,6 +55,7 @@ export function ConnectionsPage() {
         <TabsList aria-label="Connections sections">
           <TabsTrigger value="connections">Connections</TabsTrigger>
           <TabsTrigger value="online">Online now</TabsTrigger>
+          <TabsTrigger value="available">Free to study</TabsTrigger>
           <TabsTrigger value="requests">
             Requests
             {pending > 0 ? <Badge tone="primary" aria-label={`${pending} pending`}>{pending}</Badge> : null}
@@ -62,6 +65,7 @@ export function ConnectionsPage() {
         </TabsList>
         <TabsContent value="connections"><ConnectionsTab onSuggestions={() => setTab('suggestions')} /></TabsContent>
         <TabsContent value="online"><OnlineTab /></TabsContent>
+        <TabsContent value="available"><AvailableNow /></TabsContent>
         <TabsContent value="requests"><RequestsTab box={params.get('box') === 'sent' ? 'sent' : 'received'} onBox={(box) => setParams({ tab: 'requests', box }, { replace: true })} /></TabsContent>
         <TabsContent value="suggestions"><SuggestionsTab /></TabsContent>
         <TabsContent value="blocked"><BlockedTab /></TabsContent>
@@ -173,11 +177,12 @@ function SuggestionsTab() {
   return (
     <QueryBoundary
       query={query}
-      isEmpty={(d) => d.study_partners.length + d.mentors.length === 0}
-      empty={<EmptyState icon={Users} title="No suggestions right now" description="Add your subjects and study style to your profile and we'll find people who fit." />}
     >
       {(d) => (
         <div className="grid gap-6">
+          {d.study_partners.length + d.mentors.length === 0 ? (
+            <EmptyState icon={Users} title="No suggestions right now" description="Add your subjects and study style in Settings and we'll find people who fit." />
+          ) : null}
           {d.study_partners.length > 0 ? (
             <section aria-labelledby="sugg-partners" className="grid gap-3">
               <h2 id="sugg-partners" className="font-title text-xl">Study partners</h2>
@@ -190,6 +195,7 @@ function SuggestionsTab() {
               <ul className={grid}>{d.mentors.map((e) => <li key={e.user.id}><SuggestionCard entry={e} /></li>)}</ul>
             </section>
           ) : null}
+          <PeopleYouCanHelp />
         </div>
       )}
     </QueryBoundary>

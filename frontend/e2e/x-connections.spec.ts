@@ -127,3 +127,28 @@ test('suggestions list people and a request can be sent from one', async ({ stud
   await a.page.goto('/connections?tab=requests&box=sent')
   await expect(a.page.getByRole('link', { name })).toBeVisible()
 })
+
+test('free to study, mutual connections and people you can help', async ({ student }) => {
+  const subject = `optics${Date.now().toString(36)}`
+  const me = await student('Gia Helper', [subject])
+  const friend = await student('Hal Between', [subject])
+  const other = await student('Ivy Asker')
+  await other.api.put('/student/profile/academic-info', { help_subjects: [subject] })
+  await connect(me, friend)
+  await connect(other, friend)
+  await friend.page.goto('/connections')
+
+  await me.page.goto('/connections?tab=available')
+  await me.page.getByRole('textbox', { name: 'Subject you need help with' }).fill(subject)
+  await me.page.getByRole('button', { name: 'Check' }).click()
+  await expect(card(me, friend)).toContainText(`Strong in ${subject}`)
+
+  await me.page.getByRole('tab', { name: 'Suggestions' }).click()
+  const helpList = me.page.getByRole('region', { name: 'People you can help' })
+  await expect(helpList.getByRole('listitem').filter({ hasText: other.name })).toContainText(subject)
+
+  await other.api.post(`/student/connections/request/${me.id}`, {})
+  await me.page.goto('/connections?tab=requests')
+  await card(me, other).getByRole('button', { name: '1 mutual connection' }).click()
+  await expect(me.page.getByRole('dialog').getByRole('link', { name: friend.name })).toBeVisible()
+})

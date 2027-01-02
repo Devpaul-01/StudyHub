@@ -121,7 +121,7 @@ describe('ConnectionsPage: requests tab', () => {
     expect(await screen.findByText('Study together?')).toBeInTheDocument()
     // The badge counts every request still waiting, so being seen does not clear it.
     expect(await screen.findByLabelText('2 pending')).toBeInTheDocument()
-    expect(screen.getByText('2h ago · 3 mutual')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '3 mutual connections' }).parentElement).toHaveTextContent('2h ago · 3 mutual connections')
     await waitFor(() => expect(seen).toBe(1))
 
     await userEvent.click(screen.getByRole('button', { name: 'Accept' }))
@@ -315,5 +315,45 @@ describe('ConnectionsPage: private notes', () => {
     renderWithProviders(<ConnectionsPage />, { route: '/connections' })
     const dialog = await openNotes()
     expect(await within(dialog).findByRole('button', { name: 'Try again' })).toBeInTheDocument()
+  })
+})
+
+describe('ConnectionsPage: tools carried over from the old app', () => {
+  it('shows who is free to study, searching by subject', async () => {
+    baseline()
+    const subjects: (string | null)[] = []
+    server.use(
+      http.get(`${API}/student/connections/available-now`, ({ request }) => {
+        const subject = new URL(request.url).searchParams.get('subject')
+        subjects.push(subject)
+        const availability = { is_online: true, can_help_with_subject: !!subject, schedule_available: false, score: 50 }
+        return HttpResponse.json({ status: 'success', data: { available_now: [{ user: person(7), availability }] } })
+      }),
+    )
+    renderWithProviders(<ConnectionsPage />, { route: '/connections?tab=available' })
+    expect(await screen.findByText('Online')).toBeInTheDocument()
+
+    await userEvent.type(screen.getByRole('textbox', { name: 'Subject you need help with' }), 'Calculus')
+    await userEvent.click(screen.getByRole('button', { name: 'Check' }))
+
+    expect(await screen.findByText('Strong in Calculus · Online')).toBeInTheDocument()
+    expect(subjects).toEqual([null, 'Calculus'])
+  })
+
+  it('lists mutual connections and the people you can help', async () => {
+    baseline()
+    server.use(
+      http.get(`${API}/student/connections/suggestions`, () => HttpResponse.json({ status: 'success', data: { study_partners: [{ category: 'study_partner', user: person(7), mutuals_count: 1, match_score: 60, reasons: [] }], mentors: [] } })),
+      http.get(`${API}/student/connections/mutual/7`, () => HttpResponse.json({ status: 'success', data: { count: 1, mutual_connections: [{ id: 3, user: person(8, { name: 'Shared Friend' }) }] } })),
+      http.get(`${API}/student/threads/help/suggestions`, () => HttpResponse.json({ status: 'success', data: { suggestions: [{ user: person(9, { name: 'Needs Help' }), match_details: { can_help_with: ['Optics'], has_pending_request: false } }] } })),
+    )
+    renderWithProviders(<ConnectionsPage />, { route: '/connections?tab=suggestions' })
+
+    await userEvent.click(await screen.findByRole('button', { name: '1 mutual connection' }))
+    expect(await within(screen.getByRole('dialog')).findByRole('link', { name: 'Shared Friend' })).toBeInTheDocument()
+    await userEvent.keyboard('{Escape}')
+
+    expect(await screen.findByRole('heading', { name: 'People you can help' })).toBeInTheDocument()
+    expect(screen.getByText('Optics')).toBeInTheDocument()
   })
 })

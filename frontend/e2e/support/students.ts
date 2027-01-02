@@ -11,6 +11,7 @@ export interface Student {
   api: {
     get: <T = unknown>(path: string) => Promise<T>
     post: <T = unknown>(path: string, data?: unknown) => Promise<T>
+    put: <T = unknown>(path: string, data?: unknown) => Promise<T>
   }
 }
 
@@ -51,7 +52,7 @@ async function signIn(browser: Browser, baseURL: string, who: { id: number; user
     const body = (await r.json()) as { data?: T }
     return (body.data ?? body) as T
   }
-  return { ...who, page, api: { get: (u) => call('GET', u), post: (u, d) => call('POST', u, d) } }
+  return { ...who, page, api: { get: (u) => call('GET', u), post: (u, d) => call('POST', u, d), put: (u, d) => call('PUT', u, d) } }
 }
 
 interface Fixtures {

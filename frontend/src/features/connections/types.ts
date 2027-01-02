@@ -54,6 +54,25 @@ export interface RequestRow {
   mutuals_count?: number
 }
 
+/** GET /student/connections/available-now item. */
+export interface AvailableEntry {
+  user: ConnectionUser
+  onboarding_details?: OnboardingPreview
+  availability: { is_online: boolean; can_help_with_subject: boolean; schedule_available: boolean; score: number }
+}
+
+/** GET /student/connections/mutual/<user_id> */
+export interface Mutuals {
+  mutual_connections: { id: number | null; user: ConnectionUser }[]
+  count: number
+}
+
+/** GET /student/threads/help/suggestions item: someone who wants help with a subject you are strong in. */
+export interface CanHelpEntry {
+  user: ConnectionUser
+  match_details: { can_help_with: string[]; has_pending_request: boolean }
+}
+
 /** GET /student/connections/blocked/list item. */
 export type BlockedUser = ConnectionUser
 

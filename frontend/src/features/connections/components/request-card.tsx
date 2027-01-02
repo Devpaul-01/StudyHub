@@ -2,6 +2,7 @@ import { Check, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useAcceptRequest, useCancelRequest, useRejectRequest } from '../hooks/use-connection-actions'
 import type { RequestRow } from '../types'
+import { MutualsButton } from './mutuals-button'
 import { PersonCard } from './person-card'
 
 interface RequestCardProps {
@@ -15,12 +16,12 @@ export function RequestCard({ row, box }: RequestCardProps) {
   const reject = useRejectRequest()
   const cancel = useCancelRequest()
   const busy = accept.isPending || reject.isPending || cancel.isPending
-  const detail = [row.time_ago, row.mutuals_count ? `${row.mutuals_count} mutual` : null].filter(Boolean).join(' · ')
+  const mutuals = row.mutuals_count ? <MutualsButton userId={row.user.id} name={row.user.name} count={row.mutuals_count} /> : null
 
   return (
     <PersonCard
       user={row.user}
-      detail={detail || undefined}
+      detail={row.time_ago || mutuals ? <>{row.time_ago}{row.time_ago && mutuals ? ' · ' : null}{mutuals}</> : undefined}
       chips={(row.onboarding_details?.subjects ?? []).slice(0, 4)}
       actions={
         box === 'received' ? (
