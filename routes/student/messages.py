@@ -25,13 +25,14 @@ was not touched further this phase.
 from __future__ import annotations
 
 from flask import Blueprint, request, jsonify, current_app
-from sqlalchemy import or_, and_, func, desc, case, select
+from sqlalchemy import or_, and_, func, desc, case, select, cast, String
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
 from werkzeug.utils import secure_filename
 import cloudinary.uploader
 import uuid
 import datetime
+import re
 import os
 
 from models import (
@@ -292,8 +293,23 @@ def _classify_resource(resource):
     return url, category, name, size
 
 
+_BODY_LINK = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
+
+
+def _shared_items(resources, body):
+    """Everything one message shared: its attachments, then links typed in the text."""
+    items = [c for c in (_classify_resource(r) for r in resources or []) if c is not None]
+    seen = {url for url, *_ in items}
+    for match in _BODY_LINK.findall(body or ""):
+        url = match.rstrip(".,;:!?)]}")
+        if url not in seen and "://" in url and url.split("://", 1)[1]:
+            seen.add(url)
+            items.append((url, "links", url, None))
+    return items
+
+
 def _shared_media_messages_query(current_user_id, partner_id):
-    """Messages with attachments between the two users, as the VIEWER sees them.
+    """Messages with attachments or links between the two users, as the VIEWER sees them.
 
     Visibility is per viewer: a message the *partner* deleted for themselves
     (or a chat the partner cleared) must stay in this user's shared media -
@@ -308,9 +324,14 @@ def _shared_media_messages_query(current_user_id, partner_id):
                  Message.deleted_by_receiver.is_(False)),
         ),
         Message.is_deleted.is_(False),
-        Message.resources.isnot(None),
-        # JSON null vs empty list: text-only messages store [] on older rows.
-        func.json_array_length(Message.resources) > 0,
+        or_(
+            # "No attachments" is stored as SQL NULL, JSON null or []. Compare the
+            # JSON as text: PostgreSQL raises on json_array_length() of a JSON null.
+            and_(cast(Message.resources, String).like("[%"),
+                 cast(Message.resources, String) != "[]"),
+            Message.body.ilike("%http://%"),
+            Message.body.ilike("%https://%"),
+        ),
     )
 
 
@@ -364,11 +385,7 @@ def get_shared_media(current_user, partner_id):
                     "username": sender.username, "avatar": sender.avatar,
                 } if sender else None,
             }
-            for resource in message.resources or []:
-                classified = _classify_resource(resource)
-                if classified is None:
-                    continue
-                url, category, name, size = classified
+            for url, category, name, size in _shared_items(message.resources, message.body):
                 item = {"url": url, "type": category, "name": name, "size": size, **meta}
                 buckets[category].append(item)
                 all_media.append(item)
@@ -387,7 +404,7 @@ def get_shared_media(current_user, partner_id):
                 "pagination": {
                     "page": page,
                     "per_page": limit,
-                    "total": paginated.total,   # messages with attachments
+                    "total": paginated.total,   # messages that shared something
                     "pages": paginated.pages,
                     "has_next": paginated.has_next,
                     "has_prev": paginated.has_prev,
@@ -402,21 +419,19 @@ def get_shared_media(current_user, partner_id):
 
 
 def _shared_media_counts(current_user_id, partner_id):
-    """Attachment counts by category across the whole conversation.
+    """Shared item counts by category across the whole conversation.
 
-    Only the JSON column is loaded (not whole message rows).
+    Only the two columns needed are loaded (not whole message rows).
     """
     counts = {name: 0 for name in _MEDIA_CATEGORIES}
     rows = (
         _shared_media_messages_query(current_user_id, partner_id)
-        .with_entities(Message.resources)
+        .with_entities(Message.resources, Message.body)
         .all()
     )
-    for (resources,) in rows:
-        for resource in resources or []:
-            classified = _classify_resource(resource)
-            if classified is not None:
-                counts[classified[1]] += 1
+    for resources, body in rows:
+        for _url, category, _name, _size in _shared_items(resources, body):
+            counts[category] += 1
     counts["total"] = sum(counts[name] for name in _MEDIA_CATEGORIES)
     return counts
 

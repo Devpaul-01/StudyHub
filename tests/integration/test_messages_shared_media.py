@@ -52,3 +52,24 @@ def test_partner_clearing_their_chat_does_not_empty_my_gallery(client, pair, aut
 def test_disconnected_users_are_refused(client, make_user, auth_headers):
     a, b = make_user(), make_user()
     assert _get(client, auth_headers(a), b.id).status_code == 403
+
+
+def test_messages_saved_with_a_json_null_attachment_list_do_not_break_the_gallery(client, pair, auth_headers, db_session, make_message):
+    """The send paths store JSON null for "no attachments"; PostgreSQL refuses to take the length of that."""
+    a, b = pair
+    make_message(a, b, body="sent with no attachments", resources=None)
+    db_session.commit()
+    for suffix in ("", "/count"):
+        response = _get(client, auth_headers(a), b.id, suffix)
+        assert response.status_code == 200
+        assert response.get_json()["data"]["counts"]["total"] == 3
+
+
+def test_links_typed_in_a_message_are_listed_and_counted(client, pair, auth_headers, db_session, make_message):
+    a, b = pair
+    make_message(a, b, body="read https://example.org/paper, then (http://example.org/b).", resources=None)
+    db_session.commit()
+    data = _get(client, auth_headers(a), b.id, type="links").get_json()["data"]
+    assert sorted(m["url"] for m in data["media"]) == ["http://example.org/b", "https://example.org/paper"]
+    assert data["counts"]["links"] == 2
+    assert data["counts"]["total"] == 5
