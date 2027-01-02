@@ -60,7 +60,7 @@ export function Operations() {
       </div>
       <div className="flex flex-wrap gap-2">
         <Button variant="secondary" disabled={reconcile.isPending} onClick={() => reconcile.mutate()}>Run reconciliation</Button>
-        {['daily', 'weekly', 'monthly'].map((t) => (
+        {['weekly', 'monthly'].map((t) => (
           <Button key={t} variant="secondary" disabled={snapshot.isPending} onClick={() => snapshot.mutate(t)}>
             Take {t} snapshot
           </Button>

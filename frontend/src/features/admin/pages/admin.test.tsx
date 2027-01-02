@@ -27,3 +27,8 @@ it.each([
   expect(!!screen.queryByRole('heading', { name: 'Moderation queue' })).toBe(moderation)
   expect(!!screen.queryByRole('heading', { name: 'Operations' })).toBe(operations)
 })
+
+it('offers only the snapshot periods the API accepts', () => {
+  renderAs('admin')
+  expect(screen.getAllByRole('button', { name: /snapshot$/ }).map((b) => b.textContent)).toEqual(['Take weekly snapshot', 'Take monthly snapshot'])
+})
