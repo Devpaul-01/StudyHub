@@ -60,9 +60,9 @@ interface Fixtures {
 }
 
 export const test = base.extend<Fixtures>({
-  student: async ({ browser, baseURL }, use) => {
+  student: async ({ browser, baseURL }, provide) => {
     const opened: Student[] = []
-    await use(async (name, subjects = []) => {
+    await provide(async (name, subjects = []) => {
       const s = await signIn(browser, baseURL!, create(name, subjects))
       opened.push(s)
       return s
