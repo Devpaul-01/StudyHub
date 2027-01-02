@@ -140,7 +140,12 @@ const server = createServer(async (req, res) => {
   const lastUser = [...messages].reverse().find((m) => m.role === 'user')?.text ?? ''
   if (lastUser.includes('[fail]')) return json(500, { error: { message: 'upstream exploded', type: 'server_error' } })
 
+  const notes = messages.some((m) => m.role === 'system' && m.text.includes('meeting notes assistant'))
+    ? JSON.stringify({ topics_discussed: ['Limits'], decisions_made: ['Meet on Friday'], action_items: [], open_questions: [], summary: 'The group planned revision.' })
+    : null
+
   if (body.stream !== true) {
+    if (notes) return json(200, { choices: [{ message: { role: 'assistant', content: notes }, finish_reason: 'stop' }] })
     // Non-streaming calls are used for things like generating a conversation title.
     return json(200, { choices: [{ message: { role: 'assistant', content: 'E2E conversation title' }, finish_reason: 'stop' }] })
   }
@@ -151,8 +156,9 @@ const server = createServer(async (req, res) => {
   const send = (delta, finish) => res.write(`data: ${JSON.stringify({ choices: [{ delta: delta ? { content: delta } : {}, finish_reason: finish ?? null }] })}\n\n`)
 
   let words, delay, finish = 'stop'
-  // The post refiner asks for one JSON object back.
-  if (lastUser.includes('JSON object now')) { words = [JSON.stringify({ title: 'A clearer title', content: 'A clearer body.' })]; delay = 10 }
+  // The meeting summary and the post refiner each ask for one JSON object back.
+  if (notes) { words = [notes]; delay = 10 }
+  else if (lastUser.includes('JSON object now')) { words = [JSON.stringify({ title: 'A clearer title', content: 'A clearer body.' })]; delay = 10 }
   else if (lastUser.includes('[slow]')) { words = Array.from({ length: 80 }, (_, i) => `word${i + 1}`); delay = 150 }
   else if (lastUser.includes('[length]')) { words = ['This', 'reply', 'stops', 'half', 'way', 'through']; delay = 20; finish = 'length' }
   else { words = `Echo: ${lastUser.replace(/\s+/g, ' ').slice(0, 80)}. That is the whole answer.`.split(' '); delay = 15 }
