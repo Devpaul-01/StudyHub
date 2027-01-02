@@ -88,7 +88,7 @@ export function SearchPage() {
       <form role="search" onSubmit={onSubmit} className="relative mb-4" onFocus={() => setFocused(true)} onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && setFocused(false)}>
         <div className="flex items-center gap-2">
           <div className="relative flex-1">
-            <Input type="search" aria-label="Search" placeholder="Search StudyHub" value={draft} autoComplete="off" onChange={(e) => setDraft(e.target.value)} className="pr-10" />
+            <Input type="search" aria-label="Search" placeholder="Search StudyHub" value={draft} autoComplete="off" onChange={(e) => setDraft(e.target.value)} className="pr-10 [&::-webkit-search-cancel-button]:appearance-none" />
             {draft ? (
               <span className="absolute inset-y-0 right-1 flex items-center">
                 <ClearButton

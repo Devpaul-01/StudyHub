@@ -43,6 +43,11 @@ describe('SearchPage', () => {
     expect(screen.getByRole('searchbox', { name: 'Search' })).toHaveValue('graphs')
   })
 
+  it('hides the browser’s own clear button, so there is only one', () => {
+    mount('/search?q=limits')
+    expect(screen.getByRole('searchbox', { name: 'Search' }).className).toContain('[&::-webkit-search-cancel-button]:appearance-none')
+  })
+
   it('saves what you searched and shows grouped Top results with a link to the full list', async () => {
     homeMocks()
     let saved: unknown
