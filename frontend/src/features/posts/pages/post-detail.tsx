@@ -1,4 +1,4 @@
-import { Bell, BellOff, Bookmark, CheckCircle2, Flag, Heart, Link2, MoreHorizontal, Pencil, Sparkles, Trash2, Undo2, Wand2 } from 'lucide-react'
+import { Bell, BellOff, Bookmark, CheckCircle2, Flag, Heart, Link2, MessagesSquare, MoreHorizontal, Pencil, Sparkles, Trash2, Undo2, Wand2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { paths } from '@/app/paths'
@@ -57,7 +57,7 @@ function DetailSkeleton() {
 }
 
 function PostView({ detail }: { detail: PostDetail }) {
-  const { post, stats, author, user_interaction: mine, permissions } = detail
+  const { post, stats, author, user_interaction: mine, permissions, thread } = detail
   const navigate = useNavigate()
   useDocumentTitle(post.title)
   const like = useToggleLike()
@@ -133,6 +133,17 @@ function PostView({ detail }: { detail: PostDetail }) {
             </li>
           ))}
         </ul>
+      ) : null}
+
+      {thread ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-surface p-3">
+          <p className="text-sm text-muted">This post has a study thread.</p>
+          <Button asChild variant="secondary" size="sm">
+            <Link to={paths.thread(thread.id)}>
+              <MessagesSquare aria-hidden="true" /> {thread.is_member ? 'Open study thread' : 'View study thread'}
+            </Link>
+          </Button>
+        </div>
       ) : null}
 
       <div className="flex flex-wrap items-center gap-1 border-y border-line py-2">

@@ -162,3 +162,22 @@ test('my posts, ask Learnora, and refine a saved post', async ({ student }) => {
   await expect(page.getByRole('heading', { name: 'A clearer title' })).toBeVisible()
   await expect(page.getByText('A clearer body.')).toBeVisible()
 })
+
+test('a post with a study thread leads classmates into it', async ({ student }) => {
+  const author = await student('Thread Starter')
+  const reader = await student('Thread Seeker')
+  const title = `Group up ${stamp()}`
+  await author.page.goto('/posts/new')
+  await author.page.getByLabel('Title').fill(title)
+  await author.page.getByLabel('Details').fill('Anyone want to revise together?')
+  await author.page.getByRole('checkbox', { name: 'Open a discussion thread' }).check()
+  await author.page.getByRole('button', { name: 'Post', exact: true }).click()
+  await expect(author.page.getByRole('link', { name: 'Open study thread' })).toBeVisible()
+  const url = new URL(author.page.url()).pathname
+
+  await reader.page.goto(url)
+  await reader.page.getByRole('link', { name: 'View study thread' }).click()
+  await reader.page.getByRole('button', { name: 'Request to join' }).click()
+  await reader.page.getByRole('button', { name: 'Send request' }).click()
+  await expect(reader.page.getByRole('button', { name: 'Requested' })).toBeVisible()
+})

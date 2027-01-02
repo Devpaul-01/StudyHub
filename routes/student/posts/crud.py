@@ -1391,9 +1391,19 @@ def get_post(current_user, post_id):
             if connection:
                 connection_status = "connected"
         
+        # The study thread started from this post, so readers can find and join it.
+        thread = Thread.query.filter_by(post_id=post_id).first() if post.thread_enabled else None
+        thread_data = {
+            "id": thread.id,
+            "is_member": ThreadMember.query.filter_by(
+                thread_id=thread.id, student_id=current_user.id
+            ).first() is not None,
+        } if thread else None
+        
         return jsonify({
             "status": "success",
             "data": {
+                "thread": thread_data,
                 "post": {
                     "id": post.id,
                     "title": post.title,

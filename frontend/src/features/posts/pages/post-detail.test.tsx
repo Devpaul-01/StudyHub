@@ -89,6 +89,12 @@ describe('PostDetailPage', () => {
     await waitFor(() => expect(calls.views).toBe(1))
   })
 
+  it('links to the study thread started from the post', async () => {
+    serve({ ...detail(), thread: { id: 4, is_member: false } })
+    mount()
+    expect(await screen.findByRole('link', { name: 'View study thread' })).toHaveAttribute('href', '/threads/4')
+  })
+
   it('shows an error state for a post that does not exist', async () => {
     server.use(http.get(`${API}/student/posts/9`, () => HttpResponse.json({ status: 'error', message: 'Post not found' }, { status: 404 })))
     mount()

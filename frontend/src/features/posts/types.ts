@@ -58,6 +58,8 @@ export interface PostCardData {
 }
 
 export interface PostDetail {
+  /** The study thread started from this post, if it has one. */
+  thread?: { id: number; is_member: boolean } | null
   post: {
     id: number
     title: string
